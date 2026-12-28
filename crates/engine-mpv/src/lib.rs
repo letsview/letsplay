@@ -287,13 +287,19 @@ struct Pump {
     video: Option<VideoInfo>,
     /// 서버가 계정을 거절했다
     denied: bool,
+    /// 앞으로만 읽히는 것에서 되돌아가려다 실패했다
+    linear: bool,
+    /// 위치가 나아간 적이 있나
+    moved: bool,
+    /// 한 장면도 못 보이고 끝났다. 까닭을 적은 기록이 뒤에 올 수 있어 잠깐 기다렸다 알린다
+    empty: bool,
     /// 실시간이 밀려 빨리 트는 중
     hurry: bool,
 }
 
 impl Pump {
     fn new(mpv: Arc<Mpv>, sink: EventSink) -> Self {
-        Self { mpv, sink, last: State::Idle, loaded: false, pause: false, cache: false, eof: false, pos: -1.0, video: None, denied: false, hurry: false }
+        Self { mpv, sink, last: State::Idle, loaded: false, pause: false, cache: false, eof: false, pos: -1.0, video: None, denied: false, linear: false, moved: false, empty: false, hurry: false }
     }
     fn state(&mut self, s: State) {
         if self.last != s {
@@ -302,7 +308,7 @@ impl Pump {
         }
     }
     fn refresh(&mut self) {
-        if self.loaded {
+        if self.loaded && !self.empty {
             self.state(match () {
                 _ if self.eof => State::Ended,
                 _ if self.pause => State::Paused,
@@ -311,15 +317,23 @@ impl Pump {
             });
         }
     }
+    /// mpv 는 잘 끝난 것과 같게 알린다. 검은 화면으로 두지 않고 까닭을 말한다
+    fn nothing_shown(&mut self) {
+        (self.empty, self.loaded) = (false, false);
+        let _ = self.mpv.command(&["stop"]);
+        let (kind, why) = if self.linear { (ErrorKind::NoSeek, "서버가 파일의 중간부터 읽기를 지원하지 않음") } else { (ErrorKind::Format, "읽을 수 있는 내용이 없음") };
+        (self.sink)(Event::Error(PlayError::new(kind, why)));
+    }
     fn run(mut self) {
         while !self.mpv.quit.load(Ordering::SeqCst) {
-            let e = unsafe { &*(self.mpv.api.wait_event)(self.mpv.h, 1.0) };
+            let e = unsafe { &*(self.mpv.api.wait_event)(self.mpv.h, if self.empty { 0.2 } else { 1.0 }) };
             match e.id {
+                ffi::EVENT_NONE if self.empty => self.nothing_shown(),
                 ffi::EVENT_NONE => {}
                 ffi::EVENT_SHUTDOWN => return,
                 ffi::EVENT_START_FILE => {
                     (self.loaded, self.eof, self.cache, self.pos, self.video) = (false, false, false, -1.0, None);
-                    (self.denied, self.hurry) = (false, false);
+                    (self.denied, self.linear, self.moved, self.empty, self.hurry) = (false, false, false, false, false);
                     self.last = State::Idle; // 재생 중에 다른 것을 열어도 Opening 을 알린다
                     self.state(State::Opening);
                 }
@@ -344,7 +358,9 @@ impl Pump {
                 }
                 ffi::EVENT_LOG_MESSAGE => {
                     let text = unsafe { CStr::from_ptr((*(e.data as *const ffi::event_log)).text) }.to_bytes();
-                    self.denied |= text.windows(16).any(|w| w == b"401 Unauthorized");
+                    let says = |w: &[u8]| text.windows(w.len()).any(|t| t == w);
+                    self.denied |= says(b"401 Unauthorized");
+                    self.linear |= says(b"Cannot seek backward in linear streams");
                 }
                 ffi::EVENT_PROPERTY_CHANGE => self.property(unsafe { &*(e.data as *const ffi::event_property) }),
                 _ => {}
@@ -357,7 +373,13 @@ impl Pump {
         match unsafe { CStr::from_ptr(p.name) }.to_bytes() {
             b"pause" => self.pause = flag(),
             b"paused-for-cache" => self.cache = flag(),
-            b"eof-reached" => self.eof = flag(),
+            b"eof-reached" => {
+                self.eof = flag();
+                self.empty = self.eof && self.loaded && !self.moved && !self.mpv.live.load(Ordering::SeqCst) && {
+                    let n = |k| self.mpv.get(k).and_then(|s| s.parse::<f64>().ok());
+                    n("duration").is_some_and(|d| d - n("time-pos").unwrap_or(0.0) > 1.0)
+                };
+            }
             b"idle-active" => {
                 if flag() {
                     self.state(State::Idle);
@@ -366,6 +388,7 @@ impl Pump {
             b"time-pos" => {
                 // 프레임마다 온다 — 화면에는 0.1 초 단위면 충분하다
                 if let Some(t) = num().filter(|t| self.loaded && (t - self.pos).abs() >= 0.1) {
+                    self.moved |= self.pos >= 0.0;
                     self.pos = t;
                     (self.sink)(Event::Position(t.max(0.0)));
                     self.catch_up();
@@ -467,6 +490,53 @@ mod tests {
         let mut n: std::ffi::OsString = "영상 1".into();
         n.push(ext);
         n
+    }
+
+    /// 중간부터 주지 못하는(Range 를 모르는) 서버
+    fn simple_server(body: &'static [u8]) -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}/a.mp4", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let _ = s.read(&mut [0; 4096]);
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                    let _ = s.write_all(body);
+                });
+            }
+        });
+        at
+    }
+
+    /// 색인이 끝에 있는 mp4 는 되돌아가 읽어야 한다. 그럴 수 없으면 말없이 끝내지 않고 알린다
+    #[test]
+    fn tells_when_nothing_could_be_shown() {
+        let clip: &'static [u8] = include_bytes!("../testdata/index-at-end.mp4"); // 소리 없는 2초
+        let run = |m: Media| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let tx = std::sync::Mutex::new(tx);
+            let mut e = MpvEngine::with_options(std::sync::Arc::new(move |v| drop(tx.lock().unwrap().send(v))), &[("ao", "null")]).unwrap();
+            e.open(&m, 0.0).unwrap();
+            let mut seen = vec![];
+            while let Ok(v) = rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                let done = matches!(v, Event::State(State::Ended)) || (v == Event::State(State::Idle) && seen.iter().any(|v| matches!(v, Event::Error(_))));
+                seen.push(v);
+                if done {
+                    break;
+                }
+            }
+            seen
+        };
+        // 되돌아갈 곳이 버퍼에 남지 않게 색인 앞을 빈 구역으로 벌린다
+        let index = clip.windows(4).position(|w| w == b"moov").unwrap() - 4;
+        let gap = 4u32 << 20;
+        let far = [&clip[..index], &gap.to_be_bytes(), b"free", &vec![0; gap as usize - 8], &clip[index..]].concat();
+        let seen = run(Media::parse(&simple_server(far.leak())).unwrap());
+        assert!(seen.iter().any(|v| matches!(v, Event::Error(e) if e.kind == ErrorKind::NoSeek)) && seen.last() == Some(&Event::State(State::Idle)), "{seen:?}");
+        // 같은 것도 파일로는 끝까지 나온다
+        let seen = run(Media::file(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/index-at-end.mp4")));
+        assert!(seen.iter().any(|v| matches!(v, Event::Position(p) if *p > 1.0)) && seen.last() == Some(&Event::State(State::Ended)), "{seen:?}");
     }
 
     /// 실시간을 본 뒤 파일을 열면 실시간용 설정이 남지 않는다

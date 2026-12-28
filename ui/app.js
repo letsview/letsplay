@@ -135,7 +135,7 @@ const options = () => ({ items: [
   caps.delay && (has("subtitle") || has("audio")) && { icon: "sync", label: "자막·소리 싱크", value: delay.subtitle || delay.audio ? "맞춤" : "그대로", page: syncPage },
 ].filter(Boolean) });
 
-const WHY = { auth: "계정이나 비밀번호가 맞지 않습니다", open: "열지 못했습니다 — 파일이 없거나 서버에 연결할 수 없습니다", format: "재생할 수 없는 형식입니다", subtitle: "자막을 열지 못했습니다" };
+const WHY = { auth: "계정이나 비밀번호가 맞지 않습니다", open: "열지 못했습니다 — 파일이 없거나 서버에 연결할 수 없습니다", format: "재생할 수 없는 형식입니다", no_seek: "이 서버에서는 볼 수 없는 영상입니다 — 서버가 파일 중간부터 읽기(Range)를 지원하지 않습니다. 내려받아서 여세요", subtitle: "자막을 열지 못했습니다" };
 // ── 서버(WebDAV) — at = { id, folder, server }. folder 는 서버가 준 자리(퍼센트 인코딩)를 그대로 쓴다
 const size = (n) => n == null ? "" : n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(0)} MB` : `${(n / 1e9).toFixed(1)} GB`;
 /// 등록한 것의 목록(서버·카메라)

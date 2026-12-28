@@ -212,6 +212,8 @@ pub enum ErrorKind {
     Format,
     /// 자막을 열 수 없음 — 영상은 그대로 나온다
     Subtitle,
+    /// 서버가 파일의 중간부터 주지 않아 볼 수 없음(색인이 끝에 있는 mp4)
+    NoSeek,
     /// 이 엔진에 없는 기능
     Unsupported,
     /// 엔진을 쓸 수 없음(라이브러리 없음 등)
