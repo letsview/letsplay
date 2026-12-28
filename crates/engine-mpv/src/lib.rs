@@ -88,6 +88,8 @@ pub struct MpvEngine {
     mpv: Arc<Mpv>,
     /// 사용자가 고른 배속. 실시간에는 쓰지 않는다
     speed: f64,
+    /// 모양이 정해진 자막을 다루는 이 mpv 의 원래 방식
+    ass_override: String,
     /// LIVE 의 원래 값
     normal: Vec<(&'static str, String)>,
     video: Option<VideoOutput>,
@@ -124,6 +126,8 @@ impl MpvEngine {
             ("load-scripts", "no"),
             ("osd-level", "0"),
             ("audio-client-name", "LetsPlay"),
+            ("sub-font-size", "46"), // 기본값이 판마다 다르다
+            ("sub-codepage", "cp949"), // UTF-8 이 아닌 자막은 한국어로 읽는다. 저절로 알아내기는 그 기능 없이 만든 mpv(AppImage)에서 깨진다
             ("network-timeout", "10"),
             ("tls-verify", "yes"), // mpv 는 기본이 꺼짐 — 비밀번호를 보내는 서버를 확인한다
         ]
@@ -159,9 +163,10 @@ impl MpvEngine {
         // 열지 못한 까닭(계정이 틀림)은 기록으로만 알 수 있다
         mpv.check(unsafe { (mpv.api.request_log)(h, c"warn".as_ptr()) })?;
         let normal = LIVE.iter().filter_map(|(k, _)| Some((*k, mpv.get(k)?))).collect();
+        let ass_override = mpv.get("sub-ass-override").unwrap_or("yes".into());
         let m = mpv.clone();
         let events = std::thread::Builder::new().name("mpv-events".into()).spawn(move || Pump::new(m, sink).run()).map_err(|e| engine(e.to_string()))?;
-        Ok(Self { speed: 1.0, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
+        Ok(Self { speed: 1.0, ass_override, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
     }
 }
 
@@ -189,7 +194,7 @@ impl MediaEngine for MpvEngine {
         "mpv"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { audio: true, seek: true, speed: true, tracks: true, delay: true, hardware_decoding: true }
+        Capabilities { audio: true, seek: true, speed: true, tracks: true, external_subtitles: true, delay: true, hardware_decoding: true }
     }
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
@@ -236,9 +241,24 @@ impl MediaEngine for MpvEngine {
         };
         self.mpv.set(k, &id.map_or("no".into(), |i| i.to_string()))
     }
+    fn add_subtitle(&mut self, file: &Media) -> Result<(), PlayError> {
+        let bad = |m: String| PlayError::new(ErrorKind::Subtitle, m);
+        let c = |b: Vec<u8>| CString::new(b).map_err(|_| bad("쓸 수 없는 글자가 있음".into()));
+        let args = [c"sub-add".into(), c(file.address()?)?, c"cached".into(), c(file.display_name().into_bytes())?];
+        self.mpv.command_raw(&args).map_err(|_| bad("파일이 없거나 읽을 수 없는 형식입니다".into())) // mpv 는 까닭을 나누어 주지 않는다
+    }
     fn configure(&mut self, o: &EngineOptions) -> Result<(), PlayError> {
         self.mpv.set("hwdec", if o.hardware { "auto-safe" } else { "no" })?;
-        self.mpv.set("sub-scale", &format!("{:.3}", o.subtitle_scale))
+        let (m, s) = (&self.mpv, &o.subtitle);
+        m.set("sub-scale", &format!("{:.3}", s.scale))?;
+        m.set("sub-font", if s.font.is_empty() { "sans-serif" } else { &s.font })?;
+        m.set("sub-bold", if s.bold { "yes" } else { "no" })?;
+        m.set("sub-color", &s.color)?;
+        m.set("sub-border-color", &s.outline_color)?;
+        m.set("sub-border-size", &format!("{:.2}", s.outline))?;
+        m.set("sub-back-color", &format!("#{:02X}000000", (s.background.clamp(0.0, 1.0) * 255.0).round() as u8))?;
+        let _ = m.set("sub-border-style", if s.background > 0.0 { "background-box" } else { "outline-and-shadow" }); // 옛 mpv 는 배경색만으로 상자를 그린다
+        m.set("sub-ass-override", if s.force { "force" } else { &self.ass_override })
     }
     fn set_subtitle_inset(&mut self, f: f64) -> Result<(), PlayError> {
         // sub-pos: 100 이 맨 아래. 소수를 받지 않는 옛 mpv 가 있어 정수로
@@ -396,7 +416,9 @@ fn parse_tracks(json: &str) -> Vec<Track> {
                 "sub" => TrackKind::Subtitle,
                 _ => return None,
             };
-            Some(Track { kind, id: t["id"].as_i64()?, title: s("title"), language: s("lang"), codec: s("codec"), selected: t["selected"].as_bool().unwrap_or(false) })
+            // mpv 가 스스로 찾은 자막은 제목이 "srt" 뿐이다
+            let file = s("external-filename").and_then(|f| f.rsplit(['/', '\\']).next().map(String::from));
+            Some(Track { kind, id: t["id"].as_i64()?, title: file.or(s("title")), language: s("lang"), codec: s("codec"), selected: t["selected"].as_bool().unwrap_or(false) })
         })
         .collect()
 }
@@ -407,8 +429,8 @@ mod tests {
 
     #[test]
     fn reads_track_list() {
-        let t = parse_tracks(r#"[{"id":1,"type":"video","codec":"h264","selected":true},{"id":2,"type":"sub","lang":"ko","title":"한글","selected":false},{"id":9,"type":"?"}]"#);
-        assert_eq!(t.len(), 2);
+        let t = parse_tracks(r#"[{"id":1,"type":"video","codec":"h264","selected":true},{"id":2,"type":"sub","lang":"ko","title":"한글","selected":false},{"id":9,"type":"?"},{"id":3,"type":"sub","title":"srt","external-filename":"/v/영화.srt"}]"#);
+        assert_eq!((t.len(), t[2].title.as_deref()), (3, Some("영화.srt")));
         assert!(t[0].selected && t[1].kind == TrackKind::Subtitle && t[1].language.as_deref() == Some("ko"));
         assert!(parse_tracks("깨짐").is_empty());
     }

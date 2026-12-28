@@ -27,6 +27,10 @@ pub trait MediaEngine: Send {
     fn select_track(&mut self, _kind: TrackKind, _id: Option<i64>) -> Result<(), PlayError> {
         Err(unsupported("트랙 고르기"))
     }
+    /// 재생 중인 것에 따로 있는 자막을 붙이고 고른다. 붙었으면 Tracks 로 알린다. 열 수 없으면 바로 실패를 돌려준다
+    fn add_subtitle(&mut self, _file: &Media) -> Result<(), PlayError> {
+        Err(unsupported("자막 파일"))
+    }
     /// 켤 때와 설정을 바꿀 때 부른다. 재생 중에도 바로 적용한다. 모르는 것은 무시한다
     fn configure(&mut self, _options: &EngineOptions) -> Result<(), PlayError> {
         Ok(())
@@ -41,12 +45,34 @@ pub trait MediaEngine: Send {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EngineOptions {
     /// 그래픽 카드로 디코딩(되는 것만)
     pub hardware: bool,
+    pub subtitle: SubtitleStyle,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubtitleStyle {
     /// 1.0 = 보통
-    pub subtitle_scale: f64,
+    pub scale: f64,
+    /// 글꼴 이름. 비우면 시스템 기본. 없는 글자는 엔진이 다른 글꼴로 채운다
+    pub font: String,
+    pub bold: bool,
+    /// "#RRGGBB"
+    pub color: String,
+    pub outline_color: String,
+    /// 보통 크기의 글자(높이 46)를 기준으로 한 두께. 0 = 없음
+    pub outline: f64,
+    /// 글자 뒤 검은 상자의 짙기 0.0(없음) ~ 1.0
+    pub background: f64,
+    /// 모양이 정해진 자막(ASS)도 이 모양으로
+    pub force: bool,
+}
+impl Default for SubtitleStyle {
+    fn default() -> Self {
+        Self { scale: 1.0, font: String::new(), bold: false, color: "#FFFFFF".into(), outline_color: "#000000".into(), outline: 2.5, background: 0.0, force: false }
+    }
 }
 
 fn unsupported(what: &str) -> PlayError {
@@ -60,6 +86,7 @@ pub struct Capabilities {
     pub seek: bool,
     pub speed: bool,
     pub tracks: bool,
+    pub external_subtitles: bool,
     pub delay: bool,
     pub hardware_decoding: bool,
 }

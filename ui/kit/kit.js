@@ -63,7 +63,7 @@ class Item extends Part {
   }
 }
 
-/// <ui-slider min max step value label> — slide(끄는 동안), commit(놓았을 때). words(v) 를 주면 가리킨 자리의 값을 보인다
+/// <ui-slider min max step value label name snap> — slide(끄는 동안), commit·change(놓았을 때). snap 이면 step 단위로만 움직인다. words(v) 를 주면 가리킨 자리의 값을 보인다
 class Slider extends Part {
   static observedAttributes = ["min", "max", "value", "disabled"];
   build() {
@@ -90,7 +90,7 @@ class Slider extends Part {
       if (!this.held) return;
       this.held = false;
       this.classList.remove("held");
-      if (e.type === "pointerup") tell(this, "commit", this.v);
+      if (e.type === "pointerup") this.done();
     };
     this.addEventListener("pointerup", end);
     this.addEventListener("pointercancel", end);
@@ -100,19 +100,23 @@ class Slider extends Part {
       if (!by) return;
       e.preventDefault();
       this.move(this.v + by * this.num("step", 1));
-      tell(this, "commit", this.v);
+      this.done();
     });
   }
   num(k, d) { return this.hasAttribute(k) ? Number(this.getAttribute(k)) : d; }
   at(e) {
     const r = this.getBoundingClientRect(), lo = this.num("min", 0), hi = this.num("max", 100);
-    return lo + Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1) * (hi - lo);
+    const v = lo + Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1) * (hi - lo), s = this.num("step", 1);
+    return this.hasAttribute("snap") ? Math.round((lo + Math.round((v - lo) / s) * s) * 1000) / 1000 : v;
   }
+  done() { tell(this, "commit", this.v); tell(this, "change"); }
+  get name() { return this.getAttribute("name"); }
   move(v) { this.put(v); tell(this, "slide", this.v); }
   put(v) {
     const lo = this.num("min", 0), hi = this.num("max", 100);
     this.v = Math.min(Math.max(v, lo), hi);
     this.style.setProperty("--at", hi > lo ? (this.v - lo) / (hi - lo) : 0);
+    if (this.out) this.out.textContent = this.words ? this.words(this.v) : this.v;
     this.setAttribute("aria-valuemin", lo);
     this.setAttribute("aria-valuemax", hi);
     this.setAttribute("aria-valuenow", Math.round(this.v));
@@ -148,11 +152,16 @@ class Select extends Part {
     this.addEventListener("keydown", (e) => {
       if (this.box.hidden) return;
       if (e.key === "Escape") { this.close(); this.b.focus(); }
-      else if (!walk(this.box, e)) return;
+      else if (e.key.length === 1 && e.key !== " ") {
+        // 글자를 누르면 그 글자로 시작하는 다음 것으로
+        const all = [...this.box.children], from = all.indexOf(document.activeElement), k = e.key.toLowerCase();
+        all.slice(from + 1).concat(all.slice(0, from + 1)).find((b) => b.textContent.toLowerCase().startsWith(k))?.focus();
+      } else if (!walk(this.box, e)) return;
       e.preventDefault();
       e.stopPropagation();
     });
     outside(this, () => this.close());
+    addEventListener("scroll", (e) => { if (!this.box.contains(e.target)) this.close(); }, true);
     this.value = this.list[0]?.value;
   }
   get name() { return this.getAttribute("name"); }
@@ -164,13 +173,50 @@ class Select extends Part {
     this.box.replaceChildren(...this.list.map((o) => h("button", { type: "button", role: "option", "aria-selected": String(o.value === this.v), onclick: () => { this.value = o.value; this.close(); this.b.focus(); tell(this, "change"); } }, o.label)));
     this.box.hidden = false;
     this.b.setAttribute("aria-expanded", "true");
-    const r = this.b.getBoundingClientRect(), H = this.box.offsetHeight;
-    this.box.style.minWidth = `${r.width}px`;
-    this.box.style.left = `${Math.max(8, Math.min(r.left, innerWidth - this.box.offsetWidth - 8))}px`;
-    this.box.style.top = `${Math.max(8, r.bottom + 4 + H < innerHeight ? r.bottom + 4 : r.top - H - 4)}px`;
+    this.box.style.minWidth = `${this.b.offsetWidth}px`;
+    place(this.box, this.b);
     (this.box.querySelector("[aria-selected=true]") ?? this.box.firstChild)?.focus();
   }
   close() { this.box.hidden = true; this.b.setAttribute("aria-expanded", "false"); }
+}
+
+/// 색 고르기 <ui-color name label colors="#FFFFFF,…"> — change. 견본에서 고르거나 #RRGGBB 를 쓴다
+class Color extends Part {
+  build() {
+    this.face = h("i");
+    this.b = h("button", { type: "button", "aria-haspopup": "dialog", "aria-expanded": "false", "aria-label": this.getAttribute("label"), onclick: () => (this.box.hidden ? this.open() : this.close()) }, this.face, icon("down"));
+    this.i = h("input", { type: "text", maxlength: 7, spellcheck: "false", autocomplete: "off", "aria-label": "색 번호" });
+    this.i.addEventListener("change", (e) => { e.stopPropagation(); this.typed(); });
+    this.box = h("div", { class: "ui-pop", hidden: true }, h("div", {}, ...(this.getAttribute("colors") ?? "").split(",").map((c) => h("button", { type: "button", "aria-label": c, "data-color": c, style: `background:${c}`, onclick: () => { this.pick(c); this.close(); this.b.focus(); } }))), this.i);
+    this.append(this.b, this.box);
+    this.addEventListener("keydown", (e) => {
+      if (this.box.hidden || (e.key !== "Escape" && e.key !== "Enter")) return;
+      if (e.key === "Enter" && e.target !== this.i) return;
+      if (e.key === "Enter") this.typed();
+      this.close();
+      this.b.focus();
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    outside(this, () => this.close());
+    addEventListener("scroll", () => this.close(), true);
+  }
+  get name() { return this.getAttribute("name"); }
+  get value() { return this.v; }
+  set value(v) { this.v = v; this.i.value = v; this.face.style.background = v; for (const b of this.box.querySelectorAll("button")) b.toggleAttribute("aria-current", b.dataset.color === v); }
+  pick(v) { if (v !== this.v) { this.value = v; tell(this, "change"); } }
+  typed() {
+    const m = /^#?([0-9a-f]{6})$/i.exec(this.i.value.trim());
+    m ? this.pick(`#${m[1].toUpperCase()}`) : (this.i.value = this.v);
+  }
+  open() { this.box.hidden = false; this.b.setAttribute("aria-expanded", "true"); place(this.box, this.b); }
+  close() { this.box.hidden = true; this.b.setAttribute("aria-expanded", "false"); }
+}
+/// 펼친 것을 단추 아래(자리가 없으면 위)에
+function place(box, b) {
+  const r = b.getBoundingClientRect(), H = box.offsetHeight;
+  box.style.left = `${Math.max(8, Math.min(r.right - box.offsetWidth, innerWidth - box.offsetWidth - 8))}px`;
+  box.style.top = `${Math.max(8, r.bottom + 4 + H < innerHeight ? r.bottom + 4 : r.top - H - 4)}px`;
 }
 
 /// <ui-field name label type placeholder required> — input
@@ -205,7 +251,9 @@ class Form extends Part {
 class Row extends Part {
   build() {
     const label = this.getAttribute("label"), note = this.getAttribute("note"), s = this.querySelector("ui-switch");
-    for (const p of this.querySelectorAll("ui-switch,ui-select")) { p.init(); p.b.setAttribute("aria-label", label); }
+    for (const p of this.querySelectorAll("ui-switch,ui-select,ui-color,ui-slider")) { p.init(); (p.b ?? p).setAttribute("aria-label", label); }
+    const bar = this.querySelector("ui-slider");
+    if (bar) { bar.before(bar.out = h("output")); bar.put(bar.v); }
     this.prepend(h("div", {}, label, ...(note ? [h("small", {}, note)] : [])));
     if (s) this.addEventListener("click", (e) => { if (!s.contains(e.target)) s.b.click(); });
   }
@@ -315,7 +363,7 @@ function walk(box, e) {
 }
 const outside = (el, f) => addEventListener("pointerdown", (e) => { if (!el.contains(e.target)) f(e); }, true);
 /// 글자를 쓰는 중인지 — 앱의 단축키를 멈춘다
-export const typing = (e) => !!e.target.closest?.("ui-field");
+export const typing = (e) => !!e.target.closest?.("ui-field,ui-color input");
 
 // 도움말. hint 속성이 있는 것에 마우스를 올리면 나온다
 const hint = {
@@ -341,4 +389,4 @@ document.documentElement.addEventListener("mouseleave", () => { hint.on = null; 
 addEventListener("pointerdown", () => { hint.hide(); delete document.documentElement.dataset.keys; }, true);
 addEventListener("keydown", (e) => { hint.hide(); if (e.key === "Tab") document.documentElement.dataset.keys = ""; }, true);
 
-for (const [name, part] of Object.entries({ button: Button, item: Item, slider: Slider, switch: Switch, select: Select, field: Field, form: Form, row: Row, dialog: Dialog, menu: Menu, toast: Toast, spinner: Spinner })) customElements.define(`ui-${name}`, part);
+for (const [name, part] of Object.entries({ button: Button, item: Item, slider: Slider, switch: Switch, select: Select, color: Color, field: Field, form: Form, row: Row, dialog: Dialog, menu: Menu, toast: Toast, spinner: Spinner })) customElements.define(`ui-${name}`, part);

@@ -52,6 +52,8 @@ struct Inner {
     saved_at: Instant,
     /// 지금 영상의 자막을 늦추는 초
     subtitle_delay: f64,
+    /// 지금 영상에 따로 붙인 자막. 재생이 시작되기 전이면 시작될 때 붙인다
+    subtitles: Vec<Media>,
     /// 저장하지 않은 설정이 있나
     dirty: bool,
     pace: Pace,
@@ -127,6 +129,7 @@ impl Player {
             duration: None,
             saved_at: Instant::now(),
             subtitle_delay: 0.0,
+            subtitles: vec![],
             dirty: false,
             pace: PACE,
             live: None,
@@ -152,9 +155,43 @@ impl Player {
         drop(old); // 잠그지 않은 채로 닫는다
     }
 
-    /// 목록을 갈아 끼우고 첫 번째부터 재생한다
+    /// 목록을 갈아 끼우고 첫 번째부터 재생한다. 자막 파일이 섞여 있으면 첫 영상에, 자막뿐이면 보던 것에 붙인다
     pub fn open(&self, list: Vec<Media>) -> Result<(), PlayError> {
-        self.open_at(list, 0)
+        let (subs, list): (Vec<_>, Vec<_>) = list.into_iter().partition(Media::is_subtitle);
+        if list.is_empty() {
+            return self.add_subtitles(subs);
+        }
+        self.open_at(list, 0)?;
+        self.add_subtitles(subs)
+    }
+    /// 지금 영상에 자막 파일을 붙이고 마지막 것을 고른다. 영상과 함께 기억한다
+    pub fn add_subtitles(&self, list: Vec<Media>) -> Result<(), PlayError> {
+        if list.is_empty() {
+            return Ok(());
+        }
+        let mut g = self.lock();
+        if g.current.is_none() {
+            return Err(PlayError::new(ErrorKind::Subtitle, "먼저 영상을 여세요"));
+        }
+        if !g.played {
+            g.subtitles = list; // 고른 것이 기억해 둔 것보다 먼저다
+            return Ok(());
+        }
+        for m in list {
+            g.engine()?.add_subtitle(&m)?;
+            g.subtitles.push(m);
+        }
+        g.remember();
+        g.dirty = true;
+        Ok(())
+    }
+    /// 보고 있는 파일의 폴더 — 자막을 고르는 창을 여기서 연다
+    pub fn folder(&self) -> Option<std::path::PathBuf> {
+        let g = self.lock();
+        match &g.list.get(g.current?)?.location {
+            Location::File(p) => std::path::absolute(p).ok()?.parent().map(Into::into),
+            _ => None,
+        }
     }
     pub fn open_at(&self, list: Vec<Media>, first: usize) -> Result<(), PlayError> {
         if list.is_empty() {
@@ -172,10 +209,12 @@ impl Player {
         if self.lock().current.is_none() {
             return self.open(list);
         }
+        let (subs, list): (Vec<_>, Vec<_>) = list.into_iter().partition(Media::is_subtitle);
         let mut g = self.lock();
         g.list.extend(list);
         g.tell_list();
-        Ok(())
+        drop(g);
+        self.add_subtitles(subs)
     }
     pub fn play(&self, index: usize) -> Result<(), PlayError> {
         let mut g = self.lock();
@@ -301,6 +340,7 @@ impl Inner {
         (self.switching, self.played, self.position, self.duration) = (true, false, start, None);
         self.live = m.is_live().then(|| Live::new(self.pace));
         self.subtitle_delay = self.history.subtitle_delay(&m);
+        self.subtitles = self.history.subtitle(&m).into_iter().collect();
         self.tell_list();
         let (sub, audio) = (self.subtitle_delay, self.settings.audio_delay);
         let e = self.engine()?;
@@ -377,7 +417,7 @@ impl Inner {
         }
         if let (Some(i), true) = (self.current, self.played) {
             let m = self.list[i].clone();
-            self.history.record(&m, self.position, self.duration, self.subtitle_delay);
+            self.history.record(&m, self.position, self.duration, self.subtitle_delay, self.subtitles.last());
         }
     }
     fn save(&mut self) {
@@ -423,15 +463,24 @@ impl Inner {
                 _ => {}
             }
         }
+        let mut attach = false;
         match &e {
             Event::Position(p) => self.position = *p,
             Event::Duration(d) => self.duration = *d,
-            Event::State(State::Playing) => self.played = true,
+            Event::State(State::Playing) if !std::mem::replace(&mut self.played, true) => attach = true,
             _ => {}
         }
         let (failed, ended) = (matches!(e, Event::Error(_)), e == Event::State(State::Ended));
         let settled = matches!(e, Event::State(State::Paused | State::Idle));
         (self.notify)(Update::Engine(e));
+        if attach {
+            for m in std::mem::take(&mut self.subtitles) {
+                match self.engine().and_then(|e| e.add_subtitle(&m)) {
+                    Ok(()) => self.subtitles.push(m),
+                    Err(e) => (self.notify)(Update::Engine(Event::Error(e))), // 지웠거나 옮긴 자막은 잊는다
+                }
+            }
+        }
         if failed || ended {
             if ended {
                 self.remember(); // 끝까지 봤으므로 다음에는 처음부터
@@ -639,6 +688,36 @@ mod tests {
         p.stop().unwrap();
         std::thread::sleep(Duration::from_millis(700));
         assert!(!rx.try_iter().any(|u| retry(1)(&u)), "그만뒀는데 다시 연결함");
+    }
+
+    #[test]
+    fn attaches_and_remembers_subtitles() {
+        let paths = temp_paths("subs");
+        let shown = |name: &'static str| move |u: &Update| matches!(u, Update::Engine(Event::Tracks(t)) if t[0].title.as_deref() == Some(name));
+        let failed = |u: &Update| matches!(u, Update::Engine(Event::Error(e)) if e.kind == ErrorKind::Subtitle);
+        {
+            let (p, rx) = player(&paths);
+            assert_eq!(p.open(vec![Media::file("/ㄱ.srt")]).unwrap_err().kind, ErrorKind::Subtitle);
+            // 영상과 함께 준 것은 재생이 시작되면
+            p.open(vec![Media::file("/v/ㄱ.srt"), Media::file("/v/가.mp4")]).unwrap();
+            wait(&rx, "함께 연 자막", shown("ㄱ.srt"));
+            assert_eq!(p.folder().unwrap(), std::path::absolute("/v").unwrap());
+            // 자막만 주면 보던 것에. 못 여는 것은 바로 알린다
+            p.open(vec![Media::file("/v/ㄴ.SMI")]).unwrap();
+            wait(&rx, "바꾼 자막", shown("ㄴ.SMI"));
+            assert_eq!(p.open(vec![Media::file("/없는.srt")]).unwrap_err().kind, ErrorKind::Subtitle);
+            p.stop().unwrap();
+            p.save();
+        }
+        let (p, rx) = player(&paths);
+        p.open(vec![Media::file("/v/가.mp4")]).unwrap();
+        wait(&rx, "기억한 자막", shown("ㄴ.SMI"));
+        p.open(vec![Media::file("/v/가.mp4"), Media::file("/없는.srt")]).unwrap();
+        wait(&rx, "못 연 자막", failed);
+        p.stop().unwrap();
+        p.open(vec![Media::file("/v/가.mp4")]).unwrap();
+        wait(&rx, "재생", state(State::Ended));
+        assert!(!rx.try_iter().any(|u| failed(&u)), "못 연 자막을 기억함");
     }
 
     #[test]

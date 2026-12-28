@@ -1,4 +1,4 @@
-use lp_core::{EngineOptions, Location, Media, Origin};
+use lp_core::{EngineOptions, SubtitleStyle, Location, Media, Origin};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -63,24 +63,66 @@ pub struct Preferences {
     pub skip_seconds: f64,
     pub hardware: bool,
     pub subtitle_scale: f64,
+    pub subtitle_font: String,
+    pub subtitle_bold: bool,
+    pub subtitle_color: String,
+    pub subtitle_outline_color: String,
+    pub subtitle_outline: f64,
+    pub subtitle_background: f64,
+    pub subtitle_force: bool,
     /// 본 것과 보던 자리를 남긴다
     pub keep_history: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
-        Self { resume: true, autoplay_next: true, skip_seconds: 5.0, hardware: true, subtitle_scale: 1.0, keep_history: true }
+        let s = SubtitleStyle::default();
+        Self {
+            resume: true,
+            autoplay_next: true,
+            skip_seconds: 5.0,
+            hardware: true,
+            subtitle_scale: s.scale,
+            subtitle_font: s.font,
+            subtitle_bold: s.bold,
+            subtitle_color: s.color,
+            subtitle_outline_color: s.outline_color,
+            subtitle_outline: s.outline,
+            subtitle_background: s.background,
+            subtitle_force: s.force,
+            keep_history: true,
+        }
     }
 }
 impl Preferences {
     /// 파일을 손으로 고쳤어도 쓸 수 있는 값으로
     pub(crate) fn sane(mut self) -> Self {
-        let ok = |v: f64, lo: f64, hi: f64, d: f64| if v.is_finite() { v.clamp(lo, hi) } else { d };
-        self.skip_seconds = ok(self.skip_seconds, 1.0, 600.0, 5.0);
-        self.subtitle_scale = ok(self.subtitle_scale, 0.5, 3.0, 1.0);
+        let d = Self::default();
+        let ok = |v: &mut f64, lo: f64, hi: f64, d: f64| *v = if v.is_finite() { v.clamp(lo, hi) } else { d };
+        ok(&mut self.skip_seconds, 1.0, 600.0, d.skip_seconds);
+        ok(&mut self.subtitle_scale, 0.5, 3.0, d.subtitle_scale);
+        ok(&mut self.subtitle_outline, 0.0, 10.0, d.subtitle_outline);
+        ok(&mut self.subtitle_background, 0.0, 1.0, d.subtitle_background);
+        for (v, d) in [(&mut self.subtitle_color, d.subtitle_color), (&mut self.subtitle_outline_color, d.subtitle_outline_color)] {
+            let hex = v.strip_prefix('#').is_some_and(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+            *v = if hex { v.to_ascii_uppercase() } else { d };
+        }
+        if self.subtitle_font.len() > 200 || self.subtitle_font.contains(char::is_control) {
+            self.subtitle_font.clear();
+        }
         self
     }
     pub(crate) fn engine(&self) -> EngineOptions {
-        EngineOptions { hardware: self.hardware, subtitle_scale: self.subtitle_scale }
+        let subtitle = SubtitleStyle {
+            scale: self.subtitle_scale,
+            font: self.subtitle_font.clone(),
+            bold: self.subtitle_bold,
+            color: self.subtitle_color.clone(),
+            outline_color: self.subtitle_outline_color.clone(),
+            outline: self.subtitle_outline,
+            background: self.subtitle_background,
+            force: self.subtitle_force,
+        };
+        EngineOptions { hardware: self.hardware, subtitle }
     }
 }
 
@@ -151,6 +193,9 @@ struct Entry {
     /// 자막을 늦추는 초 — 파일 탓이므로 영상마다 기억한다
     #[serde(default, skip_serializing_if = "is_zero")]
     subtitle_delay: f64,
+    /// 따로 붙인 자막 파일
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subtitle: Option<Saved>,
 }
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
@@ -181,11 +226,11 @@ impl History {
         write(&p.history(), self)
     }
     /// 맨 앞에 적는다. 끝까지 봤으면 자리는 0. 주소에 계정이 있으면 남기지 않는다
-    pub fn record(&mut self, m: &Media, position: f64, duration: Option<f64>, subtitle_delay: f64) {
+    pub fn record(&mut self, m: &Media, position: f64, duration: Option<f64>, subtitle_delay: f64, subtitle: Option<&Media>) {
         let Some(at) = Saved::new(m) else { return };
         self.entries.retain(|e| e.at != at);
         let position = if resumable(position, duration) { position } else { 0.0 };
-        self.entries.insert(0, Entry { at, position, duration, subtitle_delay });
+        self.entries.insert(0, Entry { at, position, duration, subtitle_delay, subtitle: subtitle.and_then(Saved::new) });
         self.entries.truncate(KEEP);
     }
     fn find(&self, m: &Media) -> Option<&Entry> {
@@ -194,6 +239,9 @@ impl History {
     }
     pub fn subtitle_delay(&self, m: &Media) -> f64 {
         self.find(m).map_or(0.0, |e| delay(e.subtitle_delay, MAX_SUBTITLE_DELAY))
+    }
+    pub fn subtitle(&self, m: &Media) -> Option<Media> {
+        self.find(m)?.subtitle.as_ref().map(Saved::media)
     }
     /// 이어서 볼 자리. 처음부터면 0
     pub fn resume(&self, m: &Media) -> f64 {
@@ -255,16 +303,17 @@ pub(crate) mod tests {
         let p = temp_paths("history");
         let mut h = History::load(&p);
         let (a, b) = (Media::file("/v/가.mkv"), Media::parse("https://h/b.mp4?t=1").unwrap());
-        h.record(&a, 60.0, Some(100.0), -1.5);
-        h.record(&b, 97.0, Some(100.0), 0.0); // 거의 끝 → 처음부터
-        h.record(&Media::parse("rtsp://u:p@cam/1").unwrap(), 50.0, None, 0.0); // 계정이 있어 남기지 않음
+        h.record(&a, 60.0, Some(100.0), -1.5, Some(&Media::file("/v/가.smi")));
+        h.record(&b, 97.0, Some(100.0), 0.0, None); // 거의 끝 → 처음부터
+        h.record(&Media::parse("rtsp://u:p@cam/1").unwrap(), 50.0, None, 0.0, None); // 계정이 있어 남기지 않음
         #[cfg(unix)]
         let odd = Media::file(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b"/v/\xbf\xb5.mkv".to_vec()));
         #[cfg(unix)]
-        h.record(&odd, 30.0, Some(100.0), 0.0);
+        h.record(&odd, 30.0, Some(100.0), 0.0, None);
         h.save(&p).unwrap();
         let h = History::load(&p);
         assert_eq!((h.resume(&a), h.resume(&b), h.resume(&Media::file("/v/나.mkv"))), (60.0, 0.0, 0.0));
+        assert!(h.subtitle(&a) == Some(Media::file("/v/가.smi")) && h.subtitle(&b).is_none());
         assert_eq!((h.subtitle_delay(&a), h.subtitle_delay(&b)), (-1.5, 0.0));
         #[cfg(unix)]
         {
@@ -287,6 +336,9 @@ pub(crate) mod tests {
         assert!(p.settings().with_extension("json.bad").exists());
         std::fs::write(p.settings(), r#"{"volume": 7, "모르는것": 1}"#).unwrap();
         assert_eq!(Settings::load(&p).volume, 1.0);
+        std::fs::write(p.settings(), r##"{"preferences": {"subtitle_color": "#ffee00", "subtitle_outline_color": "red", "subtitle_outline": 99, "subtitle_font": "a\nb"}}"##).unwrap();
+        let s = Settings::load(&p).preferences;
+        assert_eq!((s.subtitle_color.as_str(), s.subtitle_outline_color.as_str(), s.subtitle_outline, s.subtitle_font.as_str()), ("#FFEE00", "#000000", 10.0, ""));
         assert_eq!((delay(0.1 + 0.2, 5.0), delay(-9.0, 5.0), delay(f64::NAN, 5.0)), (0.3, -5.0, 0.0));
     }
 }

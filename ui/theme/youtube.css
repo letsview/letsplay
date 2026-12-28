@@ -22,6 +22,7 @@
   --scrim:#0009;
   --note:#000000b3;
   --hint:#1c1c1ce6;
+  --scene:linear-gradient(120deg,#35506b,#7d8f86 55%,#c9b48a); /* 자막 미리보기의 바탕 */
   --edge:#ffffff24;
   --shade-top:linear-gradient(#000c,#0006); --shade-bottom:linear-gradient(#0000,#000c);
   --round-button:18px; --round-pop:12px; --round-note:8px;

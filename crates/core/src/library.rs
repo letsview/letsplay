@@ -21,6 +21,9 @@ pub struct Entry {
 pub const MEDIA_EXTENSIONS: &[&str] =
     &["mp4", "mkv", "webm", "mov", "avi", "ts", "m2ts", "mts", "mpg", "mpeg", "m4v", "wmv", "flv", "ogv", "3gp", "mp3", "flac", "m4a", "ogg", "opus", "wav"];
 
+/// 영상과 따로 있는 자막
+pub const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "smi", "sami", "ass", "ssa", "vtt", "sub", "idx", "sup"];
+
 pub fn is_media_name(n: &str) -> bool {
     n.rsplit_once('.').is_some_and(|(_, e)| MEDIA_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }

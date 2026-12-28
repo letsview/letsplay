@@ -98,6 +98,11 @@ impl Media {
         }
     }
 
+    /// 자막 파일인가(확장자로)
+    pub fn is_subtitle(&self) -> bool {
+        matches!(&self.location, Location::File(p) if p.extension().and_then(|e| e.to_str()).is_some_and(|e| crate::SUBTITLE_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e))))
+    }
+
     pub fn is_live(&self) -> bool {
         matches!(self.location, Location::Rtsp(_))
     }
@@ -205,6 +210,8 @@ pub enum ErrorKind {
     Open,
     /// 형식이나 코덱을 모름
     Format,
+    /// 자막을 열 수 없음 — 영상은 그대로 나온다
+    Subtitle,
     /// 이 엔진에 없는 기능
     Unsupported,
     /// 엔진을 쓸 수 없음(라이브러리 없음 등)
@@ -230,6 +237,7 @@ mod tests {
     #[test]
     fn parses_addresses() {
         assert!(Media::parse(" /a/b c.mkv ").unwrap() == Media::file("/a/b c.mkv"));
+        assert!(Media::file("/a/b.KO.SMI").is_subtitle() && !Media::file("/a/srt").is_subtitle() && !Media::file("/a/b.mkv").is_subtitle());
         assert!(Media::parse("RTSP://cam/1").unwrap().is_live());
         assert!(matches!(Media::parse("https://h/v.mp4").unwrap().location, Location::Http(_)));
         for bad in ["", "edl://x", "lavfi://y", "rtsp://", "http://a\nb"] {

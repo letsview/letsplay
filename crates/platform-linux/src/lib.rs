@@ -44,6 +44,14 @@ pub fn dropped_paths(seen: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// 창에 영상 화면을 붙인다. `content` 는 웹 화면이 든 상자. 돌려주는 것은 그린 횟수(측정용)
+/// 설치된 글꼴 이름. 화면 스레드에서 부른다
+pub fn fonts(content: &gtk::Box) -> Vec<String> {
+    let mut v: Vec<String> = content.pango_context().list_families().iter().map(|f| f.name().to_string()).collect();
+    v.sort_by_key(|n| n.to_lowercase());
+    v.dedup();
+    v
+}
+
 pub fn attach(content: &gtk::Box, renderer: Box<dyn FrameRenderer>) -> Result<Arc<AtomicU64>, String> {
     let ui = content.children().pop().ok_or("웹 화면이 없음")?;
     watch_drops(&ui);

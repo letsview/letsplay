@@ -6,7 +6,8 @@ const when = (id, type, f) => $(id).addEventListener(type, f);
 let caps = {}, state = "idle", pos = 0, dur = null, list = [], current = null, at = null, live = false, speed = 1, loud = 100, hideAt, prefs = { skip_seconds: 5 };
 let own = { audio: [], subtitle: [] }, lastSubtitle = null;
 
-const call = (cmd, args) => host.call(cmd, args).catch((e) => toast(e?.message ?? String(e)));
+const call = (cmd, args) => host.call(cmd, args).catch((e) => toast(e?.kind === "subtitle" ? why(e) : e?.message ?? String(e)));
+const why = (e) => e?.kind === "subtitle" ? `${WHY.subtitle} — ${e.message}` : WHY[e?.kind] ?? e?.message ?? String(e);
 const toast = (m) => $("toast").say(m, 5);
 const clock = (s) => {
   s = Math.max(0, Math.floor(s));
@@ -110,7 +111,8 @@ function captions() {
   note1(picked("subtitle") ? `자막 ${called(picked("subtitle"))}` : "자막 끔");
 }
 /// 톱니바퀴 메뉴. 없는 기능은 줄도 없다
-const trackPage = (kind) => () => ({ title: NAME[kind], items: [{ label: "끔", checked: !picked(kind), press: () => pick(kind, null) }, ...own[kind].map((t) => ({ label: called(t), checked: t.selected, press: () => pick(kind, t.id) }))] });
+const trackPage = (kind) => () => ({ title: NAME[kind], items: [...(has(kind) ? [{ label: "끔", checked: !picked(kind), press: () => pick(kind, null) }] : []), ...own[kind].map((t) => ({ label: called(t), checked: t.selected, press: () => pick(kind, t.id) })),
+  ...(kind === "subtitle" && caps.external_subtitles ? [{ icon: "folder", label: "자막 파일 열기…", press: () => { $("options").close(); call("player_pick_subtitle"); } }] : [])] });
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2], pace = (v) => v === 1 ? "보통" : `${v}배`;
 const speedPage = () => ({ title: "재생 속도", items: SPEEDS.map((v) => ({ label: pace(v), checked: v === speed, press: () => { speed = v; call("player_speed", { speed: v }); } })) });
 const syncPage = () => ({ title: "싱크", items: [
@@ -119,13 +121,13 @@ const syncPage = () => ({ title: "싱크", items: [
   { text: "자막은 이 영상에만, 소리는 모든 영상에 적용됩니다." },
 ] });
 const options = () => ({ items: [
-  caps.tracks && has("subtitle") && { icon: "captions", label: "자막", value: picked("subtitle") ? called(picked("subtitle")) : "끔", page: trackPage("subtitle") },
+  (caps.external_subtitles || (caps.tracks && has("subtitle"))) && { icon: "captions", label: "자막", value: picked("subtitle") ? called(picked("subtitle")) : "끔", page: trackPage("subtitle") },
   caps.tracks && own.audio.length > 1 && { icon: "sound", label: "소리", value: picked("audio") ? called(picked("audio")) : "끔", page: trackPage("audio") }, // 고를 것이 있을 때만
   caps.speed && dur && { icon: "speed", label: "재생 속도", value: pace(speed), page: speedPage },
   caps.delay && (has("subtitle") || has("audio")) && { icon: "sync", label: "자막·소리 싱크", value: delay.subtitle || delay.audio ? "맞춤" : "그대로", page: syncPage },
 ].filter(Boolean) });
 
-const WHY = { auth: "계정이나 비밀번호가 맞지 않습니다", open: "열지 못했습니다 — 파일이 없거나 서버에 연결할 수 없습니다", format: "재생할 수 없는 형식입니다" };
+const WHY = { auth: "계정이나 비밀번호가 맞지 않습니다", open: "열지 못했습니다 — 파일이 없거나 서버에 연결할 수 없습니다", format: "재생할 수 없는 형식입니다", subtitle: "자막을 열지 못했습니다" };
 // ── 서버(WebDAV) — at = { id, name, folder }. folder 는 서버가 준 자리(퍼센트 인코딩)를 그대로 쓴다
 const size = (n) => n == null ? "" : n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(0)} MB` : `${(n / 1e9).toFixed(1)} GB`;
 /// 등록한 것의 목록(서버·카메라)
@@ -214,7 +216,7 @@ const on = {
   playlist,
   retry,
   video(v) { $("info").textContent = `${v.width}×${v.height}${v.hardware ? ` · ${v.hardware}` : ""}`; },
-  error(e) { toast(WHY[e.kind] ?? e.message); },
+  error(e) { toast(why(e)); },
 };
 
 const seekTo = (s) => { if (caps.seek && dur) { pos = Math.min(Math.max(s, 0), dur); call("player_seek", { seconds: pos }); draw(); } };
@@ -246,24 +248,49 @@ const field = (k) => $("set").querySelector(`[name=${k}]`);
 function fill() {
   for (const [k, v] of Object.entries(prefs)) {
     const el = field(k);
-    // 파일을 손으로 고쳐 목록에 없는 값이면 그 값을 넣어 보인다
-    if (el.options && !el.options.some((o) => o.value === String(v))) el.options = [...el.options, { value: String(v), label: k === "skip_seconds" ? `${v}초` : `${v}배` }];
+    // 파일을 손으로 고쳤거나 지운 글꼴이라 목록에 없는 값이면 그 값을 넣어 보인다
+    if (el.options && !el.options.some((o) => o.value === String(v))) el.options = [...el.options, { value: String(v), label: k === "skip_seconds" ? `${v}초` : k === "subtitle_background" ? `${v * 100}%` : v }];
     el.value = v;
   }
+  sample();
 }
+/// 자막 미리보기. 실제 크기의 절반쯤으로 보인다
+function sample() {
+  const v = (k) => field(`subtitle_${k}`).value, s = $("sample").firstElementChild.style, px = 22 * v("scale");
+  s.fontFamily = v("font") ? `"${v("font").replace(/["\\]/g, "")}", sans-serif` : "sans-serif";
+  s.fontSize = `${px}px`;
+  s.fontWeight = v("bold") ? 700 : 400;
+  s.color = v("color");
+  s.webkitTextStroke = `${(v("outline") * 2 * px) / 46}px ${v("outline_color")}`;
+  s.background = `rgb(0 0 0 / ${v("background")})`;
+}
+field("subtitle_scale").words = (v) => `${Math.round(v * 100)}%`;
+field("subtitle_outline").words = (v) => v ? String(v) : "없음";
+for (const k of ["subtitle_scale", "subtitle_outline"]) field(k).addEventListener("slide", sample);
+let families;
 async function settings() {
   if (dialog() === $("set")) return $("set").close();
   fill();
   $("set-hw").hidden = !caps.hardware_decoding;
   $("set-sub").hidden = !caps.tracks;
   $("options").close();
+  if (!families && caps.tracks) {
+    families = (await call("fonts")) ?? [];
+    field("subtitle_font").options = [...field("subtitle_font").options.slice(0, 1), ...families.map((f) => ({ value: f, label: f }))];
+    fill();
+  }
   $("set").open();
   show();
   const a = await call("about");
   if (a) $("about").replaceChildren(...["버전", a.version, "재생 엔진", a.engine, "설정 위치", a.config, "라이선스", "MIT 또는 Apache-2.0"].map((x) => h("span", {}, x)));
 }
 when("set", "change", async ({ target: el }) => {
-  prefs = (await call("preferences_set", { value: { ...prefs, [el.name]: el.options ? Number(el.value) : el.value } })) ?? prefs;
+  prefs = (await call("preferences_set", { value: { ...prefs, [el.name]: typeof prefs[el.name] === "number" ? Number(el.value) : el.value } })) ?? prefs;
+  fill();
+});
+// 빠진 값은 앱이 기본값으로 채운다
+when("set-sub-reset", "press", async () => {
+  prefs = (await call("preferences_set", { value: Object.fromEntries(Object.entries(prefs).filter(([k]) => !k.startsWith("subtitle_"))) })) ?? prefs;
   fill();
 });
 when("set-b", "press", settings);

@@ -76,7 +76,7 @@ impl MediaEngine for FakeEngine {
         "fake"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { seek: true, delay: true, ..Default::default() }
+        Capabilities { seek: true, delay: true, external_subtitles: true, ..Default::default() }
     }
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
@@ -114,6 +114,14 @@ impl MediaEngine for FakeEngine {
     fn seek(&mut self, seconds: f64) -> Result<(), PlayError> {
         self.s.lock().unwrap().pos = seconds.clamp(0.0, LENGTH);
         (self.sink)(Event::Position(seconds));
+        Ok(())
+    }
+    fn add_subtitle(&mut self, file: &Media) -> Result<(), PlayError> {
+        let title = file.display_name();
+        if title.contains("없는") {
+            return Err(PlayError::new(ErrorKind::Subtitle, "열 수 없음"));
+        }
+        (self.sink)(Event::Tracks(vec![Track { kind: TrackKind::Subtitle, id: 1, title: Some(title), language: None, codec: None, selected: true }]));
         Ok(())
     }
     fn set_delay(&mut self, _: TrackKind, _: f64) -> Result<(), PlayError> {

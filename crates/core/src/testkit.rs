@@ -88,13 +88,26 @@ pub fn conformance(make: impl Fn(EventSink) -> Box<dyn MediaEngine>, good: &Medi
     }
     assert_eq!(e.set_volume(0.5).is_ok(), caps.audio);
     assert_eq!(e.set_speed(2.0).is_ok(), caps.speed);
-    e.configure(&EngineOptions { hardware: false, subtitle_scale: 1.5 }).unwrap();
+    let odd = SubtitleStyle { scale: 1.5, font: "없는 글꼴, x".into(), bold: true, color: "#FFEE00".into(), outline: 0.0, background: 0.5, force: true, ..Default::default() };
+    for subtitle in [odd, SubtitleStyle::default()] {
+        e.configure(&EngineOptions { hardware: false, subtitle }).unwrap();
+    }
     for f in [0.1, 0.0] {
         e.set_subtitle_inset(f).unwrap();
     }
     for (kind, s) in [(TrackKind::Subtitle, 0.3), (TrackKind::Audio, -0.1), (TrackKind::Subtitle, 0.0), (TrackKind::Audio, 0.0)] {
         assert_eq!(e.set_delay(kind, s).is_ok(), caps.delay);
     }
+    let dir = std::env::temp_dir().join(format!("lp-sub-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let srt = dir.join("자막.srt");
+    std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:09,000\n글자\n").unwrap();
+    assert_eq!(e.add_subtitle(&Media::file(&srt)).is_ok(), caps.external_subtitles);
+    if caps.external_subtitles {
+        log.wait("붙인 자막", |e| matches!(e, Event::Tracks(t) if t.iter().any(|t| t.kind == TrackKind::Subtitle && t.selected && t.title.as_deref() == Some("자막.srt"))));
+        assert_eq!(e.add_subtitle(&Media::file(dir.join("없는.srt"))).unwrap_err().kind, ErrorKind::Subtitle);
+    }
+    let _ = std::fs::remove_dir_all(dir);
     assert_eq!(e.select_track(TrackKind::Subtitle, None).is_ok(), caps.tracks);
 
     log.state(State::Ended);

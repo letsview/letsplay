@@ -67,6 +67,16 @@ fn player_pick(app: AppHandle, p: P, add: bool) -> Done {
     let list = picked.into_iter().filter_map(|f| f.into_path().ok()).map(Media::file).collect();
     if add { p.enqueue(list) } else { p.open(list) }
 }
+/// 보고 있는 영상에 붙일 자막. 고른 것이 없으면 false
+#[tauri::command(async)]
+fn player_pick_subtitle(app: AppHandle, p: P) -> Result<bool, PlayError> {
+    let mut d = app.dialog().file().add_filter("자막", SUBTITLE_EXTENSIONS).add_filter("모든 파일", &["*"]);
+    if let Some(f) = p.folder() {
+        d = d.set_directory(f);
+    }
+    let Some(f) = d.blocking_pick_file().and_then(|f| f.into_path().ok()) else { return Ok(false) };
+    p.add_subtitles(vec![Media::file(f)]).map(|_| true)
+}
 #[tauri::command(async)]
 fn player_play(p: P, index: usize) -> Done {
     p.play(index)
@@ -118,6 +128,18 @@ struct About {
 fn about(app: AppHandle, p: P) -> About {
     let config = app.path().app_config_dir().map(|d| d.display().to_string()).unwrap_or_default();
     About { version: env!("CARGO_PKG_VERSION"), engine: p.info().map_or_else(|e| e.message, |(n, _)| n.to_string()), config }
+}
+/// 처음 물을 때 화면 스레드에서 한 번만 센다
+#[tauri::command(async)]
+fn fonts(w: tauri::WebviewWindow) -> Vec<String> {
+    static ALL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let w2 = w.clone();
+        let _ = w.run_on_main_thread(move || drop(tx.send(platform::fonts(&w2))));
+        rx.recv().unwrap_or_default()
+    })
+    .clone()
 }
 #[tauri::command(async)]
 fn preferences_get(p: P) -> Preferences {
@@ -238,7 +260,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            player_ready, player_open_address, player_pick, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_track, player_delay, player_subtitle_inset, about, preferences_get, preferences_set, recent_list, recent_open, recent_clear,
+            player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, recent_list, recent_open, recent_clear,
             server_list, server_add, server_remove, server_browse, server_play,
             camera_list, camera_add, camera_remove, camera_play
         ])

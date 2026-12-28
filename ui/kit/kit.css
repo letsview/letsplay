@@ -39,6 +39,10 @@ ui-select>button:hover{background:var(--hover)}ui-select>button svg{width:18px;h
 ui-select .ui-pop button{display:block;width:100%;height:36px;padding:0 16px;text-align:left;white-space:nowrap}
 ui-select .ui-pop button:hover,ui-select .ui-pop button:focus{background:var(--hover);outline:0}ui-select [aria-selected=true]{background:var(--press)}
 ui-option{display:none}
+ui-color{display:block;flex:none}ui-color>button{display:flex;align-items:center;gap:6px;height:36px;padding:0 8px;border:1px solid var(--line);border-radius:var(--round-note);background:none;color:inherit;cursor:pointer}ui-color>button:hover{background:var(--hover)}ui-color>button svg{width:18px;height:18px}
+ui-color i{width:36px;height:20px;border-radius:4px;border:1px solid var(--line)}ui-color .ui-pop{padding:12px}ui-color .ui-pop div{display:grid;grid-template-columns:repeat(6,28px);gap:8px;margin-bottom:10px}
+ui-color .ui-pop button{width:28px;height:28px;padding:0;border:1px solid var(--line);border-radius:50%;cursor:pointer}ui-color .ui-pop [aria-current]{box-shadow:0 0 0 2px var(--pop),0 0 0 4px var(--on)}
+ui-color input{width:100%;height:34px;padding:0 10px;border:1px solid var(--line);border-radius:var(--round-note);background:var(--bg);color:inherit;font:inherit}
 
 ui-field{display:grid;grid-template-columns:76px 1fr;align-items:center;gap:8px}ui-field[bare]{display:block}
 ui-field span{color:var(--dim)}
@@ -47,7 +51,7 @@ ui-field[invalid] input{border-color:var(--warn)}
 ui-field input::placeholder{color:var(--dim);opacity:.8}
 
 ui-form{display:flex;flex-direction:column;gap:12px}
-ui-row{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px}ui-row small{display:block;color:var(--dim);font-size:12px}ui-row:has(ui-switch){cursor:pointer}
+ui-row{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px}ui-row small{display:block;color:var(--dim);font-size:12px}ui-row:has(ui-switch){cursor:pointer}ui-row>div{flex:1}ui-row>ui-slider{width:150px;--fill:var(--on);--knob-rest:1}ui-row>output{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}ui-row>ui-select{max-width:60%}
 
 ui-dialog{display:block;position:fixed;inset:40px 0 0;z-index:5;margin:auto;width:min(460px,92vw);height:fit-content;max-height:calc(100vh - 60px);overflow:auto;padding:8px 24px 20px;border-radius:var(--round-pop);background:var(--surface);box-shadow:0 0 0 100vmax var(--scrim)}
 ui-dialog>header{display:flex;align-items:center;justify-content:space-between;min-height:48px;margin-right:-10px}ui-dialog>header h2{margin:0;font-size:18px;font-weight:600}

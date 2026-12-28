@@ -13,6 +13,16 @@ pub fn attach_video(_: &tauri::WebviewWindow, _: Box<dyn FrameRenderer>) -> Resu
     Err("이 OS 의 영상 화면은 아직 없음".into())
 }
 
+/// 자막에 쓸 수 있는 글꼴. 모르면 빈 목록 — 화면에는 시스템 기본만 나온다
+#[cfg(target_os = "linux")]
+pub fn fonts(w: &tauri::WebviewWindow) -> Vec<String> {
+    w.default_vbox().map(|b| lp_platform_linux::fonts(&b)).unwrap_or_default()
+}
+#[cfg(not(target_os = "linux"))]
+pub fn fonts(_: &tauri::WebviewWindow) -> Vec<String> {
+    vec![]
+}
+
 /// 끌어다 놓은 것의 원래 경로
 #[cfg(target_os = "linux")]
 pub fn dropped_paths(seen: &[PathBuf]) -> Vec<PathBuf> {
