@@ -275,7 +275,7 @@ class Row extends Part {
   }
 }
 
-/// <ui-dialog heading>. 뒤의 화면은 막되 data-over 인 것(제목 줄·알림)은 쓸 수 있다 — 창을 옮기고 닫을 수 있어야 한다
+/// <ui-dialog heading closable wide>. 뒤의 화면은 막되 data-over 인 것(제목 줄·알림)은 쓸 수 있다 — 창을 옮기고 닫을 수 있어야 한다
 let shown = null;
 class Dialog extends Part {
   build() {
@@ -294,7 +294,7 @@ class Dialog extends Part {
     this.hidden = false;
     for (const e of document.body.children) if (e !== this && !e.hasAttribute("data-over")) e.inert = true;
     this.scrollTop = 0;
-    (this.querySelector("ui-field") ?? this.querySelector("ui-button"))?.focus();
+    (this.querySelector("ui-tabs") ?? this.querySelector("ui-field") ?? this.querySelector("ui-button"))?.focus();
   }
   close() {
     if (shown !== this) return;
@@ -384,6 +384,45 @@ class Menu extends Part {
   }
 }
 
+/// 왼쪽에서 쪽을 고른다 <ui-tabs label> <ui-tab name icon> 내용 </ui-tab> … </ui-tabs>. 좁은 창에서는 위에 가로로 놓인다
+class Tabs extends Part {
+  build() {
+    this.pages = [...this.children];
+    this.nav = h("nav", { role: "tablist", "aria-label": this.getAttribute("label"), "aria-orientation": "vertical" });
+    for (const p of this.pages) {
+      p.tab = h("button", { type: "button", role: "tab", onclick: () => this.pick(p) }, icon(p.getAttribute("icon")), h("span", {}, p.getAttribute("name")));
+      p.setAttribute("role", "tabpanel");
+      p.setAttribute("aria-label", p.getAttribute("name"));
+      this.nav.append(p.tab);
+    }
+    this.nav.addEventListener("keydown", (e) => {
+      const by = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key], on = this.pages.filter((p) => !p.tab.hidden);
+      if (!by) return;
+      e.preventDefault();
+      this.pick(on[(on.indexOf(this.page) + by + on.length) % on.length]);
+      this.focus();
+    });
+    this.prepend(this.nav);
+    this.pick(this.pages[0]);
+  }
+  pick(page) {
+    this.page = page;
+    for (const p of this.pages) {
+      p.hidden = p !== page;
+      p.tab.setAttribute("aria-selected", String(p === page));
+      p.tab.tabIndex = p === page ? 0 : -1; // Tab 키로는 고른 것에만. 나머지는 화살표로
+    }
+    page.scrollTop = 0;
+  }
+  /// 지금 쓸 수 없는 쪽을 감춘다
+  allow(page, yes) {
+    page.tab.hidden = !yes;
+    if (!yes && this.page === page) this.pick(this.pages.find((p) => !p.tab.hidden));
+  }
+  focus() { this.page.tab.focus(); }
+}
+class Tab extends Part {}
+
 /// 잠깐 보이는 말 <ui-toast>. say(말, 초) — 초가 없으면 clear() 할 때까지
 class Toast extends Part {
   build() { this.setAttribute("role", this.getAttribute("role") ?? "status"); this.hidden = true; }
@@ -448,4 +487,4 @@ document.documentElement.addEventListener("mouseleave", () => { hint.on = null; 
 addEventListener("pointerdown", () => { hint.hide(); delete document.documentElement.dataset.keys; }, true);
 addEventListener("keydown", (e) => { hint.hide(); if (e.key === "Tab") document.documentElement.dataset.keys = ""; }, true);
 
-for (const [name, part] of Object.entries({ button: Button, item: Item, slider: Slider, switch: Switch, select: Select, color: Color, field: Field, form: Form, fold: Fold, row: Row, dialog: Dialog, menu: Menu, toast: Toast, spinner: Spinner })) customElements.define(`ui-${name}`, part);
+for (const [name, part] of Object.entries({ button: Button, item: Item, slider: Slider, switch: Switch, select: Select, color: Color, field: Field, form: Form, fold: Fold, row: Row, dialog: Dialog, menu: Menu, tabs: Tabs, tab: Tab, toast: Toast, spinner: Spinner })) customElements.define(`ui-${name}`, part);

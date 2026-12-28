@@ -362,7 +362,7 @@ async function settings() {
   if (dialog() === $("set")) return $("set").close();
   fill();
   $("set-hw").hidden = !caps.hardware_decoding;
-  $("set-sub").hidden = !caps.tracks;
+  $("set").querySelector("ui-tabs").allow($("set-sub"), caps.tracks);
   $("options").close();
   if (!families && caps.tracks) {
     families = (await call("fonts")) ?? [];

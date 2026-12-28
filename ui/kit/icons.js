@@ -31,6 +31,8 @@ const PATHS = {
   min: "s:M6 12h12",
   max: "s:M6.5 6.5h11v11h-11z",
   restore: "s:M6.5 9.5h8v8h-8zM9.5 9.5v-3h8v8h-3",
+  history: "s:M4 5v4h4M4.6 9a8 8 0 1 1-.6 3M12 8v4l3 2",
+  info: "s:M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 11v5M12 8h.01",
   plus: "s:M12 5v14M5 12h14",
   minus: "s:M5 12h14",
   check: "s:M5 12.5l4.5 4.5L19 7.5",

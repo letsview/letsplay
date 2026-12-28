@@ -4,7 +4,7 @@
 /* 초점 테두리는 Tab 으로 옮겨 다닐 때만(kit.js 의 data-keys) */
 :focus{outline:0}[data-keys] :focus{outline:2px solid var(--focus);outline-offset:2px}
 ui-button,ui-item,ui-select,ui-switch,ui-slider,ui-field,ui-toast,ui-spinner{display:block;flex:none}
-ui-button button,ui-item button,ui-select button,ui-switch button,ui-menu button{border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:0;margin:0}
+ui-button button,ui-item button,ui-select button,ui-switch button,ui-menu button,ui-tabs nav button{border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:0;margin:0}
 svg{width:24px;height:24px;flex:none;display:block;fill:currentColor}
 svg.line{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .ui-pop{position:fixed;z-index:20;padding:8px 0;border-radius:var(--round-pop);background:var(--pop);color:var(--fg);overflow:auto;max-height:calc(100vh - 16px)}
@@ -58,6 +58,15 @@ ui-row{display:flex;align-items:center;justify-content:space-between;gap:16px;mi
 
 ui-dialog{display:block;position:fixed;inset:40px 0 0;z-index:5;margin:auto;width:min(460px,92vw);height:fit-content;max-height:calc(100vh - 60px);overflow:auto;padding:8px 24px 20px;border-radius:var(--round-pop);background:var(--surface);box-shadow:0 0 0 100vmax var(--scrim)}
 ui-dialog>header{display:flex;align-items:center;justify-content:space-between;min-height:48px;margin-right:-10px}ui-dialog>header h2{margin:0;font-size:18px;font-weight:600}
+
+ui-dialog[wide]{display:flex;flex-direction:column;width:min(800px,94vw);height:min(560px,calc(100vh - 60px));padding:8px 0 0;overflow:hidden}ui-dialog[wide]>header{flex:none;margin:0;padding:0 14px 0 24px}
+
+ui-tabs{display:flex;flex:1;min-height:0;border-top:1px solid var(--line)}
+ui-tabs>nav{flex:none;display:flex;flex-direction:column;gap:2px;width:190px;padding:12px;border-right:1px solid var(--line);overflow:auto}
+ui-tabs>nav button{display:flex;align-items:center;gap:12px;min-height:40px;padding:0 12px;border-radius:var(--round-note);text-align:left;white-space:nowrap}
+ui-tabs>nav button:hover{background:var(--hover)}ui-tabs>nav [aria-selected=true]{background:var(--press);font-weight:500}ui-tabs>nav svg{flex:none;width:20px;height:20px}
+ui-tab{display:block;flex:1;min-width:0;padding:12px 24px 20px;overflow:auto}
+@media (max-width:620px){ui-tabs{flex-direction:column}ui-tabs>nav{flex-direction:row;width:auto;padding:8px 12px;border-right:0;border-bottom:1px solid var(--line)}ui-tabs>nav button{gap:6px;min-height:36px;padding:0 10px}ui-tab{padding:8px 16px 16px}}
 
 ui-menu{width:min(320px,calc(100vw - 24px))}
 ui-menu>button,ui-menu>div{display:flex;align-items:center;gap:14px;width:100%;min-height:40px;padding:0 14px!important;text-align:left}
