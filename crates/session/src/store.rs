@@ -313,7 +313,7 @@ pub(crate) mod tests {
         h.save(&p).unwrap();
         let h = History::load(&p);
         assert_eq!((h.resume(&a), h.resume(&b), h.resume(&Media::file("/v/나.mkv"))), (60.0, 0.0, 0.0));
-        assert!(h.subtitle(&a) == Some(Media::file("/v/가.smi")) && h.subtitle(&b).is_none());
+        assert!(h.subtitle(&a) == Some(Media::file(std::path::absolute("/v/가.smi").unwrap())) && h.subtitle(&b).is_none()); // Windows 는 드라이브가 붙는다
         assert_eq!((h.subtitle_delay(&a), h.subtitle_delay(&b)), (-1.5, 0.0));
         #[cfg(unix)]
         {

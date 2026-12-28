@@ -6,7 +6,13 @@ if [ -z "${SMOKE_INSIDE:-}" ]; then
   exec env SMOKE_INSIDE=1 timeout 90 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" "$0" "$APP"
 fi
 T=$(mktemp -d); P=
-trap '[ -z "$P" ] || kill "$P" 2>/dev/null || true; rm -rf "$T"' EXIT
+# 앱이 꺼지면서도 캐시를 쓴다. 다 꺼진 뒤 지우고, 못 지워도 시험 결과를 바꾸지 않는다
+clean() {
+  [ -z "$P" ] || { kill "$P" 2>/dev/null || true; wait "$P" 2>/dev/null || true; }
+  for _ in 1 2 3 4 5; do rm -rf "$T" 2>/dev/null && return; sleep 0.5; done
+  echo "임시 폴더를 지우지 못함: $T" >&2
+}
+trap clean EXIT
 export HOME=$T XDG_CONFIG_HOME=$T/c XDG_DATA_HOME=$T/d XDG_CACHE_HOME=$T/k XDG_RUNTIME_DIR=$T/r GDK_BACKEND=x11 NO_AT_BRIDGE=1 GTK_USE_PORTAL=0
 mkdir -m 700 "$T/r"
 # UTF-8 이 아닌 이름(EUC-KR "영상")으로 — 온통 빨간 영상이라 화면에서 가려내기 쉽다
