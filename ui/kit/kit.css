@@ -51,6 +51,8 @@ ui-field[invalid] input{border-color:var(--warn)}
 ui-field input::placeholder{color:var(--dim);opacity:.8}
 
 ui-form{display:flex;flex-direction:column;gap:12px}
+ui-fold{display:block}ui-fold>button{display:flex;align-items:center;gap:6px;height:36px;padding:0 10px 0 4px;border:0;border-radius:var(--round-note);background:none;color:inherit;font:inherit;font-weight:500;cursor:pointer}ui-fold>button:hover{background:var(--hover)}
+ui-fold>button svg{width:20px;height:20px;transform:rotate(-90deg)}ui-fold>[aria-expanded=true] svg{transform:none}ui-fold>div:not([hidden]){display:flex;flex-direction:column;gap:12px;padding-top:8px}ui-fold p{margin:0;color:var(--dim);font-size:12px;line-height:1.5}
 ui-row{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px}ui-row small{display:block;color:var(--dim);font-size:12px}ui-row:has(ui-switch){cursor:pointer}ui-row>div{flex:1}ui-row>ui-slider{width:150px;--fill:var(--on);--knob-rest:1}ui-row>output{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}ui-row>ui-select{max-width:60%}
 
 ui-dialog{display:block;position:fixed;inset:40px 0 0;z-index:5;margin:auto;width:min(460px,92vw);height:fit-content;max-height:calc(100vh - 60px);overflow:auto;padding:8px 24px 20px;border-radius:var(--round-pop);background:var(--surface);box-shadow:0 0 0 100vmax var(--scrim)}

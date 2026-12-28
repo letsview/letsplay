@@ -173,8 +173,8 @@ fn server_list(s: S) -> Vec<Server> {
     s.list()
 }
 #[tauri::command(async)]
-fn server_add(s: S, name: String, url: String, user: String, password: String) -> Result<Added, PlayError> {
-    s.add(&name, &url, &user, &password).map(|(server, warning)| Added { server, warning })
+fn server_save(s: S, id: Option<String>, form: ServerForm) -> Result<Added, PlayError> {
+    s.save(id.as_deref(), form).map(|(server, warning)| Added { server, warning })
 }
 #[tauri::command(async)]
 fn server_remove(s: S, id: String) -> Done {
@@ -216,7 +216,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let paths = AppPaths { config: app.path().app_config_dir()?, data: app.path().app_data_dir()? };
     let keyring: Arc<dyn Secrets> = Arc::new(secrets::Keyring);
     app.manage(Cameras::new(paths.clone(), keyring.clone()));
-    let servers = Arc::new(Servers::new(paths.clone(), keyring, |s, who| Ok(Box::new(lp_webdav::WebDav::new(&s.id, &s.url, who)?))));
+    let servers = Arc::new(Servers::new(paths.clone(), keyring, |s, who| Ok(Box::new(lp_webdav::WebDav::new(&s.id, &s.url, who)?.show_hidden(s.hidden)))));
     let resolver = servers.clone();
     let player = Player::new(
         paths,
@@ -261,7 +261,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, recent_list, recent_open, recent_clear,
-            server_list, server_add, server_remove, server_browse, server_play,
+            server_list, server_save, server_remove, server_browse, server_play,
             camera_list, camera_add, camera_remove, camera_play
         ])
         .setup(setup)

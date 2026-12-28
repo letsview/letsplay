@@ -19,6 +19,21 @@ pub struct Server {
     pub name: String,
     pub url: String,
     pub user: String,
+    /// 이름이 . 으로 시작하는 것도 보인다
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+/// 등록 창에서 쓴 것
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ServerForm {
+    pub name: String,
+    pub url: String,
+    pub user: String,
+    /// 고칠 때 비우면 전의 것을 그대로 쓴다
+    pub password: String,
+    pub hidden: bool,
 }
 
 /// 서버 종류를 모른 채 여는 법만 받는다
@@ -46,21 +61,46 @@ impl Servers {
         self.list.lock().unwrap().clone()
     }
 
-    /// 실제로 열어 본 뒤에 등록한다. 비밀번호를 키링에 못 넣으면 이번에만 쓰고, 그 사실을 돌려준다
-    pub fn add(&self, name: &str, url: &str, user: &str, password: &str) -> Result<(Server, Option<String>), PlayError> {
+    /// 실제로 열어 본 뒤에 등록하거나(`id` 가 None) 고친다. 비밀번호를 키링에 못 넣으면 이번에만 쓰고, 그 사실을 돌려준다
+    pub fn save(&self, id: Option<&str>, f: ServerForm) -> Result<(Server, Option<String>), PlayError> {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let (url, user) = (url.trim(), user.trim());
-        let host = url.split_once("://").map_or(url, |(_, r)| r).split('/').next().unwrap_or(url);
-        let name = if name.trim().is_empty() { host } else { name.trim() };
-        let s = Server { id: format!("{stamp:x}"), name: name.into(), url: url.into(), user: user.into() };
-        let lib = (self.connect)(&s, who(&s, Some(password.into())))?;
+        let (url, user) = (f.url.trim(), f.user.trim());
+        let old = match id {
+            Some(id) => Some(self.find(id)?),
+            None => None,
+        };
+        let name = if f.name.trim().is_empty() { host(url) } else { f.name.trim() };
+        let s = Server { id: id.map_or_else(|| format!("{stamp:x}"), Into::into), name: name.into(), url: url.into(), user: user.into(), hidden: f.hidden };
+        let mut password = f.password;
+        let keep = password.is_empty() && !user.is_empty() && old.as_ref().is_some_and(|o| o.user == user);
+        if let (true, Some(o)) = (keep, &old) {
+            // 저장된 비밀번호를 다른 서버나 암호화되지 않은 길로 보내지 않는다
+            if host(&o.url) != host(url) || (secure(&o.url) && !secure(url)) {
+                return Err(PlayError::new(ErrorKind::Auth, "서버가 바뀌어 비밀번호를 다시 넣어야 합니다"));
+            }
+            password = self.secrets.get(&s.id).ok().flatten().ok_or_else(|| PlayError::new(ErrorKind::Auth, "저장된 비밀번호가 없어 다시 넣어야 합니다"))?;
+        }
+        let lib = (self.connect)(&s, who(&s, Some(password.clone())))?;
         lib.list("")?;
-        let warn = if user.is_empty() { None } else { self.secrets.set(&s.id, password).err().map(|e| format!("비밀번호를 저장하지 못해 이번에만 씁니다: {e}")) };
+        let warn = if user.is_empty() {
+            self.secrets.remove(&s.id);
+            None
+        } else if keep {
+            None
+        } else {
+            self.secrets.set(&s.id, &password).err().map(|e| format!("비밀번호를 저장하지 못해 이번에만 씁니다: {e}"))
+        };
         let mut l = self.list.lock().unwrap();
-        l.push(s.clone());
+        match l.iter_mut().find(|x| x.id == s.id) {
+            Some(x) => *x = s.clone(),
+            None => l.push(s.clone()),
+        }
         write(&self.paths.servers(), &*l).map_err(|e| failed(format!("저장하지 못함: {e}")))?;
         self.open.lock().unwrap().insert(s.id.clone(), lib.into());
         Ok((s, warn))
+    }
+    fn find(&self, id: &str) -> Result<Server, PlayError> {
+        self.list().into_iter().find(|s| s.id == id).ok_or_else(|| failed("지워진 서버의 것"))
     }
 
     pub fn remove(&self, id: &str) -> Result<(), PlayError> {
@@ -75,10 +115,10 @@ impl Servers {
         if let Some(l) = self.open.lock().unwrap().get(id) {
             return Ok(l.clone());
         }
-        let s = self.list().into_iter().find(|s| s.id == id).ok_or_else(|| failed("지워진 서버의 것"))?;
+        let s = self.find(id)?;
         let password = if s.user.is_empty() { None } else { self.secrets.get(id).map_err(|e| PlayError::new(ErrorKind::Auth, format!("비밀번호를 꺼내지 못함: {e}")))? };
         if !s.user.is_empty() && password.is_none() {
-            return Err(PlayError::new(ErrorKind::Auth, "저장된 비밀번호가 없음 — 서버를 지우고 다시 등록하세요"));
+            return Err(PlayError::new(ErrorKind::Auth, "저장된 비밀번호가 없음 — 서버의 수정에서 다시 넣으세요"));
         }
         let lib: Arc<dyn Library> = (self.connect)(&s, who(&s, password))?.into();
         self.open.lock().unwrap().insert(id.into(), lib.clone());
@@ -101,6 +141,15 @@ impl Servers {
     pub fn media(&self, o: &Origin) -> Result<Media, PlayError> {
         self.library(&o.library)?.media(&o.path)
     }
+}
+
+/// 주소에서 포트를 뺀 서버 이름
+fn host(url: &str) -> &str {
+    let h = url.split_once("://").map_or(url, |(_, r)| r).split(['/', '?', '#']).next().unwrap_or(url);
+    h.rsplit_once(':').filter(|(n, _)| !n.contains(':') || n.ends_with(']')).map_or(h, |(n, _)| n)
+}
+fn secure(url: &str) -> bool {
+    url.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"))
 }
 
 fn who(s: &Server, password: Option<String>) -> Option<Credentials> {
@@ -148,13 +197,37 @@ pub(crate) mod tests {
         Ok(Box::new(Fake(s.id.clone(), c)))
     }
 
+    fn form(name: &str, url: &str, user: &str, password: &str) -> ServerForm {
+        ServerForm { name: name.into(), url: url.into(), user: user.into(), password: password.into(), hidden: false }
+    }
+
+    #[test]
+    fn edits_a_server() {
+        let (p, keys) = (temp_paths("edit"), Memory::default());
+        let s = Servers::new(p.clone(), Arc::new(keys.clone()), connect);
+        let (a, _) = s.save(None, form("집", "https://nas:5006/v", "u", "맞음")).unwrap();
+        // 경로·포트는 비밀번호를 다시 묻지 않는다
+        let (b, _) = s.save(Some(&a.id), ServerForm { hidden: true, ..form("집", "https://nas:5007/w", "u", "") }).unwrap();
+        assert_eq!((b.id.as_str(), b.url.as_str(), b.hidden, s.list().len()), (a.id.as_str(), "https://nas:5007/w", true, 1));
+        assert!(Servers::new(p, Arc::new(keys.clone()), connect).list() == s.list() && s.browse(&a.id, "").is_ok());
+        // 다른 서버나 http 로는 전의 비밀번호를 보내지 않는다
+        for u in ["https://other/w", "http://nas:5007/w"] {
+            assert_eq!(s.save(Some(&a.id), form("", u, "u", "")).unwrap_err().kind, ErrorKind::Auth, "{u}");
+        }
+        assert_eq!(s.save(Some(&a.id), form("", "https://nas/w", "u", "틀림")).unwrap_err().kind, ErrorKind::Auth);
+        assert_eq!((s.list()[0].url.as_str(), keys.0.lock().unwrap()[&a.id].as_str()), ("https://nas:5007/w", "맞음"), "실패했는데 바뀜");
+        s.save(Some(&a.id), form("", "https://nas/w", "", "")).unwrap();
+        assert!(keys.0.lock().unwrap().is_empty() && s.save(Some("없는"), form("", "https://nas", "", "")).is_err());
+        assert_eq!((host("http://[::1]:80/a"), host("https://h:1/a:b"), host("http://[::1]/")), ("[::1]", "h", "[::1]"));
+    }
+
     #[test]
     fn registers_only_what_opens() {
         let (p, keys) = (temp_paths("servers"), Memory::default());
         let s = Servers::new(p.clone(), Arc::new(keys.clone()), connect);
-        assert_eq!(s.add("", "http://nas/v", "u", "틀림").unwrap_err().kind, ErrorKind::Auth);
+        assert_eq!(s.save(None, form("", "http://nas/v", "u", "틀림")).unwrap_err().kind, ErrorKind::Auth);
         assert!(s.list().is_empty() && keys.0.lock().unwrap().is_empty());
-        let (a, warn) = s.add("", "http://nas/v", "u", "맞음").unwrap();
+        let (a, warn) = s.save(None, form("", "http://nas/v", "u", "맞음")).unwrap();
         assert_eq!((a.name.as_str(), warn), ("nas", None));
         assert!(!std::fs::read_to_string(p.servers()).unwrap().contains("맞음"));
         // 다시 켜도 키링의 비밀번호로 열린다
@@ -170,7 +243,7 @@ pub(crate) mod tests {
     #[test]
     fn works_when_the_keyring_does_not() {
         let s = Servers::new(temp_paths("nokeys"), Arc::new(Memory(Arc::default(), true)), connect);
-        let (a, warn) = s.add("집", "http://nas", "u", "맞음").unwrap();
+        let (a, warn) = s.save(None, form("집", "http://nas", "u", "맞음")).unwrap();
         assert!(warn.is_some() && s.browse(&a.id, "").is_ok());
     }
 }

@@ -136,23 +136,23 @@ const options = () => ({ items: [
 ].filter(Boolean) });
 
 const WHY = { auth: "계정이나 비밀번호가 맞지 않습니다", open: "열지 못했습니다 — 파일이 없거나 서버에 연결할 수 없습니다", format: "재생할 수 없는 형식입니다", subtitle: "자막을 열지 못했습니다" };
-// ── 서버(WebDAV) — at = { id, name, folder }. folder 는 서버가 준 자리(퍼센트 인코딩)를 그대로 쓴다
+// ── 서버(WebDAV) — at = { id, folder, server }. folder 는 서버가 준 자리(퍼센트 인코딩)를 그대로 쓴다
 const size = (n) => n == null ? "" : n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(0)} MB` : `${(n / 1e9).toFixed(1)} GB`;
 /// 등록한 것의 목록(서버·카메라)
-async function registered(kind, box, note, onpress) {
+async function registered(kind, box, note, onpress, edit) {
   const l = (await call(`${kind}_list`)) ?? [];
   $(box).replaceChildren(...l.map((s) => {
     // 한 번 더 눌러야 지운다
     const x = h("ui-button", { variant: "link", onpress: async () => {
-      if (x.sure) { await call(`${kind}_remove`, { id: s.id }); return registered(kind, box, note, onpress); }
+      if (x.sure) { await call(`${kind}_remove`, { id: s.id }); return registered(kind, box, note, onpress, edit); }
       x.sure = true;
       x.text = "정말 지우기";
       setTimeout(() => { x.sure = false; x.text = "지우기"; }, 3000);
     } }, "지우기");
-    return h("div", { class: "reg" }, h("ui-item", { icon: kind, name: s.name, note: note(s), onpress: () => onpress(s) }), x);
+    return h("div", { class: "reg" }, h("ui-item", { icon: kind, name: s.name, note: note(s), onpress: () => onpress(s) }), ...(edit ? [h("ui-button", { variant: "link", onpress: () => edit(s) }, "수정")] : []), x);
   }));
 }
-const servers = () => registered("server", "srv-list", (s) => s.user, (s) => browse(s, "", []));
+const servers = () => registered("server", "srv-list", (s) => s.user, (s) => browse(s, "", []), server);
 const cameras = () => registered("camera", "cam-list", (c) => c.transport === "udp" ? "UDP" : "", (c) => call("camera_play", { id: c.id }));
 when("cam-new", "press", () => { $("cam-form").reset(); $("cam-msg").textContent = ""; $("cam-dlg").open(); });
 when("cam-cancel", "press", () => $("cam-dlg").close());
@@ -175,7 +175,7 @@ async function browse(s, folder, trail) {
   if (mine !== asked) return; // 그 사이 다른 곳을 눌렀다
   $("busy").hidden = true;
   if (!l) return;
-  at = { id: s.id, folder };
+  at = { id: s.id, folder, server: s };
   const steps = [{ name: s.name, path: "" }, ...trail];
   $("crumbs").replaceChildren(...steps.flatMap((p, i) => {
     const b = h("ui-button", { variant: "link", disabled: i === steps.length - 1, onpress: () => browse(s, p.path, trail.slice(0, i)) }, p.name);
@@ -184,28 +184,64 @@ async function browse(s, folder, trail) {
   $("entries").replaceChildren(...l.map((e) => e.folder
     ? h("ui-item", { icon: "folder", name: e.name, onpress: () => browse(s, e.path, [...trail, e]) })
     : h("ui-item", { icon: "film", name: e.name, note: size(e.size), onpress: () => call("server_play", { id: s.id, path: e.path }) })));
-  if (!l.length) $("entries").textContent = "볼 수 있는 영상이 없습니다";
+  if (!l.length) $("entries").textContent = "영상이나 폴더가 없습니다";
   draw();
 }
 when("br-back", "press", () => { asked++; at = null; $("busy").hidden = true; draw(); });
-const [srvUrl, srvPass] = ["url", "password"].map((n) => $("srv-form").querySelector(`[name=${n}]`));
-const note = (m) => { $("srv-msg").textContent = m ?? (/^http:/i.test(srvUrl.value.trim()) ? "http:// 는 비밀번호가 암호화되지 않은 채 오갑니다. 집 안 서버가 아니면 https:// 를 쓰세요." : ""); };
-srvUrl.addEventListener("input", () => note());
-when("srv-new", "press", () => { $("srv-form").reset(); note(); $("srv-dlg").open(); });
+const srv = Object.fromEntries(["url", "name", "user", "password", "scheme", "port", "path", "hidden"].map((n) => [n, $("srv-form").querySelector(`[name=${n}]`)]));
+const note = (m) => { $("srv-msg").textContent = m ?? (srv.scheme.value === "http" ? "http 는 비밀번호가 암호화되지 않은 채 오갑니다. 집 안 서버가 아니면 https 를 쓰세요." : ""); };
+// 주소가 정본이고 고급 옵션은 그것을 나누어 보인 것이다. 어느 쪽을 고쳐도 다른 쪽이 따라온다
+const plain = (p) => { try { return decodeURIComponent(p); } catch { return p; } };
+const split = (u) => /^(?:(https?):\/\/)?(\[[^\]]*\]|[^/:?#]*)(?::([^/?#]*))?(\/[^?#]*)?/i.exec(u.trim()) ?? [];
+function spread() {
+  const [, scheme, , port, path] = split(srv.url.value);
+  if (scheme) srv.scheme.value = scheme.toLowerCase();
+  srv.port.value = port ?? "";
+  srv.path.value = plain(path ?? "").replace(/^\/$/, "");
+  note();
+}
+/// `changed` 는 고친 칸. 고치지 않은 경로는 글자로 바꾸지 않고 그대로 둔다(UTF-8 이 아닐 수 있다)
+function gather(changed) {
+  const [, , host = "", , old = ""] = split(srv.url.value), port = srv.port.value.trim();
+  const path = changed === "path" ? srv.path.value.trim().replace(/%(?![0-9a-f]{2})/gi, "%25").replace(/\?/g, "%3F").replace(/#/g, "%23").replace(/^(?=[^/])/, "/") : old;
+  srv.url.value = `${srv.scheme.value}://${host}${port && `:${port}`}${path}`;
+  note();
+}
+srv.url.addEventListener("input", spread);
+srv.scheme.addEventListener("change", () => gather());
+for (const k of ["port", "path"]) srv[k].addEventListener("input", () => gather(k));
+let editing = null;
+/// 새로 등록하거나(s 없음) 고친다
+function server(s) {
+  editing = s?.id ?? null;
+  $("srv-form").reset();
+  for (const k of ["url", "name", "user", "hidden"]) if (s) srv[k].value = s[k];
+  spread();
+  $("srv-dlg").heading = s ? "WebDAV 서버 수정" : "WebDAV 서버 추가";
+  srv.password.placeholder = s?.user ? "비우면 그대로" : "";
+  $("srv-ok").text = s ? "저장" : "연결";
+  $("srv-more").open = !!s;
+  $("srv-dlg").open();
+}
+when("srv-new", "press", () => server());
+when("br-edit", "press", () => server(at.server));
 when("srv-cancel", "press", () => $("srv-dlg").close());
 when("srv-form", "send", async (e) => {
   if ($("srv-ok").disabled) return; // Enter 를 여러 번
   $("srv-ok").disabled = true;
   note("연결하는 중…");
   try {
-    const r = await host.call("server_add", e.detail);
-    srvPass.value = "";
+    if (!split(srv.url.value)[1]) gather(); // 방식을 안 쓴 주소
+    const { url: _, scheme: _s, port: _p, path: _q, ...rest } = e.detail;
+    const r = await host.call("server_save", { id: editing, form: { ...rest, url: srv.url.value } });
+    srv.password.value = "";
     $("srv-dlg").close();
     if (r.warning) toast(r.warning);
     servers();
     browse(r.server, "", []);
   } catch (x) {
     note(x?.message ?? String(x));
+    $("srv-ok").scrollIntoView({ block: "nearest" }); // 고급 옵션을 펴면 까닭이 아래로 가려진다
   }
   $("srv-ok").disabled = false;
 });

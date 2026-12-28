@@ -10,6 +10,8 @@ pub struct WebDav {
     /// 등록한 폴더의 원래 바이트. / 로 시작하고 끝난다
     base: Vec<u8>,
     who: Option<Credentials>,
+    /// 이름이 . 으로 시작하는 것도 보인다
+    hidden: bool,
     agent: ureq::Agent,
 }
 
@@ -34,6 +36,12 @@ impl WebDav {
         if host.contains('@') {
             return Err(bad("계정은 주소가 아니라 계정 칸에 넣으세요"));
         }
+        // [IPv6]:포트 도 있다
+        if let Some((_, port)) = host.rsplit_once(':').filter(|(h, _)| !h.contains(':') || h.ends_with(']')) {
+            if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().map_or(true, |p| p == 0) {
+                return Err(bad("포트는 1 ~ 65535 의 숫자로 넣으세요"));
+            }
+        }
         let mut base = vec![b'/'];
         base.extend(decode(path.trim_matches('/')));
         if base.len() > 1 {
@@ -45,7 +53,11 @@ impl WebDav {
             .redirects(0) // 비밀번호를 다른 서버로 보내지 않는다
             .try_proxy_from_env(true)
             .build();
-        Ok(Self { id: id.into(), root: format!("{scheme}://{host}"), base, who: who.filter(|c| !c.user.is_empty()), agent })
+        Ok(Self { id: id.into(), root: format!("{scheme}://{host}"), base, who: who.filter(|c| !c.user.is_empty()), hidden: false, agent })
+    }
+    pub fn show_hidden(mut self, yes: bool) -> Self {
+        self.hidden = yes;
+        self
     }
 
     fn url(&self, path: &str) -> Result<String, PlayError> {
@@ -80,8 +92,9 @@ impl Library for WebDav {
         }
         let mut xml = vec![];
         r.into_reader().take(64 << 20).read_to_end(&mut xml).map_err(|e| PlayError::new(ErrorKind::Open, e.to_string()))?;
-        let here = [&self.base[..], &decode(&at)].concat();
-        let mut v: Vec<Entry> = parse(&xml).map_err(|e| PlayError::new(ErrorKind::Open, format!("서버 응답을 읽을 수 없음: {e}")))?.into_iter().filter_map(|f| self.entry(&here, f)).collect();
+        let found = parse(&xml).map_err(|e| PlayError::new(ErrorKind::Open, format!("서버 응답을 읽을 수 없음: {e}")))?;
+        let here = whereabouts([&self.base[..], &decode(&at)].concat(), &found);
+        let mut v: Vec<Entry> = found.into_iter().filter_map(|f| self.entry(&here, &at, f)).collect();
         sort_entries(&mut v);
         Ok(v)
     }
@@ -95,17 +108,32 @@ impl Library for WebDav {
 }
 
 impl WebDav {
-    fn entry(&self, here: &[u8], f: Found) -> Option<Entry> {
-        // href 는 전체 주소일 수도, 경로만일 수도 있다. 인코딩 방식도 서버마다 달라 풀어서 비교한다
-        let path = f.href.split_once("://").map_or(f.href.as_str(), |(_, r)| r.find('/').map_or("/", |i| &r[i..]));
-        let raw = decode(path);
-        let raw = raw.strip_suffix(b"/").unwrap_or(&raw);
-        let name = raw.strip_prefix(here)?;
-        if name.is_empty() || name.contains(&b'/') || name.starts_with(b".") {
-            return None; // 자기 자신·숨긴 것
+    /// `here` 는 서버가 말하는 이 폴더의 자리, `at` 은 우리가 물은 자리
+    fn entry(&self, here: &[u8], at: &str, f: Found) -> Option<Entry> {
+        let raw = f.path();
+        let name = child(here, &raw)?;
+        if name.starts_with(b".") && !self.hidden {
+            return None;
         }
         let shown = readable(name);
-        (f.folder || is_media_name(&shown)).then(|| Entry { name: shown, path: encode(&raw[self.base.len()..], true), folder: f.folder, size: f.size.filter(|_| !f.folder) })
+        (f.folder || is_media_name(&shown)).then(|| Entry { name: shown, path: format!("{}{}", encode(&decode(at), true), encode(name, true)), folder: f.folder, size: f.size.filter(|_| !f.folder) })
+    }
+}
+
+/// `here` 바로 아래에 있는 것의 이름
+fn child<'a>(here: &[u8], raw: &'a [u8]) -> Option<&'a [u8]> {
+    raw.strip_prefix(here).filter(|n| !n.is_empty() && !n.contains(&b'/'))
+}
+/// 프록시 뒤의 서버는 우리가 물은 것과 다른 자리로 답한다(/dav/ 를 물었는데 /files/me/ 로).
+/// 물은 자리가 답에 전혀 없으면 답에서 가장 위에 있는 폴더를 이 폴더로 본다
+fn whereabouts(asked: Vec<u8>, found: &[Found]) -> Vec<u8> {
+    let me = asked.strip_suffix(b"/").unwrap_or(&asked);
+    if found.iter().any(|f| f.path() == me || child(&asked, &f.path()).is_some()) {
+        return asked;
+    }
+    match found.iter().filter(|f| f.folder).map(Found::path).min_by_key(Vec::len) {
+        Some(p) => [&p[..], b"/"].concat(),
+        None => asked,
     }
 }
 
@@ -113,7 +141,7 @@ fn explain(e: ureq::Error) -> PlayError {
     match e {
         ureq::Error::Status(401, _) => PlayError::new(ErrorKind::Auth, "계정이나 비밀번호가 맞지 않음"),
         ureq::Error::Status(403, _) => PlayError::new(ErrorKind::Auth, "이 폴더를 볼 권한이 없음"),
-        ureq::Error::Status(404, _) => PlayError::new(ErrorKind::Open, "서버에 그런 폴더가 없음"),
+        ureq::Error::Status(404, _) => PlayError::new(ErrorKind::Open, "서버에 그런 폴더가 없음 — 경로와 포트를 확인하세요"),
         ureq::Error::Status(405 | 501, _) => PlayError::new(ErrorKind::Open, "WebDAV 서버가 아님"),
         ureq::Error::Status(c, _) => PlayError::new(ErrorKind::Open, format!("서버 오류 {c}")),
         ureq::Error::Transport(t) => {
@@ -129,6 +157,18 @@ struct Found {
     href: String,
     folder: bool,
     size: Option<u64>,
+}
+
+impl Found {
+    /// href 는 전체 주소일 수도, 경로만일 수도 있다. 인코딩 방식도 서버마다 달라 푼 것으로 비교한다. 끝의 / 는 뗀다
+    fn path(&self) -> Vec<u8> {
+        let path = self.href.split_once("://").map_or(self.href.as_str(), |(_, r)| r.find('/').map_or("/", |i| &r[i..]));
+        let mut raw = decode(path);
+        if raw.ends_with(b"/") {
+            raw.pop();
+        }
+        raw
+    }
 }
 
 fn parse(xml: &[u8]) -> Result<Vec<Found>, quick_xml::Error> {
@@ -237,6 +277,27 @@ mod tests {
     }
 
     #[test]
+    fn follows_what_the_server_calls_the_folder() {
+        let wrap = |i: &[String]| answer("207 Multi-Status", "", &format!(r#"<D:multistatus xmlns:D="DAV:" xmlns:lp1="DAV:">{}</D:multistatus>"#, i.concat()));
+        // 프록시 뒤: /dav/ 로 물었는데 /files/me/ 로 답한다
+        let (at, t) = server(vec![
+            wrap(&[item("/files/me/", true), item("/files/me/%EC%98%81%ED%99%94/", true), item("/files/me/.secret/", true), item("/files/me/a.mkv", false)]),
+            wrap(&[item("/files/me/%EC%98%81%ED%99%94/", true), item("/files/me/%EC%98%81%ED%99%94/b.mkv", false)]),
+        ]);
+        let d = WebDav::new("s", &format!("{at}/dav"), None).unwrap().show_hidden(true);
+        let v = d.list("").unwrap();
+        assert_eq!(v.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), [".secret", "%EC%98%81%ED%99%94", "a.mkv"]);
+        assert_eq!(d.list(&v[1].path).unwrap()[0].path, "%EC%98%81%ED%99%94/b.mkv");
+        assert!(t.join().unwrap()[1].starts_with("PROPFIND /dav/%EC%98%81%ED%99%94/ "));
+        // 빈 폴더와, 맨 위가 / 인 서버
+        let (at, t) = server(vec![wrap(&[item("/", true)]), wrap(&[item("/", true), item("/v/", true)])]);
+        let d = WebDav::new("s", &at, None).unwrap();
+        assert!(d.list("").unwrap().is_empty());
+        assert_eq!(d.list("").unwrap()[0].path, "v");
+        t.join().unwrap();
+    }
+
+    #[test]
     fn explains_failures_and_does_not_follow() {
         let (at, t) = server(vec![
             answer("401 Unauthorized", "", ""),
@@ -256,11 +317,12 @@ mod tests {
 
     #[test]
     fn refuses_bad_addresses() {
-        for u in ["", "ftp://h/", "http://", "https://u:p@h/", "h/dav"] {
+        for u in ["", "ftp://h/", "http://", "https://u:p@h/", "h/dav", "http://h:/", "http://h:70000/", "http://h:abc/dav", "http://[::1]:0/"] {
             assert!(WebDav::new("s", u, None).is_err(), "{u}");
         }
         let d = WebDav::new("s", "HTTPS://h:8443/a b/?q", None).unwrap();
         assert_eq!(d.url("c.mkv").unwrap(), "https://h:8443/a%20b/c.mkv");
+        assert!(WebDav::new("s", "http://[::1]/", None).is_ok() && WebDav::new("s", "http://[::1]:5005/영상", None).is_ok());
         for p in ["../x", "a/%2e%2e/x", "/x"] {
             assert!(d.media(p).is_err(), "{p}");
         }

@@ -231,6 +231,7 @@ class Field extends Part {
   get name() { return this.getAttribute("name"); }
   get value() { return this.i.value; }
   set value(v) { this.i.value = v; }
+  set placeholder(v) { this.i.placeholder = v; }
   focus() { this.i.focus(); }
 }
 
@@ -245,6 +246,18 @@ class Form extends Part {
     bad.focus();
   }
   reset() { for (const p of this.parts) { p.removeAttribute("invalid"); p.value = p instanceof Select ? p.options[0]?.value : ""; } }
+}
+
+/// 접어 두는 것 <ui-fold label> 내용 </ui-fold>. open = true 로 편다
+class Fold extends Part {
+  build() {
+    this.body = h("div", {}, ...this.childNodes);
+    this.b = h("button", { type: "button", onclick: () => { this.open = !this.open; } }, icon("down"), this.getAttribute("label"));
+    this.append(this.b, this.body);
+    this.open = false;
+  }
+  get open() { return !this.body.hidden; }
+  set open(v) { this.body.hidden = !v; this.b.setAttribute("aria-expanded", String(!!v)); }
 }
 
 /// 설정 한 줄 <ui-row label note> 부품 </ui-row>. 스위치가 있으면 줄 어디를 눌러도 바뀐다
@@ -267,8 +280,10 @@ class Dialog extends Part {
     this.setAttribute("aria-label", this.getAttribute("heading"));
     this.hidden = true;
     const x = this.hasAttribute("closable") ? [h("ui-button", { variant: "icon", icon: "close", label: "닫기", onpress: () => this.close() })] : [];
-    this.prepend(h("header", {}, h("h2", {}, this.getAttribute("heading")), ...x));
+    this.head = h("h2", {}, this.getAttribute("heading"));
+    this.prepend(h("header", {}, this.head, ...x));
   }
+  set heading(v) { this.head.textContent = v; this.setAttribute("aria-label", v); }
   open() {
     shown?.close();
     this.from = document.activeElement;
@@ -396,4 +411,4 @@ document.documentElement.addEventListener("mouseleave", () => { hint.on = null; 
 addEventListener("pointerdown", () => { hint.hide(); delete document.documentElement.dataset.keys; }, true);
 addEventListener("keydown", (e) => { hint.hide(); if (e.key === "Tab") document.documentElement.dataset.keys = ""; }, true);
 
-for (const [name, part] of Object.entries({ button: Button, item: Item, slider: Slider, switch: Switch, select: Select, color: Color, field: Field, form: Form, row: Row, dialog: Dialog, menu: Menu, toast: Toast, spinner: Spinner })) customElements.define(`ui-${name}`, part);
+for (const [name, part] of Object.entries({ button: Button, item: Item, slider: Slider, switch: Switch, select: Select, color: Color, field: Field, form: Form, fold: Fold, row: Row, dialog: Dialog, menu: Menu, toast: Toast, spinner: Spinner })) customElements.define(`ui-${name}`, part);
