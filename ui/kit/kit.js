@@ -476,6 +476,8 @@ const hint = {
   },
   hide() { clearTimeout(this.at); if (this.el) this.el.hidden = true; },
 };
+/// 도움말을 거둔다 — 가리키던 것을 앱이 숨길 때. 다시 가리키면 나온다
+export const unhint = () => { hint.on = null; hint.hide(); };
 addEventListener("mouseover", (e) => {
   const on = e.target.closest?.("[hint]");
   if (on === hint.on) return;
@@ -483,7 +485,7 @@ addEventListener("mouseover", (e) => {
   hint.hide();
   if (on) hint.at = setTimeout(() => on.isConnected && on.getClientRects().length && hint.show(on, on.getAttribute("hint")), 400);
 });
-document.documentElement.addEventListener("mouseleave", () => { hint.on = null; hint.hide(); });
+document.documentElement.addEventListener("mouseleave", unhint);
 addEventListener("pointerdown", () => { hint.hide(); delete document.documentElement.dataset.keys; }, true);
 addEventListener("keydown", (e) => { hint.hide(); if (e.key === "Tab") document.documentElement.dataset.keys = ""; }, true);
 

@@ -1,5 +1,5 @@
 import { host } from "./host.js";
-import { h, dialog, typing, editMenu } from "./kit/kit.js";
+import { h, dialog, typing, editMenu, unhint } from "./kit/kit.js";
 const $ = (id) => document.getElementById(id);
 const when = (id, type, f) => $(id).addEventListener(type, f);
 
@@ -86,6 +86,7 @@ function hide() {
   clearTimeout(hideAt);
   still = mouse;
   document.body.classList.add("hide");
+  unhint();
   lift();
 }
 /// 조작줄이 보이는 동안 자막을 그 위로 올린다
