@@ -6,12 +6,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 extern "C" {
-    fn lpff_open(url: *const c_char, live: c_int, stop: *const AtomicI32, out: *mut *mut c_void) -> c_int;
+    fn lpff_open(url: *const c_char, live: c_int, udp: c_int, stop: *const AtomicI32, out: *mut *mut c_void) -> c_int;
     fn lpff_close(s: *mut c_void);
     fn lpff_duration(s: *mut c_void) -> f64;
     fn lpff_next(s: *mut c_void, pts: *mut f64, w: *mut c_int, h: *mut c_int) -> c_int;
     fn lpff_rgba(s: *mut c_void, buf: *mut u8) -> c_int;
     fn lpff_error(code: c_int, buf: *mut c_char, n: c_int);
+    fn lpff_is_auth_error(code: c_int) -> c_int;
     fn lpff_is_format_error(code: c_int) -> c_int;
 }
 
@@ -25,7 +26,12 @@ fn error(code: c_int) -> PlayError {
     let mut b = [0u8; 128];
     unsafe { lpff_error(code, b.as_mut_ptr().cast(), b.len() as c_int) };
     let text = String::from_utf8_lossy(b.split(|c| *c == 0).next().unwrap_or(&[])).into_owned();
-    PlayError::new(if unsafe { lpff_is_format_error(code) } != 0 { ErrorKind::Format } else { ErrorKind::Open }, text)
+    let kind = match unsafe { (lpff_is_auth_error(code), lpff_is_format_error(code)) } {
+        (0, 0) => ErrorKind::Open,
+        (0, _) => ErrorKind::Format,
+        _ => ErrorKind::Auth,
+    };
+    PlayError::new(kind, text)
 }
 
 #[derive(Default)]
@@ -166,7 +172,7 @@ fn play(s: &Shared, sink: &EventSink, media: &Media) -> Result<(), PlayError> {
     }
     let uri = CString::new(uri).map_err(bad)?;
     let mut p = std::ptr::null_mut();
-    let r = unsafe { lpff_open(uri.as_ptr(), media.is_live() as c_int, &s.stop, &mut p) };
+    let r = unsafe { lpff_open(uri.as_ptr(), media.is_live() as c_int, (media.transport == Transport::Udp) as c_int, &s.stop, &mut p) };
     if r < 0 {
         return Err(error(r));
     }
@@ -197,6 +203,8 @@ fn play(s: &Shared, sink: &EventSink, media: &Media) -> Result<(), PlayError> {
         if late > Duration::from_millis(300) {
             base = base.map(|b| b + late);
         }
+        // 실시간은 온 대로 보인다
+        let due = if media.is_live() { Instant::now() } else { due };
         if !wait_until(s, sink, due, &mut base) {
             return Ok(());
         }

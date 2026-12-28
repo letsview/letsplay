@@ -141,10 +141,32 @@ fn server_play(s: S, p: P, id: String, path: String) -> Done {
     p.open_at(list, first)
 }
 
+type C<'a> = Tauri<'a, Cameras>;
+#[tauri::command(async)]
+fn camera_list(c: C) -> Vec<Camera> {
+    c.list()
+}
+/// 돌려주는 것은 알릴 말(비밀번호를 저장하지 못함)
+#[tauri::command(async)]
+fn camera_add(c: C, name: String, url: String, user: String, password: String, transport: Transport) -> Result<Option<String>, PlayError> {
+    c.add(&name, &url, &user, &password, transport)
+}
+#[tauri::command(async)]
+fn camera_remove(c: C, id: String) -> Done {
+    c.remove(&id)
+}
+#[tauri::command(async)]
+fn camera_play(c: C, p: P, id: String) -> Done {
+    let (list, first) = c.playlist(&id)?;
+    p.open_at(list, first)
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let h = app.handle().clone();
     let paths = AppPaths { config: app.path().app_config_dir()?, data: app.path().app_data_dir()? };
-    let servers = Arc::new(Servers::new(paths.clone(), Box::new(secrets::Keyring), |s, who| Ok(Box::new(lp_webdav::WebDav::new(&s.id, &s.url, who)?))));
+    let keyring: Arc<dyn Secrets> = Arc::new(secrets::Keyring);
+    app.manage(Cameras::new(paths.clone(), keyring.clone()));
+    let servers = Arc::new(Servers::new(paths.clone(), keyring, |s, who| Ok(Box::new(lp_webdav::WebDav::new(&s.id, &s.url, who)?))));
     let resolver = servers.clone();
     let player = Player::new(
         paths,
@@ -189,7 +211,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             player_ready, player_open_address, player_pick, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_track, recent_list, recent_open, recent_clear,
-            server_list, server_add, server_remove, server_browse, server_play
+            server_list, server_add, server_remove, server_browse, server_play,
+            camera_list, camera_add, camera_remove, camera_play
         ])
         .setup(setup)
         // 끌어다 놓은 파일은 여기서 받는다 — 화면(JS)을 거치면 글자로 바뀐다

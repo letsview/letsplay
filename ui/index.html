@@ -10,6 +10,7 @@
   <button id="pick" class="pri">파일 열기</button>
   <form id="url"><input id="addr" placeholder="rtsp:// 또는 https:// 주소" spellcheck="false" autocomplete="off"><button>열기</button></form>
   <section id="servers"><div class="row"><h2>서버 (WebDAV)</h2><span class="gap"></span><button id="srv-new" class="link">추가</button></div><div id="srv-list" class="list"></div></section>
+  <section id="cameras"><div class="row"><h2>카메라 (RTSP)</h2><span class="gap"></span><button id="cam-new" class="link">추가</button></div><div id="cam-list" class="list"></div></section>
   <section id="recent" hidden><div class="row"><h2>최근 본 것</h2><span class="gap"></span><button id="clear" class="link">기록 지우기</button></div><div id="recents" class="list"></div></section>
 </main>
 <section id="browse" hidden>
@@ -25,7 +26,18 @@
   <p id="srv-msg" role="status"></p>
   <div class="row"><span class="gap"></span><button type="button" id="srv-cancel">취소</button><button id="srv-ok" class="pri">연결</button></div>
 </form></dialog>
+<dialog id="cam-dlg"><form id="cam-form" method="dialog">
+  <h2>카메라 추가</h2>
+  <label>주소 <input id="cam-url" required placeholder="rtsp://192.168.0.10:554/stream1" spellcheck="false" autocomplete="off"></label>
+  <label>이름 <input id="cam-name" placeholder="비우면 카메라 주소" autocomplete="off"></label>
+  <label>계정 <input id="cam-user" spellcheck="false" autocomplete="off"></label>
+  <label>비밀번호 <input id="cam-pass" type="password" autocomplete="off"></label>
+  <label>전송 <select id="cam-net"><option value="tcp">TCP — 안 깨짐(권장)</option><option value="udp">UDP — 조금 빠르지만 깨질 수 있음</option></select></label>
+  <p id="cam-msg" role="status"></p>
+  <div class="row"><span class="gap"></span><button type="button" id="cam-cancel">취소</button><button class="pri">추가</button></div>
+</form></dialog>
 <div id="busy" hidden></div>
+<div id="retry" role="status" hidden></div>
 <div id="toast" role="alert" hidden></div>
 <aside id="list" hidden><div class="row"><h2>재생 목록</h2><span class="gap"></span><button id="add" class="link">추가</button></div><div id="items" class="list"></div></aside>
 <footer id="bar">
@@ -35,6 +47,7 @@
     <button id="play" aria-label="재생/일시정지" title="재생/일시정지 (Space)"><svg viewBox="0 0 24 24"><path id="play-i" d="M7 4l13 8-13 8z"/></svg></button>
     <button id="next" aria-label="다음" title="다음 (Page Down)"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5l11 7-11 7z"/></svg></button>
     <button id="stop" aria-label="그만 보기" title="그만 보기"><svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg></button>
+    <span id="live" hidden>실시간</span>
     <span id="time">0:00</span>
     <span class="gap"></span>
     <label class="tr" hidden>소리 <select id="audio"></select></label>

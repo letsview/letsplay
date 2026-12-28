@@ -13,6 +13,8 @@ pub(crate) struct Mpv {
     api: ffi::Api,
     h: ffi::handle,
     quit: AtomicBool,
+    /// 지금 연 것이 실시간인가
+    live: AtomicBool,
 }
 // mpv 의 클라이언트 API 는 여러 스레드에서 불러도 된다
 unsafe impl Send for Mpv {}
@@ -62,8 +64,32 @@ impl Mpv {
     }
 }
 
+/// 실시간은 쌓아 두지 않고 오는 대로 보인다(mpv 의 low-latency 묶음과 같다).
+/// 파일에는 나쁘므로 열 때마다 켜고 끈다
+const LIVE: &[(&str, &str)] = &[
+    ("cache", "no"),
+    ("cache-pause", "no"),
+    ("audio-buffer", "0"),
+    ("vd-lavc-threads", "1"), // 여러 스레드로 풀면 그 수만큼 프레임이 밀린다
+    ("demuxer-lavf-o", "fflags=+nobuffer"),
+    ("demuxer-lavf-probe-info", "nostreams"),
+    ("demuxer-lavf-analyzeduration", "0.1"),
+    ("video-latency-hacks", "yes"),
+    ("stream-buffer-size", "4096"),
+];
+
+/// 실시간이 이만큼(초) 밀리면 빨리 틀어 따라잡고, 이만큼 남으면 제 속도로 돌아온다.
+/// mpv 는 네트워크가 잠깐 막혔다 풀리면 그만큼 늦은 채로 계속 간다
+const BEHIND: f64 = 0.3;
+const CAUGHT_UP: f64 = 0.1;
+const CATCH_UP_SPEED: &str = "2";
+
 pub struct MpvEngine {
     mpv: Arc<Mpv>,
+    /// 사용자가 고른 배속. 실시간에는 쓰지 않는다
+    speed: f64,
+    /// LIVE 의 원래 값
+    normal: Vec<(&'static str, String)>,
     video: Option<VideoOutput>,
     events: Option<std::thread::JoinHandle<()>>,
 }
@@ -85,7 +111,7 @@ impl MpvEngine {
         if h.is_null() {
             return Err(engine("만들지 못함".into()));
         }
-        let mpv = Arc::new(Mpv { api, h, quit: AtomicBool::new(false) });
+        let mpv = Arc::new(Mpv { api, h, quit: AtomicBool::new(false), live: AtomicBool::new(false) });
         for (k, v) in [
             ("vo", "libmpv"),
             ("hwdec", "auto-safe"),
@@ -99,7 +125,6 @@ impl MpvEngine {
             ("ytdl", "no"),
             ("osd-level", "0"),
             ("audio-client-name", "LetsPlay"),
-            ("rtsp-transport", "tcp"),
             ("network-timeout", "10"),
             ("tls-verify", "yes"), // mpv 는 기본이 꺼짐 — 비밀번호를 보내는 서버를 확인한다
         ]
@@ -128,9 +153,12 @@ impl MpvEngine {
         ] {
             mpv.check(unsafe { (mpv.api.observe)(h, 0, c(k)?.as_ptr(), f) })?;
         }
+        // 열지 못한 까닭(계정이 틀림)은 기록으로만 알 수 있다
+        mpv.check(unsafe { (mpv.api.request_log)(h, c"warn".as_ptr()) })?;
+        let normal = LIVE.iter().filter_map(|(k, _)| Some((*k, mpv.get(k)?))).collect();
         let m = mpv.clone();
         let events = std::thread::Builder::new().name("mpv-events".into()).spawn(move || Pump::new(m, sink).run()).map_err(|e| engine(e.to_string()))?;
-        Ok(Self { video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
+        Ok(Self { speed: 1.0, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
     }
 }
 
@@ -158,7 +186,14 @@ impl MediaEngine for MpvEngine {
     fn open(&mut self, media: &Media, start: f64) -> Result<(), PlayError> {
         let m = &self.mpv;
         m.set("pause", "no")?;
-        m.set("cache", if media.is_live() { "no" } else { "auto" })?;
+        m.live.store(media.is_live(), Ordering::SeqCst);
+        m.set("speed", &if media.is_live() { "1".into() } else { format!("{:.3}", self.speed) })?;
+        if media.is_live() {
+            LIVE.iter().try_for_each(|(k, v)| m.set(k, v))?;
+            m.set("rtsp-transport", if media.transport == Transport::Udp { "udp" } else { "tcp" })?;
+        } else {
+            self.normal.iter().try_for_each(|(k, v)| m.set(k, v))?;
+        }
         m.set("start", &if start > 0.0 { format!("{start:.3}") } else { "none".into() })?;
         let address = CString::new(media.address()?).map_err(|_| PlayError::new(ErrorKind::BadAddress, "쓸 수 없는 글자가 있음"))?;
         m.command_raw(&[c"loadfile".into(), address, c"replace".into()])
@@ -176,7 +211,11 @@ impl MediaEngine for MpvEngine {
         self.mpv.set("volume", &format!("{:.1}", volume.clamp(0.0, 1.0) * 100.0))
     }
     fn set_speed(&mut self, speed: f64) -> Result<(), PlayError> {
-        self.mpv.set("speed", &format!("{:.3}", speed.clamp(0.1, 8.0)))
+        self.speed = speed.clamp(0.1, 8.0);
+        if self.mpv.live.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.mpv.set("speed", &format!("{:.3}", self.speed))
     }
     fn select_track(&mut self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayError> {
         let k = match kind {
@@ -199,11 +238,15 @@ struct Pump {
     eof: bool,
     pos: f64,
     video: Option<VideoInfo>,
+    /// 서버가 계정을 거절했다
+    denied: bool,
+    /// 실시간이 밀려 빨리 트는 중
+    hurry: bool,
 }
 
 impl Pump {
     fn new(mpv: Arc<Mpv>, sink: EventSink) -> Self {
-        Self { mpv, sink, last: State::Idle, loaded: false, pause: false, cache: false, eof: false, pos: -1.0, video: None }
+        Self { mpv, sink, last: State::Idle, loaded: false, pause: false, cache: false, eof: false, pos: -1.0, video: None, denied: false, hurry: false }
     }
     fn state(&mut self, s: State) {
         if self.last != s {
@@ -229,6 +272,7 @@ impl Pump {
                 ffi::EVENT_SHUTDOWN => return,
                 ffi::EVENT_START_FILE => {
                     (self.loaded, self.eof, self.cache, self.pos, self.video) = (false, false, false, -1.0, None);
+                    (self.denied, self.hurry) = (false, false);
                     self.last = State::Idle; // 재생 중에 다른 것을 열어도 Opening 을 알린다
                     self.state(State::Opening);
                 }
@@ -243,9 +287,17 @@ impl Pump {
                     self.loaded = false;
                     let end = unsafe { &*(e.data as *const ffi::event_end_file) };
                     if end.reason == ffi::END_FILE_ERROR {
-                        let kind = if matches!(end.error, ffi::ERR_UNKNOWN_FORMAT | ffi::ERR_NOTHING_TO_PLAY) { ErrorKind::Format } else { ErrorKind::Open };
+                        // 실시간은 접속하지 못해도 "모르는 형식" 이라고 한다
+                        let kind = if self.denied {
+                            ErrorKind::Auth
+                        } else if !self.mpv.live.load(Ordering::SeqCst) && matches!(end.error, ffi::ERR_UNKNOWN_FORMAT | ffi::ERR_NOTHING_TO_PLAY) {
+ ErrorKind::Format } else { ErrorKind::Open };
                         (self.sink)(Event::Error(PlayError::new(kind, self.mpv.err(end.error))));
                     }
+                }
+                ffi::EVENT_LOG_MESSAGE => {
+                    let text = unsafe { CStr::from_ptr((*(e.data as *const ffi::event_log)).text) }.to_bytes();
+                    self.denied |= text.windows(16).any(|w| w == b"401 Unauthorized");
                 }
                 ffi::EVENT_PROPERTY_CHANGE => self.property(unsafe { &*(e.data as *const ffi::event_property) }),
                 _ => {}
@@ -269,6 +321,7 @@ impl Pump {
                 if let Some(t) = num().filter(|t| self.loaded && (t - self.pos).abs() >= 0.1) {
                     self.pos = t;
                     (self.sink)(Event::Position(t.max(0.0)));
+                    self.catch_up();
                 }
             }
             b"duration" if self.loaded => (self.sink)(Event::Duration(num())),
@@ -286,6 +339,16 @@ impl Pump {
             _ => {}
         }
         self.refresh();
+    }
+    fn catch_up(&mut self) {
+        if !self.mpv.live.load(Ordering::SeqCst) {
+            return;
+        }
+        let behind = self.mpv.get("demuxer-cache-duration").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        let hurry = behind > if self.hurry { CAUGHT_UP } else { BEHIND };
+        if hurry != self.hurry && self.mpv.set("speed", if hurry { CATCH_UP_SPEED } else { "1" }).is_ok() {
+            self.hurry = hurry;
+        }
     }
     fn tracks(&self) {
         let list = self.mpv.get("track-list").map(|j| parse_tracks(&j)).unwrap_or_default();
@@ -353,5 +416,19 @@ mod tests {
         let mut n: std::ffi::OsString = "영상 1".into();
         n.push(ext);
         n
+    }
+
+    /// 실시간을 본 뒤 파일을 열면 실시간용 설정이 남지 않는다
+    #[test]
+    fn live_settings_do_not_leak_into_files() {
+        let mut e = MpvEngine::new(std::sync::Arc::new(|_| {})).unwrap();
+        e.set_speed(1.5).unwrap();
+        let read = |e: &MpvEngine| LIVE.iter().map(|(k, _)| e.mpv.get(k).unwrap()).chain(e.mpv.get("speed")).collect::<Vec<_>>();
+        let before = read(&e);
+        e.open(&Media::parse("rtsp://127.0.0.1:9/x").unwrap(), 0.0).unwrap();
+        assert_ne!(read(&e), before);
+        assert_eq!(e.mpv.get("speed").unwrap().parse(), Ok(1.0));
+        e.open(&Media::parse("/없는 파일.mkv").unwrap(), 0.0).unwrap();
+        assert_eq!(read(&e), before);
     }
 }

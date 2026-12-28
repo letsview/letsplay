@@ -1,7 +1,7 @@
 import { host } from "./host.js";
 const $ = (id) => document.getElementById(id);
 
-let caps = {}, state = "idle", pos = 0, dur = null, dragging = false, list = [], current = null, at = null, hideAt, toastAt;
+let caps = {}, state = "idle", pos = 0, dur = null, dragging = false, list = [], current = null, at = null, live = false, hideAt, toastAt;
 
 const call = (cmd, args) => host.call(cmd, args).catch((e) => toast(e?.message ?? String(e)));
 function toast(m) {
@@ -17,7 +17,8 @@ const clock = (s) => {
 };
 
 function playlist(v) {
-  ({ items: list, current } = v);
+  ({ items: list, current, live } = v);
+  retry(null);
   if (document.activeElement !== $("vol")) $("vol").value = v.volume * 100;
   const name = list[current]?.name;
   $("title").textContent = name ?? "";
@@ -34,6 +35,18 @@ function playlist(v) {
     return b;
   }));
 }
+let retryAt;
+/// 실시간이 끊겨 기다리는 동안 남은 시간을 보인다
+function retry(v) {
+  clearInterval(retryAt);
+  $("retry").hidden = !v;
+  draw();
+  if (!v) return;
+  let left = Math.round(v.seconds);
+  const say = () => { $("retry").textContent = left > 0 ? `연결이 끊겼습니다 — ${left}초 뒤 다시 연결` : "다시 연결하는 중…"; left--; };
+  say();
+  retryAt = setInterval(say, 1000);
+}
 async function recent() {
   const r = (await call("recent_list")) ?? [];
   $("recent").hidden = !r.length;
@@ -43,7 +56,9 @@ async function recent() {
 function draw() {
   document.body.classList.toggle("empty", state === "idle");
   document.body.classList.toggle("browsing", state === "idle" && at != null);
-  $("busy").hidden = state !== "opening" && state !== "buffering";
+  $("busy").hidden = !$("retry").hidden || (state !== "opening" && state !== "buffering"); // 재연결 안내와 겹치지 않게
+  $("live").hidden = !live;
+  $("time").hidden = live;
   $("play-i").setAttribute("d", state === "playing" || state === "buffering" ? "M6 4h4v16H6zM14 4h4v16h-4z" : "M7 4l13 8-13 8z");
   $("seek").hidden = !caps.seek || !dur;
   $("vol").hidden = !caps.audio;
@@ -67,7 +82,7 @@ function tracks(list) {
   }
 }
 
-const WHY = { open: "열지 못했습니다 — 파일이 없거나 서버에 연결할 수 없습니다", format: "재생할 수 없는 형식입니다" };
+const WHY = { auth: "계정이나 비밀번호가 맞지 않습니다", open: "열지 못했습니다 — 파일이 없거나 서버에 연결할 수 없습니다", format: "재생할 수 없는 형식입니다" };
 // ── 서버(WebDAV) — at = { id, name, folder }. folder 는 서버가 준 자리(퍼센트 인코딩)를 그대로 쓴다
 const size = (n) => n == null ? "" : n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(0)} MB` : `${(n / 1e9).toFixed(1)} GB`;
 function row(name, note, onclick) {
@@ -78,19 +93,36 @@ function row(name, note, onclick) {
   b.onclick = onclick;
   return b;
 }
-async function servers() {
-  const l = (await call("server_list")) ?? [];
-  $("srv-list").replaceChildren(...l.map((s) => {
+/// 등록한 것의 목록(서버·카메라)
+async function registered(kind, box, note, onclick) {
+  const l = (await call(`${kind}_list`)) ?? [];
+  $(box).replaceChildren(...l.map((s) => {
     const d = document.createElement("div"), x = document.createElement("button");
     d.className = "srv";
     x.textContent = "지우기";
     x.className = "link";
     // 한 번 더 눌러야 지운다
-    x.onclick = async () => { if (x.dataset.sure) { await call("server_remove", { id: s.id }); servers(); } else { x.dataset.sure = 1; x.textContent = "정말 지우기"; setTimeout(() => { delete x.dataset.sure; x.textContent = "지우기"; }, 3000); } };
-    d.append(row(s.name, s.user, () => browse(s, "", [])), x);
+    x.onclick = async () => { if (x.dataset.sure) { await call(`${kind}_remove`, { id: s.id }); registered(kind, box, note, onclick); } else { x.dataset.sure = 1; x.textContent = "정말 지우기"; setTimeout(() => { delete x.dataset.sure; x.textContent = "지우기"; }, 3000); } };
+    d.append(row(s.name, note(s), () => onclick(s)), x);
     return d;
   }));
 }
+const servers = () => registered("server", "srv-list", (s) => s.user, (s) => browse(s, "", []));
+const cameras = () => registered("camera", "cam-list", (c) => c.transport === "udp" ? "UDP" : "", (c) => call("camera_play", { id: c.id }));
+$("cam-new").onclick = () => { $("cam-form").reset(); $("cam-msg").textContent = ""; $("cam-dlg").showModal(); };
+$("cam-cancel").onclick = () => $("cam-dlg").close();
+$("cam-form").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    const warn = await host.call("camera_add", { name: $("cam-name").value, url: $("cam-url").value, user: $("cam-user").value, password: $("cam-pass").value, transport: $("cam-net").value });
+    $("cam-form").reset();
+    $("cam-dlg").close();
+    if (warn) toast(warn);
+    cameras();
+  } catch (x) {
+    $("cam-msg").textContent = x?.message ?? String(x);
+  }
+};
 let asked = 0;
 async function browse(s, folder, trail) {
   const mine = ++asked;
@@ -141,6 +173,7 @@ $("srv-form").onsubmit = async (e) => {
 const on = {
   state(v) {
     state = v;
+    if (v === "playing" || v === "idle") retry(null);
     show(); // 재생을 시작하면 숨기는 시계도 다시 돈다
     if (v === "opening") { pos = 0; dur = null; $("info").textContent = ""; tracks([]); }
     if (v === "idle") { recent(); $("list").hidden = true; }
@@ -149,6 +182,7 @@ const on = {
   duration(v) { dur = v; },
   tracks,
   playlist,
+  retry,
   video(v) { $("info").textContent = `${v.width}×${v.height}${v.hardware ? ` · ${v.hardware}` : ""}`; },
   error(e) { toast(WHY[e.kind] ?? e.message); },
 };
@@ -183,6 +217,7 @@ addEventListener("keydown", (e) => {
   if (keys[e.key]) { e.preventDefault(); show(); keys[e.key](); }
 });
 servers();
+cameras();
 await host.onPlayer((u) => { on[u.type]?.(u.value); draw(); });
 recent();
 caps = (await call("player_ready"))?.capabilities ?? {};

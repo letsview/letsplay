@@ -9,6 +9,7 @@ const TICK: f64 = 0.04;
 #[derive(Default)]
 struct Shared {
     open: bool,
+    freeze: bool,
     paused: bool,
     pos: f64,
     frame: Option<Arc<VideoFrame>>,
@@ -25,7 +26,7 @@ impl FrameStream for Frames {
     }
 }
 
-/// 이름에 "없는" 이 든 것은 열지 못한다
+/// 이름에 "없는" 이 든 것은 열지 못하고, "암호" 는 계정이 틀리고, "멈춤" 은 0.5 초에서 멎는다
 pub struct FakeEngine {
     s: Arc<Mutex<Shared>>,
     sink: EventSink,
@@ -43,7 +44,7 @@ impl FakeEngine {
                 if g.quit {
                     return;
                 }
-                if !g.open || g.paused {
+                if !g.open || g.paused || (g.freeze && g.pos > 0.5) {
                     continue;
                 }
                 g.pos = (g.pos + TICK).min(LENGTH);
@@ -82,8 +83,11 @@ impl MediaEngine for FakeEngine {
     }
     fn open(&mut self, media: &Media, start: f64) -> Result<(), PlayError> {
         (self.sink)(Event::State(State::Opening));
-        if media.display_name().contains("없는") {
-            (self.sink)(Event::Error(PlayError::new(ErrorKind::Open, "파일이 없음")));
+        let name = media.display_name();
+        if name.contains("없는") || name.contains("암호") {
+            let kind = if name.contains("암호") { ErrorKind::Auth } else { ErrorKind::Open };
+            self.s.lock().unwrap().open = false;
+            (self.sink)(Event::Error(PlayError::new(kind, "열 수 없음")));
             (self.sink)(Event::State(State::Idle));
             return Ok(());
         }
@@ -91,6 +95,7 @@ impl MediaEngine for FakeEngine {
         (self.sink)(Event::Video(VideoInfo { width: 16, height: 9, hardware: None }));
         (self.sink)(Event::State(State::Playing));
         let mut g = self.s.lock().unwrap();
+        g.freeze = name.contains("멈춤");
         (g.open, g.paused, g.pos) = (true, false, start);
         Ok(())
     }

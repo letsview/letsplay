@@ -14,7 +14,9 @@ pub enum Update {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum PlaylistUpdate {
-    Playlist { items: Vec<Item>, current: Option<usize>, volume: f64 },
+    Playlist { items: Vec<Item>, current: Option<usize>, volume: f64, live: bool },
+    /// 실시간이 끊겨 다시 연결하려고 기다린다
+    Retry { attempt: u32, seconds: f64 },
 }
 /// 화면에는 이름만 준다. 경로는 여기서만 갖는다(글자로 바꾸면 깨지는 이름이 있다)
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -49,9 +51,46 @@ struct Inner {
     saved_at: Instant,
     /// 저장하지 않은 설정이 있나
     dirty: bool,
+    pace: Pace,
+    /// 지금 것이 실시간일 때만
+    live: Option<Live>,
 }
 
 const SAVE_EVERY: Duration = Duration::from_secs(10);
+
+/// 실시간 재연결의 때. 시험에서는 짧게 바꾼다
+#[derive(Clone, Copy)]
+struct Pace {
+    /// 첫 재연결까지. 그 뒤로 두 배씩, 30 배까지
+    first: Duration,
+    /// 화면이 이만큼 멎어 있으면 끊긴 것으로 본다
+    frozen: Duration,
+    /// 열기가 이만큼 걸리면 실패로 본다
+    opening: Duration,
+}
+const PACE: Pace = Pace { first: Duration::from_secs(1), frozen: Duration::from_secs(8), opening: Duration::from_secs(20) };
+/// 한 번도 연결되지 않은 것은 이만큼만 해 본다 — 주소가 틀렸을 때 끝없이 두드리지 않게
+const TRIES_AT_FIRST: u32 = 3;
+
+/// 실시간 하나의 상태
+struct Live {
+    pace: Pace,
+    paused: bool,
+    connected: bool,
+    /// 연 뒤 첫 그림을 기다린다 — 키프레임 간격만큼 걸릴 수 있다
+    waiting: bool,
+    attempt: u32,
+    retry_at: Option<Instant>,
+    /// 마지막으로 그림이 나아간 때(열기 시작한 때)
+    moved: Instant,
+    since: Instant,
+}
+impl Live {
+    fn new(pace: Pace) -> Self {
+        let now = Instant::now();
+        Self { pace, paused: false, connected: false, waiting: true, attempt: 0, retry_at: None, moved: now, since: now }
+    }
+}
 
 impl Player {
     /// 엔진을 못 만들어도 켜진다. 그 이유는 명령을 부를 때 돌려준다
@@ -82,6 +121,8 @@ impl Player {
             duration: None,
             saved_at: Instant::now(),
             dirty: false,
+            pace: PACE,
+            live: None,
         }));
         let weak = Arc::downgrade(&inner);
         std::thread::Builder::new().name("player".into()).spawn(move || pump(rx, weak)).expect("스레드를 만들지 못함");
@@ -150,11 +191,20 @@ impl Player {
         g.remember();
         g.list.clear();
         g.current = None;
+        g.live = None;
         g.tell_list();
         g.engine()?.stop()
     }
     pub fn pause(&self, paused: bool) -> Result<(), PlayError> {
-        self.lock().engine()?.set_paused(paused)
+        let mut g = self.lock();
+        if let Some(l) = &mut g.live {
+            l.paused = paused;
+            l.retry_at = None;
+            if !paused {
+                return g.reopen(); // 멈춘 때가 아니라 지금을 보여 준다
+            }
+        }
+        g.engine()?.set_paused(paused)
     }
     pub fn seek(&self, seconds: f64) -> Result<(), PlayError> {
         self.lock().engine()?.seek(seconds)
@@ -212,12 +262,69 @@ impl Inner {
         let start = self.history.resume(&m);
         self.current = Some(index);
         (self.switching, self.played, self.position, self.duration) = (true, false, start, None);
+        self.live = m.is_live().then(|| Live::new(self.pace));
         self.tell_list();
         self.engine()?.open(&m, start)
     }
+    /// 실시간을 다시 연다
+    fn reopen(&mut self) -> Result<(), PlayError> {
+        let Some(m) = self.current.and_then(|i| self.list.get(i)).cloned() else { return Ok(()) };
+        self.switching = true;
+        if let Some(l) = &mut self.live {
+            (l.retry_at, l.moved, l.waiting) = (None, Instant::now(), true);
+        }
+        self.engine()?.open(&m, 0.0)
+    }
+    /// 실시간이 끊겼다. 다시 해 볼 것이면 때를 정하고 true
+    fn retry_later(&mut self, auth: bool) -> bool {
+        let Some(l) = &mut self.live else { return false };
+        // 계정이 틀렸으면 다시 하지 않는다 — 여러 번 틀리면 잠그는 카메라가 있다
+        if auth || (!l.connected && l.attempt >= TRIES_AT_FIRST) {
+            return false;
+        }
+        if !l.waiting && l.since.elapsed() >= l.pace.first * 10 {
+            l.attempt = 0; // 한동안 잘 나왔다
+        }
+        let wait = l.pace.first * (1 << l.attempt.min(5)).min(30);
+        l.attempt += 1;
+        l.retry_at = Some(Instant::now() + wait);
+        let u = PlaylistUpdate::Retry { attempt: l.attempt, seconds: wait.as_secs_f64() };
+        self.switching = true; // 다시 열 때까지 오는 것은 끊긴 것의 뒤처리다
+        (self.notify)(Update::Playlist(u));
+        true
+    }
+    /// 실시간: 다시 열 때가 됐는지, 화면이 멎었는지
+    fn tick(&mut self) {
+        let Some(l) = &self.live else { return };
+        if l.paused {
+            return;
+        }
+        let limit = if l.waiting { l.pace.opening } else { l.pace.frozen };
+        match l.retry_at {
+            Some(t) if Instant::now() >= t => {
+                if let Err(e) = self.reopen() {
+                    (self.notify)(Update::Engine(Event::Error(e)));
+                }
+            }
+            None if self.current.is_some() && l.moved.elapsed() >= limit => {
+                if !self.retry_later(false) {
+                    self.give_up(PlayError::new(ErrorKind::Open, "응답이 없음"));
+                }
+            }
+            _ => {}
+        }
+    }
+    fn give_up(&mut self, e: PlayError) {
+        (self.live, self.switching) = (None, false);
+        (self.notify)(Update::Engine(Event::Error(e)));
+        if let Ok(e) = self.engine() {
+            let _ = e.stop();
+        }
+        (self.notify)(Update::Engine(Event::State(State::Idle)));
+    }
     fn tell_list(&self) {
         let items = self.list.iter().map(|m| Item { name: m.display_name() }).collect();
-        (self.notify)(Update::Playlist(PlaylistUpdate::Playlist { items, current: self.current, volume: self.settings.volume }));
+        (self.notify)(Update::Playlist(PlaylistUpdate::Playlist { items, current: self.current, volume: self.settings.volume, live: self.live.is_some() }));
     }
     /// 보던 자리를 적는다. 아직 열리지 않은 것은 적지 않는다
     fn remember(&mut self) {
@@ -242,6 +349,32 @@ impl Inner {
         }
         if self.switching {
             return; // 앞 영상의 것 — 새 영상의 자리로 적거나 목록을 넘기면 안 된다
+        }
+        if let Some(l) = &mut self.live {
+            match &e {
+                Event::Position(_) => {
+                    l.moved = Instant::now();
+                    if std::mem::replace(&mut l.waiting, false) {
+                        (l.connected, l.since) = (true, l.moved);
+                    }
+                }
+                Event::Duration(Some(_)) => return, // 지금까지 받은 길이일 뿐이다
+                Event::Error(_) | Event::State(State::Ended) if l.paused => return, // 다시 볼 때 연다
+                Event::Error(x) => {
+                    let x = x.clone();
+                    if !self.retry_later(x.kind == ErrorKind::Auth) {
+                        self.give_up(x);
+                    }
+                    return;
+                }
+                Event::State(State::Ended) => {
+                    if !self.retry_later(false) {
+                        self.give_up(PlayError::new(ErrorKind::Open, "연결이 끊김"));
+                    }
+                    return;
+                }
+                _ => {}
+            }
         }
         match &e {
             Event::Position(p) => self.position = *p,
@@ -270,8 +403,9 @@ impl Inner {
 
 /// 엔진의 알림을 차례로 처리하고, 재생 중에는 가끔 저장한다
 fn pump(rx: Receiver<Event>, inner: std::sync::Weak<Mutex<Inner>>) {
+    let mut wait = SAVE_EVERY;
     loop {
-        let e = rx.recv_timeout(SAVE_EVERY);
+        let e = rx.recv_timeout(wait);
         let Some(inner) = inner.upgrade() else { return };
         let mut g = inner.lock().unwrap();
         match e {
@@ -279,6 +413,8 @@ fn pump(rx: Receiver<Event>, inner: std::sync::Weak<Mutex<Inner>>) {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
+        g.tick();
+        wait = if g.live.is_some() { (g.pace.first / 4).max(Duration::from_millis(5)) } else { SAVE_EVERY };
         if (g.current.is_some() || g.dirty) && g.saved_at.elapsed() >= SAVE_EVERY {
             g.remember();
             g.save();
@@ -386,6 +522,78 @@ mod tests {
         assert!(History::load(&paths).recent(9).is_empty());
     }
 
+    fn live(name: &str) -> (Player, Receiver<Update>) {
+        let (p, rx) = player(&temp_paths(&format!("live-{name}")));
+        p.lock().pace = Pace { first: Duration::from_millis(40), frozen: Duration::from_millis(400), opening: Duration::from_millis(600) };
+        let mut m = Media::parse("rtsp://u:p@cam/1").unwrap();
+        m.title = Some(name.into());
+        p.open(vec![m]).unwrap();
+        (p, rx)
+    }
+    fn retry(n: u32) -> impl Fn(&Update) -> bool {
+        move |u| matches!(u, Update::Playlist(PlaylistUpdate::Retry { attempt, .. }) if *attempt == n)
+    }
+
+    #[test]
+    fn live_reconnects_when_it_ends_or_freezes() {
+        for name in ["끊김", "멈춤"] {
+            let (p, rx) = live(name);
+            wait(&rx, "재생", state(State::Playing));
+            wait(&rx, "다시 연결", retry(1));
+            wait(&rx, "다시 재생", state(State::Playing));
+            assert!(p.recent(9).is_empty(), "카메라는 최근 본 것에 넣지 않는다");
+        }
+    }
+
+    /// 한동안 잘 나오다 꺼진 카메라: 포기하지는 않되 간격은 늘린다
+    #[test]
+    fn live_backs_off_after_a_long_good_run() {
+        let (p, rx) = live("끊김");
+        wait(&rx, "위치", |u| matches!(u, Update::Engine(Event::Position(x)) if *x > 0.5));
+        p.lock().list[0].title = Some("없는".into());
+        for n in 1..=4 {
+            wait(&rx, "간격", |u| {
+                if let Update::Playlist(PlaylistUpdate::Retry { attempt, .. }) = u {
+                    assert_eq!(*attempt, n);
+                }
+                retry(n)(u)
+            });
+        }
+    }
+
+    #[test]
+    fn live_gives_up_when_it_should() {
+        // 한 번도 연결되지 않으면 몇 번만
+        let (_p, rx) = live("없는");
+        wait(&rx, "세 번째", retry(3));
+        wait(&rx, "오류", |u| matches!(u, Update::Engine(Event::Error(_))));
+        wait(&rx, "그만", state(State::Idle));
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!rx.try_iter().any(|u| retry(4)(&u) || state(State::Opening)(&u)));
+        // 계정이 틀리면 한 번도 다시 하지 않는다
+        let (_p, rx) = live("암호");
+        wait(&rx, "오류", |u| {
+            assert!(!matches!(u, Update::Playlist(PlaylistUpdate::Retry { .. })), "틀린 계정으로 다시 두드림");
+            matches!(u, Update::Engine(Event::Error(e)) if e.kind == ErrorKind::Auth)
+        });
+    }
+
+    #[test]
+    fn paused_live_waits_and_resumes_at_now() {
+        let (p, rx) = live("카메라");
+        wait(&rx, "위치", |u| matches!(u, Update::Engine(Event::Position(x)) if *x > 0.5));
+        p.pause(true).unwrap();
+        wait(&rx, "멈춤", state(State::Paused));
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(!rx.try_iter().any(|u| retry(1)(&u)), "멈춘 동안 다시 연결함");
+        p.pause(false).unwrap();
+        wait(&rx, "다시 엶", state(State::Opening));
+        wait(&rx, "재생", state(State::Playing));
+        p.stop().unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(!rx.try_iter().any(|u| retry(1)(&u)), "그만뒀는데 다시 연결함");
+    }
+
     #[test]
     fn works_without_an_engine() {
         let p = Player::new(temp_paths("none"), |_| Err(PlayError::new(ErrorKind::Engine, "없음")), resolve(), Arc::new(|_| {}));
@@ -398,6 +606,6 @@ mod tests {
     fn updates_have_one_shape() {
         let j = |u| serde_json::to_string(&u).unwrap();
         assert_eq!(j(Update::Engine(Event::Position(1.5))), r#"{"type":"position","value":1.5}"#);
-        assert_eq!(j(Update::Playlist(PlaylistUpdate::Playlist { items: vec![], current: None, volume: 1.0 })), r#"{"type":"playlist","value":{"items":[],"current":null,"volume":1.0}}"#);
+        assert_eq!(j(Update::Playlist(PlaylistUpdate::Playlist { items: vec![], current: None, volume: 1.0, live: false })), r#"{"type":"playlist","value":{"items":[],"current":null,"volume":1.0,"live":false}}"#);
     }
 }

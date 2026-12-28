@@ -9,7 +9,7 @@ ui/                    조작 화면(JS, 번들러 없음). 바탕이 투명하�
 app/                   Tauri 앱. 엔진은 main.rs, 플랫폼은 platform.rs 에서 고른다
 crates/core            중립 계층: MediaEngine · VideoSurface · FrameRenderer · FrameStream · Media
 crates/webdav          WebDAV 폴더 훑기(core 의 Library). 재생은 엔진이 http 로 직접
-crates/session         서버 등록·재생 목록·이어보기·최근 본 것·설정(엔진과 OS 를 모른다)
+crates/session         서버 등록·카메라·실시간 재연결·재생 목록·이어보기·최근 본 것·설정(엔진과 OS 를 모른다)
 crates/engine-mpv      libmpv 엔진(기본). 실행 중에 불러온다
 crates/engine-ffmpeg   FFmpeg 엔진(시험용: 소리·탐색 없음)
 crates/render-gl       프레임만 주는 엔진을 OpenGL 로 그리는 공용 렌더러
@@ -42,4 +42,4 @@ scripts/test.sh
 
 ## 남은 일
 
-RTSP(저지연·재연결) → 배포(LGPL libmpv 포함) → Windows → 모바일
+배포(LGPL libmpv 포함) → Windows → 모바일

@@ -12,6 +12,7 @@ pub const FORMAT_DOUBLE: c_int = 5;
 
 pub const EVENT_NONE: c_int = 0;
 pub const EVENT_SHUTDOWN: c_int = 1;
+pub const EVENT_LOG_MESSAGE: c_int = 2;
 pub const EVENT_START_FILE: c_int = 6;
 pub const EVENT_END_FILE: c_int = 7;
 pub const EVENT_FILE_LOADED: c_int = 8;
@@ -33,6 +34,12 @@ pub struct event_property {
     pub name: *const c_char,
     pub format: c_int,
     pub data: *mut c_void,
+}
+#[repr(C)]
+pub struct event_log {
+    pub prefix: *const c_char,
+    pub level: *const c_char,
+    pub text: *const c_char,
 }
 /// 앞의 두 칸만 쓴다(뒤는 판마다 다르다)
 #[repr(C)]
@@ -90,6 +97,7 @@ api! {
     observe = "mpv_observe_property": fn(handle, u64, *const c_char, c_int) -> c_int;
     command = "mpv_command": fn(handle, *mut *const c_char) -> c_int;
     wait_event = "mpv_wait_event": fn(handle, f64) -> *mut event;
+    request_log = "mpv_request_log_messages": fn(handle, *const c_char) -> c_int;
     wakeup = "mpv_wakeup": fn(handle);
     error_string = "mpv_error_string": fn(c_int) -> *const c_char;
     free = "mpv_free": fn(*mut c_void);

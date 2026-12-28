@@ -28,7 +28,7 @@ void lpff_close(LpFf *s) {
 }
 
 // stop: 1 이 되면 읽기를 그만둔다(닫을 때까지 살아 있어야 한다)
-int lpff_open(const char *url, int live, int *stop, LpFf **out) {
+int lpff_open(const char *url, int live, int udp, int *stop, LpFf **out) {
     LpFf *s = calloc(1, sizeof *s);
     AVDictionary *o = NULL;
     const AVCodec *dec = NULL;
@@ -38,7 +38,12 @@ int lpff_open(const char *url, int live, int *stop, LpFf **out) {
     if (!(s->f = avformat_alloc_context()) || !(s->pk = av_packet_alloc()) || !(s->fr = av_frame_alloc())) goto fail;
     s->f->interrupt_callback = (AVIOInterruptCB){stop_asked, stop};
     av_dict_set(&o, "tls_verify", "1", 0);
-    if (live) av_dict_set(&o, "rtsp_transport", "tcp", 0);
+    if (live) {
+        av_dict_set(&o, "rtsp_transport", udp ? "udp" : "tcp", 0);
+        av_dict_set(&o, LIBAVFORMAT_VERSION_MAJOR < 59 ? "stimeout" : "timeout", "10000000", 0); // 마이크로초
+        s->f->flags |= AVFMT_FLAG_NOBUFFER;
+        s->f->max_analyze_duration = AV_TIME_BASE / 2;
+    }
     r = avformat_open_input(&s->f, url, NULL, &o);
     av_dict_free(&o);
     if (r < 0) goto fail;
@@ -49,7 +54,8 @@ int lpff_open(const char *url, int live, int *stop, LpFf **out) {
     if (!(s->c = avcodec_alloc_context3(dec))) goto fail;
     if ((r = avcodec_parameters_to_context(s->c, st->codecpar)) < 0) goto fail;
     s->c->pkt_timebase = st->time_base;
-    s->c->thread_count = 0;
+    s->c->thread_count = live ? 1 : 0; // 여러 스레드로 풀면 그 수만큼 프레임이 밀린다
+    if (live) s->c->flags |= AV_CODEC_FLAG_LOW_DELAY;
     if ((r = avcodec_open2(s->c, dec, NULL)) < 0) goto fail;
     s->start = s->f->start_time == AV_NOPTS_VALUE ? 0 : s->f->start_time / (double)AV_TIME_BASE;
     *out = s;
@@ -98,4 +104,5 @@ int lpff_rgba(LpFf *s, uint8_t *buf) {
 }
 
 void lpff_error(int code, char *buf, int n) { av_strerror(code, buf, n); }
+int lpff_is_auth_error(int c) { return c == AVERROR_HTTP_UNAUTHORIZED; }
 int lpff_is_format_error(int c) { return c == AVERROR_INVALIDDATA || c == AVERROR_STREAM_NOT_FOUND || c == AVERROR_DECODER_NOT_FOUND || c == AVERROR_DEMUXER_NOT_FOUND; }

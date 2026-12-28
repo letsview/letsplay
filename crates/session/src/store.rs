@@ -16,6 +16,9 @@ impl AppPaths {
     pub(crate) fn servers(&self) -> PathBuf {
         self.config.join("servers.json")
     }
+    pub(crate) fn cameras(&self) -> PathBuf {
+        self.config.join("cameras.json")
+    }
     fn history(&self) -> PathBuf {
         self.data.join("history.json")
     }
@@ -57,6 +60,9 @@ enum Saved {
 }
 impl Saved {
     fn new(m: &Media) -> Option<Self> {
+        if m.is_live() && m.title.is_some() {
+            return None; // 등록한 카메라는 카메라 목록에 있다
+        }
         if let Some(o) = &m.origin {
             return Some(Self::Server(o.clone()));
         }

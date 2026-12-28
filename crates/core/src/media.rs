@@ -4,10 +4,22 @@ use std::path::PathBuf;
 #[derive(Clone, PartialEq, Eq)]
 pub struct Media {
     pub location: Location,
-    /// http(s) 서버의 계정. 메모리에만 둔다
+    /// http(s)·RTSP 서버의 계정. 메모리에만 둔다
     pub credentials: Option<Credentials>,
     /// 등록한 서버에서 고른 것이면 그 자리 — 기록에는 주소 대신 이것을 남긴다
     pub origin: Option<Origin>,
+    /// 주소 대신 보여 줄 이름(등록한 카메라)
+    pub title: Option<String>,
+    pub transport: Transport,
+}
+
+/// RTSP 의 영상을 받는 길. TCP 는 깨지지 않고, UDP 는 조금 빠르지만 잃어버릴 수 있다
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Transport {
+    #[default]
+    Tcp,
+    Udp,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -37,7 +49,7 @@ impl Media {
     }
 
     pub fn at(location: Location) -> Self {
-        Self { location, credentials: None, origin: None }
+        Self { location, credentials: None, origin: None, title: None, transport: Transport::Tcp }
     }
 
     /// 사용자가 넣은 글자(경로나 주소)를 해석한다. 모르는 방식은 거절한다 —
@@ -92,6 +104,9 @@ impl Media {
 
     /// 화면과 로그에 쓰는 이름 — 주소 안의 계정과 질의(토큰)는 뺀다
     pub fn display_name(&self) -> String {
+        if let Some(t) = &self.title {
+            return t.clone();
+        }
         if let Some(o) = &self.origin {
             return readable(&decode(o.path.trim_end_matches('/').rsplit('/').next().unwrap_or("")));
         }

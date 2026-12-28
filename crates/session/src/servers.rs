@@ -26,7 +26,7 @@ pub type Connect = fn(&Server, Option<Credentials>) -> Result<Box<dyn Library>, 
 
 pub struct Servers {
     paths: AppPaths,
-    secrets: Box<dyn Secrets>,
+    secrets: Arc<dyn Secrets>,
     connect: Connect,
     list: Mutex<Vec<Server>>,
     /// 연 것과, 키링에 못 넣은 비밀번호로 연 것
@@ -38,7 +38,7 @@ fn failed(m: impl Into<String>) -> PlayError {
 }
 
 impl Servers {
-    pub fn new(paths: AppPaths, secrets: Box<dyn Secrets>, connect: Connect) -> Self {
+    pub fn new(paths: AppPaths, secrets: Arc<dyn Secrets>, connect: Connect) -> Self {
         Self { list: Mutex::new(read(&paths.servers())), paths, secrets, connect, open: Mutex::default() }
     }
 
@@ -151,25 +151,25 @@ pub(crate) mod tests {
     #[test]
     fn registers_only_what_opens() {
         let (p, keys) = (temp_paths("servers"), Memory::default());
-        let s = Servers::new(p.clone(), Box::new(keys.clone()), connect);
+        let s = Servers::new(p.clone(), Arc::new(keys.clone()), connect);
         assert_eq!(s.add("", "http://nas/v", "u", "틀림").unwrap_err().kind, ErrorKind::Auth);
         assert!(s.list().is_empty() && keys.0.lock().unwrap().is_empty());
         let (a, warn) = s.add("", "http://nas/v", "u", "맞음").unwrap();
         assert_eq!((a.name.as_str(), warn), ("nas", None));
         assert!(!std::fs::read_to_string(p.servers()).unwrap().contains("맞음"));
         // 다시 켜도 키링의 비밀번호로 열린다
-        let s = Servers::new(p.clone(), Box::new(keys.clone()), connect);
+        let s = Servers::new(p.clone(), Arc::new(keys.clone()), connect);
         let (list, at) = s.playlist(&a.id, "sub/2.mp4").unwrap();
         assert_eq!((list.len(), at, list[1].display_name().as_str()), (2, 1, "2.mp4"));
         assert_eq!(s.media(&Origin { library: a.id.clone(), path: "1.mp4".into() }).unwrap().credentials.unwrap().password, "맞음");
         s.remove(&a.id).unwrap();
         assert!(s.browse(&a.id, "").is_err() && keys.0.lock().unwrap().is_empty());
-        assert!(Servers::new(p, Box::new(keys), connect).list().is_empty());
+        assert!(Servers::new(p, Arc::new(keys), connect).list().is_empty());
     }
 
     #[test]
     fn works_when_the_keyring_does_not() {
-        let s = Servers::new(temp_paths("nokeys"), Box::new(Memory(Arc::default(), true)), connect);
+        let s = Servers::new(temp_paths("nokeys"), Arc::new(Memory(Arc::default(), true)), connect);
         let (a, warn) = s.add("집", "http://nas", "u", "맞음").unwrap();
         assert!(warn.is_some() && s.browse(&a.id, "").is_ok());
     }
