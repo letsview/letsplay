@@ -425,18 +425,19 @@ when("clear", "press", forget);
 
 // 제목 줄 끌기. 누르자마자 시작하면 창 관리자가 마우스를 가져가 두 번 누르기를 알 수 없다 — 움직인 뒤에 시작한다
 let grab = null;
-$("top").onmousedown = (e) => { grab = e.button === 0 && !e.target.closest("ui-button") ? [e.screenX, e.screenY] : null; };
+$("top").onmousedown = (e) => { grab = e.button === 0 && !whole() && !e.target.closest("ui-button") ? [e.screenX, e.screenY] : null; };
 addEventListener("mouseup", () => { grab = null; });
 addEventListener("mousemove", (e) => { if (grab && Math.hypot(e.screenX - grab[0], e.screenY - grab[1]) > 3) { grab = null; host.drag(); } });
-$("top").ondblclick = (e) => { if (!e.target.closest("ui-button")) host.maximize(); };
+/// 최대화하거나 되돌린다. 전체 화면이면 끝낸다
+const whole = () => $("full").icon !== "full", grow = () => whole() ? host.fullscreen(false) : host.maximize();
+$("top").ondblclick = (e) => { if (!e.target.closest("ui-button")) grow(); };
 when("w-min", "press", host.minimize);
-when("w-max", "press", host.maximize);
+when("w-max", "press", grow);
 when("w-close", "press", host.close);
 host.onWindow(({ maximized, fullscreen }) => {
   document.body.classList.toggle("max", maximized || fullscreen);
-  $("win").hidden = fullscreen;
-  $("w-max").icon = maximized ? "restore" : "max";
-  $("w-max").setAttribute("label", maximized ? "이전 크기로" : "최대화");
+  $("w-max").icon = maximized || fullscreen ? "restore" : "max";
+  $("w-max").setAttribute("label", fullscreen ? "전체 화면 끝내기" : maximized ? "이전 크기로" : "최대화");
   $("full").icon = fullscreen ? "full-exit" : "full";
 });
 

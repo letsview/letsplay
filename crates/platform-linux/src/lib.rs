@@ -137,10 +137,45 @@ pub fn fonts(content: &gtk::Box) -> Vec<String> {
     v
 }
 
+/// Tauri 는 장식 없는 창의 가장자리 5px 을 크기 조절에 쓰는데, 전체 화면에서도 그래서 화면 구석의 단추가 눌리지 않는다.
+/// 전체 화면 동안에는 그 처리기를 멈춘다. 웹 화면 자신은 신호 처리기가 아니라서 그대로 받는다
+fn free_edges(ui: &gtk::Widget) {
+    use glib::gobject_ffi::*;
+    let Some(window) = ui.toplevel() else { return };
+    // 웹 화면(tauri)과 창(tao)에 하나씩 있다
+    let both = [ui.downgrade(), window.downgrade()];
+    let stopped = RefCell::new(vec![]);
+    window.connect_window_state_event(move |_, e| {
+        let full = e.new_window_state().contains(gtk::gdk::WindowState::FULLSCREEN);
+        let mut stopped = stopped.borrow_mut();
+        if full == stopped.is_empty() {
+            let old = std::mem::take(&mut *stopped);
+            for (i, w) in both.iter().enumerate() {
+                let Some(w) = w.upgrade() else { continue };
+                let o: *mut GObject = w.upcast_ref::<glib::Object>().to_glib_none().0;
+                unsafe {
+                    old.iter().filter(|(k, _)| *k == i).for_each(|(_, id)| g_signal_handler_unblock(o, *id));
+                    for name in [c"button-press-event", c"motion-notify-event"].iter().filter(|_| full) {
+                        let signal = g_signal_lookup(name.as_ptr(), gtk::ffi::gtk_widget_get_type());
+                        // 한꺼번에 멈추는 함수는 옛 GLib 에서 신호만으로는 되지 않는다
+                        let next = || g_signal_handler_find(o, G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_UNBLOCKED, signal, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+                        for id in std::iter::from_fn(|| Some(next()).filter(|id| *id != 0)) {
+                            g_signal_handler_block(o, id);
+                            stopped.push((i, id));
+                        }
+                    }
+                }
+            }
+        }
+        glib::Propagation::Proceed
+    });
+}
+
 pub fn attach(content: &gtk::Box, renderer: Box<dyn FrameRenderer>) -> Result<Arc<AtomicU64>, String> {
     let ui = content.children().pop().ok_or("웹 화면이 없음")?;
     watch_drops(&ui);
     let surface = GtkVideoSurface::install(&ui)?;
+    free_edges(&ui);
     surface.attach(renderer)?;
     let n = surface.draw_counter();
     // 창이 사라질 때까지 산다. 그래픽 자원은 창이 닫힐 때(unrealize) 놓는다

@@ -10,7 +10,7 @@ h2{font-size:16px;margin:0;font-weight:600}
 #top{top:0;height:40px;padding:0 2px 0 6px;display:flex;align-items:center;gap:10px;background:var(--shade-top);z-index:10}
 #top ui-button{--round-button:0}#top svg{width:18px;height:18px}
 #title{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#info,#count{color:var(--dim);white-space:nowrap;font-size:12px}
-#win{display:flex}#w-close button:hover{background:var(--close)}
+#win{display:flex}#win button{height:40px;border-radius:0}.max #top{padding-right:0}#w-close button:hover{background:var(--close)}
 .empty #top{background:none}.empty #stop,.empty #info,.empty #count{display:none}.empty #title{padding-left:10px;font-size:16px;font-weight:700}
 
 #start,#browse{position:fixed;inset:40px 0 0;display:none;flex-direction:column;padding:12px max(24px,calc(50vw - 500px)) 24px;overflow:auto}
