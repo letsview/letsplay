@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+GenericName=Video Player
+GenericName[ko]=동영상 플레이어
+Comment=Play videos from local files, WebDAV and RTSP
+Comment[ko]=로컬 파일·WebDAV·RTSP 영상 재생
+Exec={{exec}} %F
+Icon={{icon}}
+Terminal=false
+Categories=AudioVideo;Video;Player;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/vnd.avi;video/avi;video/mp2t;video/mpeg;video/x-m4v;video/x-ms-wmv;video/x-flv;video/ogg;video/3gpp;audio/mpeg;audio/flac;audio/x-flac;audio/mp4;audio/x-m4a;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/wav;audio/x-wav;
+StartupWMClass=Letsplay

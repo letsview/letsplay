@@ -23,6 +23,16 @@ crates/platform-linux  웹 화면 아래의 GtkGLArea (X11·Wayland 공용)
 - 엔진마다 다른 것은 `capabilities()` 로 알리고, 화면은 없는 기능을 숨긴다.
 - 새 엔진은 `lp_core::testkit::conformance` 를 통과해야 한다.
 
+## 설치 파일 (Ubuntu 22.04 이상)
+
+```sh
+cd app && cargo tauri build                     # target/release/bundle/deb/*.deb
+sudo apt install ./LetsPlay_*.deb               # libmpv 는 배포판의 것을 함께 설치한다
+scripts/smoke.sh                                # 설치한 앱을 가짜 화면에서 띄워 영상이 나오는지 확인
+```
+
+master 에 push 하면 GitHub Actions(`ci`)가 리눅스·Windows 시험을 돌리고, deb 를 만들어 22.04·24.04 에 설치해 본다. 만든 deb 는 실행 결과의 산출물에 있다.
+
 ## 빌드 (Ubuntu 22.04 이상)
 
 ```sh
@@ -42,4 +52,8 @@ scripts/test.sh
 
 ## 남은 일
 
-배포(LGPL libmpv 포함) → Windows → 모바일
+릴리스 자동화 → Windows(영상 붙이기, LGPL libmpv 포함) → 모바일
+
+## 라이선스
+
+[MIT](LICENSE-MIT) 또는 [Apache-2.0](LICENSE-APACHE) 가운데 원하는 것. libmpv·FFmpeg 은 이 저장소에 들어 있지 않으며 각자의 라이선스를 따른다.

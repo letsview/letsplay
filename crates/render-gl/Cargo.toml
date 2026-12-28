@@ -2,6 +2,8 @@
 name = "lp-render-gl"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 lp-core.workspace = true

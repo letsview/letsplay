@@ -2,6 +2,8 @@
 name = "lp-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 # 중립 계층 — Tauri·mpv·FFmpeg·GTK 를 여기에 넣지 않는다
 [dependencies]

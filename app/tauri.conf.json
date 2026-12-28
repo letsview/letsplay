@@ -16,6 +16,18 @@
     "icon": ["icons/icon.png"],
     "category": "Video",
     "shortDescription": "Play videos from local files, WebDAV and RTSP",
-    "linux": { "deb": { "depends": ["libmpv2 | libmpv1"] } }
+    "publisher": "letsview",
+    "copyright": "Copyright (c) 2026 letsview",
+    "license": "MIT OR Apache-2.0",
+    "homepage": "https://github.com/letsview/letsplay",
+    "longDescription": "LetsPlay plays videos from your folders, WebDAV servers and RTSP cameras. It resumes where you left off, reconnects to cameras, and keeps passwords in the system keyring.",
+    "linux": {
+      "deb": {
+        "depends": ["libmpv2 | libmpv1"],
+        "recommends": ["xdg-desktop-portal", "gnome-keyring | kwalletmanager", "va-driver-all"],
+        "desktopTemplate": "linux/letsplay.desktop",
+        "files": { "/usr/share/doc/lets-play/copyright": "linux/copyright" }
+      }
+    }
   }
 }

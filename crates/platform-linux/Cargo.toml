@@ -2,6 +2,8 @@
 name = "lp-platform-linux"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 lp-core.workspace = true
