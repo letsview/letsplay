@@ -1,5 +1,5 @@
 use crate::store::{read, write};
-use crate::AppPaths;
+use crate::{AppPaths, Source};
 use lp_core::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -126,21 +126,42 @@ impl Servers {
     }
 
     pub fn browse(&self, id: &str, folder: &str) -> Result<Vec<Entry>, PlayError> {
-        self.library(id)?.list(folder)
+        let mut v = self.library(id)?.list(folder)?;
+        v.retain(|e| e.folder || is_media_name(&e.name));
+        Ok(v)
+    }
+    /// 자막을 고르는 곳. 폴더와 자막만
+    pub fn browse_subtitles(&self, id: &str, folder: &str) -> Result<Vec<Entry>, PlayError> {
+        let mut v = self.library(id)?.list(folder)?;
+        v.retain(|e| e.folder || is_subtitle_name(&e.name));
+        Ok(v)
     }
 
     /// 고른 영상이 든 폴더의 영상 모두와, 고른 것의 번호
     pub fn playlist(&self, id: &str, path: &str) -> Result<(Vec<Media>, usize), PlayError> {
         let lib = self.library(id)?;
-        let folder = path.rsplit_once('/').map_or("", |(f, _)| f);
-        let v: Vec<_> = lib.list(folder)?.into_iter().filter(|e| !e.folder).collect();
+        let v: Vec<_> = lib.list(parent(path))?.into_iter().filter(|e| !e.folder && is_media_name(&e.name)).collect();
         let at = v.iter().position(|e| e.path == path).ok_or_else(|| failed("서버에 그 파일이 없음"))?;
         Ok((v.iter().map(|e| lib.media(&e.path)).collect::<Result<_, _>>()?, at))
     }
 
-    pub fn media(&self, o: &Origin) -> Result<Media, PlayError> {
+}
+
+impl Source for Servers {
+    fn media(&self, o: &Origin) -> Result<Media, PlayError> {
         self.library(&o.library)?.media(&o.path)
     }
+    fn subtitles(&self, o: &Origin) -> Result<Vec<Media>, PlayError> {
+        let lib = self.library(&o.library)?;
+        let all = lib.list(parent(&o.path))?;
+        let Some(me) = all.iter().find(|e| e.path == o.path) else { return Ok(vec![]) };
+        subtitles_of(&me.name, &all).into_iter().map(|e| lib.media(&e.path)).collect()
+    }
+}
+
+/// 든 폴더. 맨 위면 ""
+pub fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(f, _)| f)
 }
 
 /// 주소에서 포트를 뺀 서버 이름
@@ -185,7 +206,7 @@ pub(crate) mod tests {
                 return Err(PlayError::new(ErrorKind::Auth, "틀림"));
             }
             let at = if folder.is_empty() { String::new() } else { format!("{folder}/") };
-            Ok(["sub", "1.mp4", "2.mp4"].map(|n| Entry { name: n.into(), path: format!("{at}{n}"), folder: n == "sub", size: None }).into())
+            Ok(["sub", "1.mp4", "2.mp4", "2.ko.srt"].map(|n| Entry { name: n.into(), path: format!("{at}{n}"), folder: n == "sub", size: None }).into())
         }
         fn media(&self, path: &str) -> Result<Media, PlayError> {
             let mut m = Media::at(Location::Http(format!("http://h/{path}")));

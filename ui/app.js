@@ -120,7 +120,25 @@ function captions() {
 }
 /// 톱니바퀴 메뉴. 없는 기능은 줄도 없다
 const trackPage = (kind) => () => ({ title: NAME[kind], items: [...(has(kind) ? [{ label: "끔", checked: !picked(kind), press: () => pick(kind, null) }] : []), ...own[kind].map((t) => ({ label: called(t), checked: t.selected, press: () => pick(kind, t.id) })),
+  ...(kind === "subtitle" && caps.external_subtitles && list[current]?.server ? [{ icon: "server", label: "서버에서 자막 고르기…", press: () => { $("options").close(); subtitles(null); } }] : []),
   ...(kind === "subtitle" && caps.external_subtitles ? [{ icon: "folder", label: "자막 파일 열기…", press: () => { $("options").close(); call("player_pick_subtitle"); } }] : [])] });
+/// 보고 있는 영상의 서버에서 자막을 고르는 창. folder 가 없으면 영상이 든 폴더
+let looking = 0;
+async function subtitles(folder) {
+  const mine = ++looking, dlg = $("sub-dlg"), say = (m) => { $("sub-msg").textContent = m; };
+  if (folder == null) { $("sub-list").replaceChildren(); $("sub-at").textContent = ""; dlg.open(); show(); }
+  say("찾는 중…");
+  const ask = async (f, done) => { try { const r = await f; if (mine === looking && !dlg.hidden) done(r); } catch (e) { if (mine === looking) say(why(e)); } };
+  await ask(host.call("subtitle_browse", { folder }), ({ folder: at, entries }) => {
+    const up = at.includes("/") ? at.slice(0, at.lastIndexOf("/")) : "";
+    $("sub-at").textContent = `/${plain(at)}`;
+    $("sub-list").replaceChildren(...(at ? [h("ui-item", { icon: "back", name: "위 폴더", onpress: () => subtitles(up) })] : []), ...entries.map((e) => h("ui-item", {
+      icon: e.folder ? "folder" : "captions", name: e.name, note: e.folder ? "" : size(e.size),
+      onpress: () => e.folder ? subtitles(e.path) : (say("여는 중…"), ask(host.call("subtitle_add", { path: e.path }), () => { dlg.close(); note1(`자막 ${e.name}`); })),
+    })));
+    say(entries.some((e) => !e.folder) ? "" : "이 폴더에는 자막이 없습니다");
+  });
+}
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2], pace = (v) => v === 1 ? "보통" : `${v}배`;
 const speedPage = () => ({ title: "재생 속도", items: SPEEDS.map((v) => ({ label: pace(v), checked: v === speed, press: () => { speed = v; call("player_speed", { speed: v }); } })) });
 const syncPage = () => ({ title: "싱크", items: [
@@ -279,7 +297,7 @@ const on = {
     if (v === "playing" || v === "idle") retry(null);
     show(); // 재생을 시작하면 숨기는 시계도 다시 돈다
     if (v === "opening") { pos = 0; dur = null; $("info").textContent = ""; tracks([]); }
-    if (v === "idle") { recent(); $("title").textContent = "LetsPlay"; host.title("LetsPlay"); $("list").hidden = true; $("options").close(); }
+    if (v === "idle") { recent(); $("title").textContent = "LetsPlay"; host.title("LetsPlay"); $("list").hidden = true; $("options").close(); $("sub-dlg").close(); }
     $("options").refresh();
   },
   position(v) { pos = v; },

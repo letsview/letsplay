@@ -116,7 +116,7 @@ impl WebDav {
             return None;
         }
         let shown = readable(name);
-        (f.folder || is_media_name(&shown)).then(|| Entry { name: shown, path: format!("{}{}", encode(&decode(at), true), encode(name, true)), folder: f.folder, size: f.size.filter(|_| !f.folder) })
+        (f.folder || is_media_name(&shown) || is_subtitle_name(&shown)).then(|| Entry { name: shown, path: format!("{}{}", encode(&decode(at), true), encode(name, true)), folder: f.folder, size: f.size.filter(|_| !f.folder) })
     }
 }
 
@@ -268,8 +268,8 @@ mod tests {
         let (at, t) = server(vec![answer("207 Multi-Status", "", &xml)]);
         let d = WebDav::new("s1", &format!("{at}/dav/"), Some(Credentials { user: "u".into(), password: "p".into() })).unwrap();
         let v = d.list("%EC%98%81%ED%99%94").unwrap();
-        assert_eq!(v.iter().map(|e| (e.name.as_str(), e.folder, e.size)).collect::<Vec<_>>(), [("sub", true, None), ("2.mkv", false, Some(7)), ("10 & b.mkv", false, Some(7)), ("영상.mp4", false, Some(7))]);
-        let m = d.media(&v[3].path).unwrap();
+        assert_eq!(v.iter().map(|e| (e.name.as_str(), e.folder, e.size)).collect::<Vec<_>>(), [("sub", true, None), ("2.mkv", false, Some(7)), ("10 & b.mkv", false, Some(7)), ("a.srt", false, Some(7)), ("영상.mp4", false, Some(7))]);
+        let m = d.media(&v[4].path).unwrap();
         assert!(m.address().unwrap().ends_with(b"/dav/%EC%98%81%ED%99%94/%BF%B5%BB%F3.mp4"));
         assert_eq!(m.display_name(), "영상.mp4");
         let head = &t.join().unwrap()[0];

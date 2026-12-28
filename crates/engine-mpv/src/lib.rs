@@ -267,10 +267,10 @@ impl MediaEngine for MpvEngine {
         };
         self.mpv.set(k, &id.map_or("no".into(), |i| i.to_string()))
     }
-    fn add_subtitle(&mut self, file: &Media) -> Result<(), PlayError> {
+    fn add_subtitle(&mut self, file: &Media, select: bool) -> Result<(), PlayError> {
         let bad = |m: String| PlayError::new(ErrorKind::Subtitle, m);
         let c = |b: Vec<u8>| CString::new(b).map_err(|_| bad("쓸 수 없는 글자가 있음".into()));
-        let args = [c"sub-add".into(), c(file.address()?)?, c"cached".into(), c(file.display_name().into_bytes())?];
+        let args = [c"sub-add".into(), c(file.address()?)?, if select { c"cached" } else { c"auto" }.into(), c(file.display_name().into_bytes())?];
         self.mpv.command_raw(&args).map_err(|_| bad("파일이 없거나 읽을 수 없는 형식입니다".into())) // mpv 는 까닭을 나누어 주지 않는다
     }
     fn configure(&mut self, o: &EngineOptions) -> Result<(), PlayError> {

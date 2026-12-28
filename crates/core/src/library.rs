@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 
 /// 폴더를 따라가며 영상을 고르는 곳(WebDAV 등). 네트워크를 쓰므로 화면 스레드에서 부르지 않는다
 pub trait Library: Send + Sync {
-    /// `folder` 는 "" 가 맨 위. 볼 수 있는 것만 정렬해 돌려준다
+    /// `folder` 는 "" 가 맨 위. 폴더와 영상·자막만 정렬해 돌려준다
     fn list(&self, folder: &str) -> Result<Vec<Entry>, PlayError>;
     fn media(&self, path: &str) -> Result<Media, PlayError>;
 }
@@ -25,7 +25,39 @@ pub const MEDIA_EXTENSIONS: &[&str] =
 pub const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "smi", "sami", "ass", "ssa", "vtt", "sub", "idx", "sup"];
 
 pub fn is_media_name(n: &str) -> bool {
-    n.rsplit_once('.').is_some_and(|(_, e)| MEDIA_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+    has_extension(n, MEDIA_EXTENSIONS)
+}
+pub fn is_subtitle_name(n: &str) -> bool {
+    has_extension(n, SUBTITLE_EXTENSIONS)
+}
+fn has_extension(n: &str, list: &[&str]) -> bool {
+    n.rsplit_once('.').is_some_and(|(_, e)| list.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
+/// 저절로 붙이는 자막은 이만큼까지
+const MOST_SUBTITLES: usize = 10;
+
+/// 폴더에 있는 것 가운데 `video` 의 자막. 먼저 고를 것부터 준다.
+/// 이름이 같거나(영화.srt) 뒤에 말이 더 붙은 것(영화.ko.srt). 영상이 하나뿐인 폴더면 이름이 달라도 그 영상의 것으로 본다
+pub fn subtitles_of<'a>(video: &str, all: &'a [Entry]) -> Vec<&'a Entry> {
+    let stem = |n: &str| n.rsplit_once('.').map_or(n, |(s, _)| s).to_lowercase();
+    let me = stem(video);
+    let subs: Vec<_> = all.iter().filter(|e| !e.folder && is_subtitle_name(&e.name)).collect();
+    // .idx 와 짝인 .sub 는 따로 열 수 없다
+    let paired = |e: &Entry| has_extension(&e.name, &["sub"]) && subs.iter().any(|x| has_extension(&x.name, &["idx"]) && stem(&x.name) == stem(&e.name));
+    let mine = |e: &Entry| stem(&e.name).strip_prefix(&me).is_some_and(|r| r.is_empty() || r.starts_with('.'));
+    let alone = all.iter().filter(|e| !e.folder && is_media_name(&e.name)).count() == 1;
+    let mut v: Vec<_> = subs.iter().copied().filter(|e| !paired(e)).collect();
+    if v.iter().any(|e| mine(e)) || !alone {
+        v.retain(|e| mine(e));
+    }
+    let korean = |s: &str| s.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "ko" | "kr" | "kor" | "korean" | "한국어" | "한글"));
+    v.sort_by_key(|e| {
+        let s = stem(&e.name);
+        if s == me { 0 } else if korean(s.strip_prefix(&me).unwrap_or(&s)) { 1 } else { 2 }
+    });
+    v.truncate(MOST_SUBTITLES);
+    v
 }
 
 /// 폴더 먼저, 숫자는 크기대로(2화 < 10화)
@@ -59,6 +91,20 @@ fn natural(a: &str, b: &str) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_subtitles_of_a_video() {
+        let find = |video: &str, names: &[&str]| {
+            let v: Vec<_> = names.iter().map(|n| Entry { name: (*n).into(), path: (*n).into(), folder: n.ends_with('/'), size: None }).collect();
+            subtitles_of(video, &v).iter().map(|e| e.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(find("1화.mkv", &["1화.mkv", "2화.mkv", "1화.en.srt", "1화.ko.srt", "1화.SMI", "10화.srt", "1화 예고.srt"]), ["1화.SMI", "1화.ko.srt", "1화.en.srt"]);
+        assert_eq!(find("Movie.mp4", &["movie.idx", "movie.sub", "Movie.mp4", "b.mp4"]), ["movie.idx"]);
+        // 영상이 하나뿐이면 이름이 달라도. 맞는 이름이 있으면 그것만
+        assert_eq!(find("a.mp4", &["a.mp4", "2_English.srt", "3_Korean.srt", "sub.srt/"]), ["3_Korean.srt", "2_English.srt"]);
+        assert_eq!(find("a.mp4", &["a.mp4", "a.srt", "b.srt"]), ["a.srt"]);
+        assert!(find("a.mp4", &["a.mp4", "b.mp4", "c.srt"]).is_empty());
+    }
 
     #[test]
     fn sorts_like_a_person() {

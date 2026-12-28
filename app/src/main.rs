@@ -191,6 +191,27 @@ fn server_play(s: S, p: P, id: String, path: String) -> Done {
     p.open_at(list, first)
 }
 
+/// 보고 있는 영상의 서버에서 자막을 고른다. `folder` 가 없으면 영상이 든 폴더
+#[derive(serde::Serialize)]
+struct Subtitles {
+    folder: String,
+    entries: Vec<Entry>,
+}
+fn watching(p: &Player) -> Result<Origin, PlayError> {
+    p.origin().ok_or_else(|| PlayError::new(ErrorKind::Subtitle, "서버의 영상을 보고 있지 않음"))
+}
+#[tauri::command(async)]
+fn subtitle_browse(s: S, p: P, folder: Option<String>) -> Result<Subtitles, PlayError> {
+    let o = watching(&p)?;
+    let folder = folder.unwrap_or_else(|| parent(&o.path).into());
+    Ok(Subtitles { entries: s.browse_subtitles(&o.library, &folder)?, folder })
+}
+#[tauri::command(async)]
+fn subtitle_add(s: S, p: P, path: String) -> Done {
+    let o = watching(&p)?;
+    p.add_subtitles(vec![s.media(&Origin { path, ..o })?])
+}
+
 type C<'a> = Tauri<'a, Cameras>;
 #[tauri::command(async)]
 fn camera_list(c: C) -> Vec<Camera> {
@@ -219,11 +240,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let keyring: Arc<dyn Secrets> = Arc::new(secrets::Keyring);
     app.manage(Cameras::new(paths.clone(), keyring.clone()));
     let servers = Arc::new(Servers::new(paths.clone(), keyring, |s, who| Ok(Box::new(lp_webdav::WebDav::new(&s.id, &s.url, who)?.show_hidden(s.hidden)))));
-    let resolver = servers.clone();
     let player = Player::new(
         paths,
         make_engine,
-        Box::new(move |o| resolver.media(o)),
+        servers.clone(),
         Arc::new(move |u| {
             if !matches!(u, Update::Engine(Event::Position(_))) {
                 log(|| format!("{u:?}"));
@@ -265,7 +285,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, recent_list, recent_open, recent_clear,
             server_list, server_save, server_remove, server_browse, server_play,
-            camera_list, camera_add, camera_remove, camera_play
+            subtitle_browse, subtitle_add, camera_list, camera_add, camera_remove, camera_play
         ])
         .setup(setup)
         // 끌어다 놓은 파일은 여기서 받는다 — 화면(JS)을 거치면 글자로 바뀐다

@@ -23,16 +23,23 @@ pub enum PlaylistUpdate {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Item {
     pub name: String,
+    /// 등록한 서버의 것 — 그 서버에서 자막을 고를 수 있다
+    pub server: bool,
 }
 
-/// 기록에 남은 서버의 것을 다시 열 수 있는 것으로 바꾼다(접속 정보는 기록에 없다)
-type Resolve = Box<dyn Fn(&Origin) -> Result<Media, PlayError> + Send + Sync>;
+/// 등록한 서버의 것을 다루는 곳. 네트워크를 쓸 수 있다
+pub trait Source: Send + Sync {
+    /// 기록에 남은 것을 다시 열 수 있는 것으로 바꾼다(접속 정보는 기록에 없다)
+    fn media(&self, o: &Origin) -> Result<Media, PlayError>;
+    /// 같은 폴더에 있는 이 영상의 자막. 먼저 고를 것부터
+    fn subtitles(&self, o: &Origin) -> Result<Vec<Media>, PlayError>;
+}
 type Notify = Arc<dyn Fn(Update) + Send + Sync>;
 
 /// 엔진 하나와 재생 목록. 여러 스레드에서 불러도 된다
 pub struct Player {
     inner: Arc<Mutex<Inner>>,
-    resolve: Resolve,
+    source: Arc<dyn Source>,
 }
 
 struct Inner {
@@ -54,6 +61,14 @@ struct Inner {
     subtitle_delay: f64,
     /// 지금 영상에 따로 붙인 자막. 재생이 시작되기 전이면 시작될 때 붙인다
     subtitles: Vec<Media>,
+    /// 이 영상에서 사용자가 자막을 골랐거나 껐다 — 찾아낸 자막이 끼어들지 않는다
+    chose: bool,
+    /// 자막을 꺼 두었다. 다음 영상에도 켜지 않는다
+    subtitles_off: bool,
+    /// 영상을 바꿀 때마다 오른다. 뒤에서 찾던 것이 늦게 와 다른 영상에 붙지 않게
+    turn: u64,
+    source: Arc<dyn Source>,
+    me: std::sync::Weak<Mutex<Inner>>,
     /// 저장하지 않은 설정이 있나
     dirty: bool,
     pace: Pace,
@@ -99,7 +114,7 @@ impl Live {
 
 impl Player {
     /// 엔진을 못 만들어도 켜진다. 그 이유는 명령을 부를 때 돌려준다
-    pub fn new(paths: AppPaths, make: impl FnOnce(EventSink) -> Result<Box<dyn MediaEngine>, PlayError>, resolve: Resolve, notify: Notify) -> Self {
+    pub fn new(paths: AppPaths, make: impl FnOnce(EventSink) -> Result<Box<dyn MediaEngine>, PlayError>, source: Arc<dyn Source>, notify: Notify) -> Self {
         // 엔진의 스레드에서 바로 다음 영상을 열면 서로 기다릴 수 있어, 받아 적기만 하고 따로 처리한다
         let (tx, rx) = channel();
         let tx = Mutex::new(tx);
@@ -115,7 +130,7 @@ impl Player {
                 eprintln!("설정을 적용하지 못함: {e}");
             }
         }
-        let inner = Arc::new(Mutex::new(Inner {
+        let inner = Arc::new_cyclic(|me| Mutex::new(Inner {
             engine,
             notify,
             history: History::load(&paths),
@@ -130,13 +145,18 @@ impl Player {
             saved_at: Instant::now(),
             subtitle_delay: 0.0,
             subtitles: vec![],
+            chose: false,
+            subtitles_off: false,
+            turn: 0,
+            source: source.clone(),
+            me: me.clone(),
             dirty: false,
             pace: PACE,
             live: None,
         }));
         let weak = Arc::downgrade(&inner);
         std::thread::Builder::new().name("player".into()).spawn(move || pump(rx, weak)).expect("스레드를 만들지 못함");
-        Self { inner, resolve }
+        Self { inner, source }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -178,12 +198,18 @@ impl Player {
             return Ok(());
         }
         for m in list {
-            g.engine()?.add_subtitle(&m)?;
+            g.engine()?.add_subtitle(&m, true)?;
             g.subtitles.push(m);
+            (g.chose, g.subtitles_off) = (true, false);
         }
         g.remember();
         g.dirty = true;
         Ok(())
+    }
+    /// 보고 있는 것이 등록한 서버의 것이면 그 자리
+    pub fn origin(&self) -> Option<Origin> {
+        let g = self.lock();
+        g.list.get(g.current?)?.origin.clone()
     }
     /// 보고 있는 파일의 폴더 — 자막을 고르는 창을 여기서 연다
     pub fn folder(&self) -> Option<std::path::PathBuf> {
@@ -237,6 +263,7 @@ impl Player {
         g.remember();
         g.list.clear();
         g.current = None;
+        g.turn += 1;
         g.live = None;
         g.tell_list();
         g.engine()?.stop()
@@ -259,7 +286,12 @@ impl Player {
         self.lock().engine()?.set_speed(speed)
     }
     pub fn track(&self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayError> {
-        self.lock().engine()?.select_track(kind, id)
+        let mut g = self.lock();
+        g.engine()?.select_track(kind, id)?;
+        if kind == TrackKind::Subtitle {
+            (g.chose, g.subtitles_off) = (true, id.is_none());
+        }
+        Ok(())
     }
     pub fn subtitle_inset(&self, fraction: f64) -> Result<(), PlayError> {
         self.lock().engine()?.set_subtitle_inset(fraction)
@@ -305,7 +337,7 @@ impl Player {
     pub fn open_recent(&self, index: usize) -> Result<(), PlayError> {
         let m = self.lock().history.media(index).ok_or(PlayError::new(ErrorKind::Open, "기록에 없음"))?;
         let m = match &m.origin {
-            Some(o) => (self.resolve)(o)?, // 네트워크를 쓸 수 있어 잠그지 않고
+            Some(o) => self.source.media(o)?, // 네트워크를 쓸 수 있어 잠그지 않고
             None => m,
         };
         self.open(vec![m])
@@ -341,6 +373,7 @@ impl Inner {
         self.live = m.is_live().then(|| Live::new(self.pace));
         self.subtitle_delay = self.history.subtitle_delay(&m);
         self.subtitles = self.history.subtitle(&m).into_iter().collect();
+        (self.chose, self.turn) = (false, self.turn + 1);
         self.tell_list();
         let (sub, audio) = (self.subtitle_delay, self.settings.audio_delay);
         let e = self.engine()?;
@@ -349,6 +382,56 @@ impl Inner {
             e.set_delay(TrackKind::Audio, audio)?;
         }
         e.open(&m, start)
+    }
+    /// 서버의 자막을 뒤에서 붙인다 — 기억해 둔 것(`kept`)과, 영상 옆에 있는 것
+    fn fetch_subtitles(&mut self, kept: Vec<Media>) {
+        let beside = self.current.and_then(|i| self.list[i].origin.clone());
+        if (beside.is_none() && kept.is_empty()) || !self.engine().is_ok_and(|e| e.capabilities().external_subtitles) {
+            return;
+        }
+        self.subtitles.extend(kept.iter().cloned()); // 찾는 동안 기록하더라도 잊지 않게
+        let (me, source, turn) = (self.me.clone(), self.source.clone(), self.turn);
+        let work = move || {
+            let still = |f: &mut dyn FnMut(&mut Inner)| me.upgrade().is_some_and(|i| {
+                let mut g = i.lock().unwrap();
+                let same = g.turn == turn;
+                if same {
+                    f(&mut g);
+                }
+                same
+            });
+            for m in &kept {
+                let real = m.origin.as_ref().map_or_else(|| Ok(m.clone()), |o| source.media(o));
+                let ok = still(&mut |g| {
+                    let select = !g.chose;
+                    if let Err(e) = real.clone().and_then(|m| g.engine()?.add_subtitle(&m, select)) {
+                        g.subtitles.retain(|x| x.origin != m.origin);
+                        (g.notify)(Update::Engine(Event::Error(PlayError::new(ErrorKind::Subtitle, e.message))));
+                    }
+                });
+                if !ok {
+                    return;
+                }
+            }
+            // 스스로 찾은 것이라 안 되더라도 알리지 않는다
+            for m in beside.map(|o| source.subtitles(&o).unwrap_or_default()).unwrap_or_default() {
+                let ok = still(&mut |g| {
+                    if g.subtitles.iter().any(|x| x.origin == m.origin) {
+                        return;
+                    }
+                    let select = !g.chose && !g.subtitles_off && g.subtitles.is_empty();
+                    if g.engine().and_then(|e| e.add_subtitle(&m, select)).is_ok() && select {
+                        g.chose = true; // 다음 것부터는 붙여만 둔다
+                    }
+                });
+                if !ok {
+                    return;
+                }
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("subtitles".into()).spawn(work) {
+            eprintln!("자막을 찾지 못함: {e}");
+        }
     }
     /// 실시간을 다시 연다
     fn reopen(&mut self) -> Result<(), PlayError> {
@@ -407,7 +490,7 @@ impl Inner {
         (self.notify)(Update::Engine(Event::State(State::Idle)));
     }
     fn tell_list(&self) {
-        let items = self.list.iter().map(|m| Item { name: m.display_name() }).collect();
+        let items = self.list.iter().map(|m| Item { name: m.display_name(), server: m.origin.is_some() }).collect();
         (self.notify)(Update::Playlist(PlaylistUpdate::Playlist { items, current: self.current, volume: self.settings.volume, live: self.live.is_some(), subtitle_delay: self.subtitle_delay, audio_delay: self.settings.audio_delay }));
     }
     /// 보던 자리를 적는다. 아직 열리지 않은 것은 적지 않는다
@@ -474,12 +557,14 @@ impl Inner {
         let settled = matches!(e, Event::State(State::Paused | State::Idle));
         (self.notify)(Update::Engine(e));
         if attach {
-            for m in std::mem::take(&mut self.subtitles) {
-                match self.engine().and_then(|e| e.add_subtitle(&m)) {
+            let (far, near): (Vec<_>, Vec<_>) = std::mem::take(&mut self.subtitles).into_iter().partition(|m| m.origin.is_some());
+            for m in near {
+                match self.engine().and_then(|e| e.add_subtitle(&m, true)) {
                     Ok(()) => self.subtitles.push(m),
                     Err(e) => (self.notify)(Update::Engine(Event::Error(e))), // 지웠거나 옮긴 자막은 잊는다
                 }
             }
+            self.fetch_subtitles(far);
         }
         if failed || ended {
             if ended {
@@ -526,22 +611,64 @@ mod tests {
     fn player(paths: &AppPaths) -> (Player, Receiver<Update>) {
         let (tx, rx) = channel();
         let tx = Mutex::new(tx);
-        let p = Player::new(paths.clone(), |s| Ok(Box::new(fake::FakeEngine::new(s))), resolve(), Arc::new(move |u| drop(tx.lock().unwrap().send(u))));
+        let p = Player::new(paths.clone(), |s| Ok(Box::new(fake::FakeEngine::new(s))), Arc::new(Nas), Arc::new(move |u| drop(tx.lock().unwrap().send(u))));
         (p, rx)
     }
-    fn resolve() -> Resolve {
-        Box::new(|o| {
+    struct Nas;
+    impl Source for Nas {
+        fn media(&self, o: &Origin) -> Result<Media, PlayError> {
             let mut m = Media::parse("http://h/x.mp4")?;
             (m.origin, m.credentials) = (Some(o.clone()), Some(Credentials { user: "u".into(), password: "비밀".into() }));
             Ok(m)
-        })
+        }
+        /// 하나는 못 여는 것
+        fn subtitles(&self, o: &Origin) -> Result<Vec<Media>, PlayError> {
+            ["없는.srt", "1.srt", "2.srt"].map(|n| self.media(&Origin { path: format!("{}/{n}", o.path), ..o.clone() })).into_iter().collect()
+        }
+    }
+
+    #[test]
+    fn finds_subtitles_beside_a_server_video() {
+        let paths = temp_paths("beside");
+        let (p, rx) = player(&paths);
+        let at = |path: &str| Nas.media(&Origin { library: "s".into(), path: path.into() }).unwrap();
+        // 붙은 차례대로 (이름, 골랐나)
+        let next = || {
+            let end = Instant::now() + Duration::from_secs(8);
+            while let Ok(u) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                match u {
+                    Update::Engine(Event::Tracks(t)) => return (t[0].title.clone().unwrap(), t[0].selected),
+                    Update::Engine(Event::Error(e)) => panic!("찾다가 난 오류를 알림: {e}"),
+                    _ => {}
+                }
+            }
+            panic!("자막이 붙지 않음");
+        };
+        let is = |n: &str, on: bool| (n.to_string(), on);
+        p.open(vec![at("v")]).unwrap();
+        assert_eq!([next(), next()], [is("1.srt", true), is("2.srt", false)]);
+        assert_eq!(p.origin().unwrap().path, "v");
+        // 직접 고른 것은 기억하고, 다음에는 그것을 켠다
+        p.add_subtitles(vec![at("sub/ㄱ.srt")]).unwrap();
+        assert_eq!(next(), is("ㄱ.srt", true));
+        p.stop().unwrap();
+        p.open(vec![at("v")]).unwrap();
+        assert_eq!([next(), next(), next()], [is("ㄱ.srt", true), is("1.srt", false), is("2.srt", false)]);
+        // 꺼 두면 다음 영상에서도 켜지 않는다
+        let _ = p.track(TrackKind::Subtitle, None);
+        p.lock().subtitles_off = true; // 가짜 엔진은 트랙을 고르지 못한다
+        p.open(vec![at("w")]).unwrap();
+        assert_eq!([next(), next()], [is("1.srt", false), is("2.srt", false)]);
+        p.stop().unwrap();
+        p.save();
+        assert!(!std::fs::read_to_string(paths.data.join("history.json")).unwrap().contains("비밀"));
     }
 
     #[test]
     fn reopens_server_items_without_saving_secrets() {
         let paths = temp_paths("origin");
         let (p, rx) = player(&paths);
-        let m = resolve()(&Origin { library: "s1".into(), path: "a/2%ED%99%94.mp4".into() }).unwrap();
+        let m = Nas.media(&Origin { library: "s1".into(), path: "a/2%ED%99%94.mp4".into() }).unwrap();
         p.open_at(vec![Media::file("x.mp4"), m], 1).unwrap();
         wait(&rx, "재생", state(State::Playing));
         p.stop().unwrap();
@@ -763,7 +890,7 @@ mod tests {
 
     #[test]
     fn works_without_an_engine() {
-        let p = Player::new(temp_paths("none"), |_| Err(PlayError::new(ErrorKind::Engine, "없음")), resolve(), Arc::new(|_| {}));
+        let p = Player::new(temp_paths("none"), |_| Err(PlayError::new(ErrorKind::Engine, "없음")), Arc::new(Nas), Arc::new(|_| {}));
         assert_eq!(p.open(vec![Media::file("a")]).unwrap_err().kind, ErrorKind::Engine);
         assert!(p.info().is_err() && p.take_video().is_none());
         p.save();

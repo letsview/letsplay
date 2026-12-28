@@ -28,7 +28,7 @@ pub trait MediaEngine: Send {
         Err(unsupported("트랙 고르기"))
     }
     /// 재생 중인 것에 따로 있는 자막을 붙이고 고른다. 붙었으면 Tracks 로 알린다. 열 수 없으면 바로 실패를 돌려준다
-    fn add_subtitle(&mut self, _file: &Media) -> Result<(), PlayError> {
+    fn add_subtitle(&mut self, _file: &Media, _select: bool) -> Result<(), PlayError> {
         Err(unsupported("자막 파일"))
     }
     /// 켤 때와 설정을 바꿀 때 부른다. 재생 중에도 바로 적용한다. 모르는 것은 무시한다

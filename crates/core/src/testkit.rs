@@ -102,10 +102,10 @@ pub fn conformance(make: impl Fn(EventSink) -> Box<dyn MediaEngine>, good: &Medi
     std::fs::create_dir_all(&dir).unwrap();
     let srt = dir.join("자막.srt");
     std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:09,000\n글자\n").unwrap();
-    assert_eq!(e.add_subtitle(&Media::file(&srt)).is_ok(), caps.external_subtitles);
+    assert_eq!(e.add_subtitle(&Media::file(&srt), true).is_ok(), caps.external_subtitles);
     if caps.external_subtitles {
         log.wait("붙인 자막", |e| matches!(e, Event::Tracks(t) if t.iter().any(|t| t.kind == TrackKind::Subtitle && t.selected && t.title.as_deref() == Some("자막.srt"))));
-        assert_eq!(e.add_subtitle(&Media::file(dir.join("없는.srt"))).unwrap_err().kind, ErrorKind::Subtitle);
+        assert_eq!(e.add_subtitle(&Media::file(dir.join("없는.srt")), true).unwrap_err().kind, ErrorKind::Subtitle);
     }
     let _ = std::fs::remove_dir_all(dir);
     assert_eq!(e.select_track(TrackKind::Subtitle, None).is_ok(), caps.tracks);

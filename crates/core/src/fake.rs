@@ -116,12 +116,12 @@ impl MediaEngine for FakeEngine {
         (self.sink)(Event::Position(seconds));
         Ok(())
     }
-    fn add_subtitle(&mut self, file: &Media) -> Result<(), PlayError> {
+    fn add_subtitle(&mut self, file: &Media, select: bool) -> Result<(), PlayError> {
         let title = file.display_name();
         if title.contains("없는") {
             return Err(PlayError::new(ErrorKind::Subtitle, "열 수 없음"));
         }
-        (self.sink)(Event::Tracks(vec![Track { kind: TrackKind::Subtitle, id: 1, title: Some(title), language: None, codec: None, selected: true }]));
+        (self.sink)(Event::Tracks(vec![Track { kind: TrackKind::Subtitle, id: 1, title: Some(title), language: None, codec: None, selected: select }]));
         Ok(())
     }
     fn set_delay(&mut self, _: TrackKind, _: f64) -> Result<(), PlayError> {
