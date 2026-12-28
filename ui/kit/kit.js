@@ -72,7 +72,7 @@ class Slider extends Part {
     this.tabIndex = 0;
     this.setAttribute("role", "slider");
     this.setAttribute("aria-label", this.getAttribute("label") ?? "");
-    this.append(h("div", { class: "track" }, h("div", { class: "fill" })), h("div", { class: "knob" }));
+    this.append(h("div", { class: "track" }, (this.fill = h("div", { class: "fill" }))), (this.knob = h("div", { class: "knob" })));
     this.v = this.num("value", 0);
     this.held = false;
     // 마우스로 쓴 뒤에 초점이 남으면 앱의 화살표 키를 가로챈다
@@ -117,7 +117,8 @@ class Slider extends Part {
   put(v) {
     const lo = this.num("min", 0), hi = this.num("max", 100);
     this.v = Math.min(Math.max(v, lo), hi);
-    this.style.setProperty("--at", hi > lo ? (this.v - lo) / (hi - lo) : 0);
+    // CSS 변수로 넘기면 WebKit 이 값이 바뀔 때마다 메모리를 남긴다(재생 한 시간에 수백 MB)
+    this.fill.style.width = this.knob.style.left = `${hi > lo ? ((this.v - lo) / (hi - lo)) * 100 : 0}%`;
     if (this.out) this.out.textContent = this.words ? this.words(this.v) : this.v;
     this.setAttribute("aria-valuemin", lo);
     this.setAttribute("aria-valuemax", hi);
@@ -328,7 +329,6 @@ class Menu extends Part {
   }
   toggle(from, page) {
     if (!this.hidden) return this.close();
-
     from.setAttribute("aria-expanded", "true");
     this.open(from, page, null);
   }

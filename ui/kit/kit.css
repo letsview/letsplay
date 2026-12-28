@@ -24,10 +24,10 @@ ui-item button:hover,ui-item [aria-current]{background:var(--hover)}
 ui-item span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}ui-item small{color:var(--dim)}
 ui-item svg{width:22px;height:22px;color:var(--dim)}
 
-ui-slider{position:relative;height:16px;cursor:pointer;touch-action:none;--at:0}
+ui-slider{position:relative;height:16px;cursor:pointer;touch-action:none}
 ui-slider .track{position:absolute;left:0;right:0;top:50%;height:var(--track-size);margin-top:calc(var(--track-size)/-2);background:var(--track);transition:height .1s,margin .1s}
-ui-slider .fill{height:100%;width:calc(var(--at)*100%);background:var(--fill,var(--accent))}
-ui-slider .knob{position:absolute;left:calc(var(--at)*100%);top:50%;width:var(--knob);height:var(--knob);margin:calc(var(--knob)/-2);border-radius:50%;background:var(--fill,var(--accent));transform:scale(var(--knob-rest,0));transition:transform .1s}
+ui-slider .fill{height:100%;width:0;background:var(--fill,var(--accent))}
+ui-slider .knob{position:absolute;left:0;top:50%;width:var(--knob);height:var(--knob);margin:calc(var(--knob)/-2);border-radius:50%;background:var(--fill,var(--accent));transform:scale(var(--knob-rest,0));transition:transform .1s}
 ui-slider:hover .knob,ui-slider.held .knob,ui-slider:focus-visible .knob{transform:none}
 ui-slider:hover .track,ui-slider.held .track{height:var(--track-hover);margin-top:calc(var(--track-hover)/-2)}
 
