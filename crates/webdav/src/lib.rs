@@ -60,6 +60,16 @@ impl WebDav {
         self
     }
 
+    fn ask(&self, method: &str, path: &str) -> Result<ureq::Request, PlayError> {
+        let q = self.agent.request(method, &self.url(path)?);
+        Ok(match &self.who {
+            Some(c) => {
+                use base64::Engine;
+                q.set("Authorization", &format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", c.user, c.password))))
+            }
+            None => q,
+        })
+    }
     fn url(&self, path: &str) -> Result<String, PlayError> {
         let raw = decode(path);
         if raw.split(|c| *c == b'/').any(|s| s == b".." || s == b".") || raw.starts_with(b"/") {
@@ -76,11 +86,7 @@ impl Library for WebDav {
         let folder = folder.trim_end_matches('/');
         // 끝에 / 를 붙여 묻는다(없으면 다른 주소로 보내는 서버가 많다)
         let at = if folder.is_empty() { String::new() } else { format!("{folder}/") };
-        let mut q = self.agent.request("PROPFIND", &self.url(&at)?).set("Depth", "1").set("Content-Type", "application/xml; charset=utf-8");
-        if let Some(c) = &self.who {
-            use base64::Engine;
-            q = q.set("Authorization", &format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", c.user, c.password))));
-        }
+        let q = self.ask("PROPFIND", &at)?.set("Depth", "1").set("Content-Type", "application/xml; charset=utf-8");
         let r = q.send_string(ASK).map_err(explain)?;
         match r.status() {
             207 => {}
@@ -97,6 +103,17 @@ impl Library for WebDav {
         let mut v: Vec<Entry> = found.into_iter().filter_map(|f| self.entry(&here, &at, f)).collect();
         sort_entries(&mut v);
         Ok(v)
+    }
+
+    fn read(&self, path: &str, most: u64) -> Result<Vec<u8>, PlayError> {
+        let r = self.ask("GET", path)?.call().map_err(explain)?;
+        let mut b = vec![];
+        let failed = |m: String| PlayError::new(ErrorKind::Open, m);
+        if r.status() != 200 {
+            return Err(failed(format!("서버의 응답 {}", r.status())));
+        }
+        r.into_reader().take(most + 1).read_to_end(&mut b).map_err(|e| failed(e.to_string()))?;
+        if b.len() as u64 > most { Err(failed("너무 큰 파일".into())) } else { Ok(b) }
     }
 
     fn media(&self, path: &str) -> Result<Media, PlayError> {
@@ -295,6 +312,18 @@ mod tests {
         assert!(d.list("").unwrap().is_empty());
         assert_eq!(d.list("").unwrap()[0].path, "v");
         t.join().unwrap();
+    }
+
+    #[test]
+    fn reads_a_small_file() {
+        let body = "자막";
+        let ok = || answer("200 OK", "", body);
+        let (at, t) = server(vec![ok(), ok(), answer("404 Not Found", "", "")]);
+        let d = WebDav::new("s", &at, Some(Credentials { user: "u".into(), password: "p".into() })).unwrap();
+        assert_eq!(d.read("a%20b.smi", 6).unwrap(), body.as_bytes());
+        assert!(d.read("a.smi", 5).is_err() && d.read("없음.smi", 5).is_err() && d.read("../x", 5).is_err());
+        let asked = t.join().unwrap();
+        assert!(asked[0].starts_with("GET /a%20b.smi ") && asked[0].contains("Basic dTpw"), "{}", asked[0]);
     }
 
     #[test]

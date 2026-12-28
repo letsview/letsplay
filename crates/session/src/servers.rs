@@ -151,11 +151,14 @@ impl Source for Servers {
     fn media(&self, o: &Origin) -> Result<Media, PlayError> {
         self.library(&o.library)?.media(&o.path)
     }
+    fn read(&self, o: &Origin, most: u64) -> Result<Vec<u8>, PlayError> {
+        self.library(&o.library)?.read(&o.path, most)
+    }
     fn subtitles(&self, o: &Origin) -> Result<Vec<Media>, PlayError> {
         let lib = self.library(&o.library)?;
         let all = lib.list(parent(&o.path))?;
         let Some(me) = all.iter().find(|e| e.path == o.path) else { return Ok(vec![]) };
-        subtitles_of(&me.name, &all).into_iter().map(|e| lib.media(&e.path)).collect()
+        subtitles_of(&me.name, &all, true).into_iter().map(|e| lib.media(&e.path)).collect()
     }
 }
 
@@ -212,6 +215,9 @@ pub(crate) mod tests {
             let mut m = Media::at(Location::Http(format!("http://h/{path}")));
             (m.credentials, m.origin) = (self.1.clone(), Some(Origin { library: self.0.clone(), path: path.into() }));
             Ok(m)
+        }
+        fn read(&self, path: &str, _: u64) -> Result<Vec<u8>, PlayError> {
+            Ok(path.into())
         }
     }
     pub fn connect(s: &Server, c: Option<Credentials>) -> Result<Box<dyn Library>, PlayError> {

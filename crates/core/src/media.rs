@@ -41,6 +41,8 @@ pub enum Location {
     Http(String),
     /// 실시간: 길이가 없고 탐색할 수 없다고 본다
     Rtsp(String),
+    /// 앱이 만든 자막의 글. 주소가 없고, 기록에 남기지 않는다
+    Text(std::sync::Arc<str>),
 }
 
 impl Media {
@@ -85,13 +87,14 @@ impl Media {
                 _ => u.clone(),
             }
             .into_bytes()),
+            Location::Text(_) => Err(PlayError::new(ErrorKind::BadAddress, "주소가 없음")),
         }
     }
 
     /// 주소에 계정이 들어 있나 — 있으면 디스크에 남기지 않는다
     pub fn has_credentials(&self) -> bool {
         match &self.location {
-            Location::File(_) => false,
+            Location::File(_) | Location::Text(_) => false,
             Location::Http(u) | Location::Rtsp(u) => {
                 self.credentials.is_some() || u.split_once("://").is_some_and(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or("").contains('@'))
             }
@@ -101,6 +104,16 @@ impl Media {
     /// 자막 파일인가(확장자로)
     pub fn is_subtitle(&self) -> bool {
         matches!(&self.location, Location::File(p) if p.extension().and_then(|e| e.to_str()).is_some_and(|e| crate::SUBTITLE_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e))))
+    }
+
+    /// 여러 언어가 함께 들 수 있는 자막인가 — [`crate::split_sami`]
+    pub fn is_sami(&self) -> bool {
+        let sami = |e: &str| ["smi", "sami"].iter().any(|x| x.eq_ignore_ascii_case(e));
+        match (&self.origin, &self.location) {
+            (Some(o), _) => o.path.rsplit_once('.').is_some_and(|(_, e)| sami(e)),
+            (_, Location::File(p)) => p.extension().and_then(|e| e.to_str()).is_some_and(sami),
+            _ => false,
+        }
     }
 
     pub fn is_live(&self) -> bool {
@@ -117,6 +130,7 @@ impl Media {
         }
         match &self.location {
             Location::File(p) => file_name(p),
+            Location::Text(_) => String::new(),
             Location::Http(u) | Location::Rtsp(u) => {
                 let (scheme, rest) = u.split_once("://").unwrap_or(("", u));
                 let rest = rest.split(['?', '#']).next().unwrap_or("");

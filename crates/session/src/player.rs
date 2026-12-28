@@ -31,9 +31,45 @@ pub struct Item {
 pub trait Source: Send + Sync {
     /// 기록에 남은 것을 다시 열 수 있는 것으로 바꾼다(접속 정보는 기록에 없다)
     fn media(&self, o: &Origin) -> Result<Media, PlayError>;
+    /// 작은 파일을 통째로
+    fn read(&self, o: &Origin, most: u64) -> Result<Vec<u8>, PlayError>;
     /// 같은 폴더에 있는 이 영상의 자막. 먼저 고를 것부터
     fn subtitles(&self, o: &Origin) -> Result<Vec<Media>, PlayError>;
 }
+
+/// 자막 하나를 엔진에 넘길 것으로. 여러 언어가 든 것은 언어별로 나누고, 먼저 고를 것부터 준다.
+/// 읽지 못하면 그대로 준다 — 까닭은 엔진이 알린다
+fn languages(source: &dyn Source, m: &Media) -> Vec<Media> {
+    const MOST: u64 = 8 << 20;
+    if !m.is_sami() {
+        return vec![m.clone()];
+    }
+    let file = match (&m.origin, &m.location) {
+        (Some(o), _) => source.read(o, MOST).ok(),
+        (_, Location::File(p)) if std::fs::metadata(p).is_ok_and(|f| f.is_file() && f.len() <= MOST) => std::fs::read(p).ok(),
+        _ => None,
+    };
+    let parts = file.map(|f| split_sami(&f)).unwrap_or_default();
+    if parts.is_empty() {
+        return vec![m.clone()];
+    }
+    let of = |p: SamiPart| Media { title: Some(format!("{} · {}", p.language, m.display_name())), ..Media::at(Location::Text(p.text.into())) };
+    parts.into_iter().map(of).collect()
+}
+
+/// PC 의 영상 옆에 있는 자막. 먼저 고를 것부터
+fn beside_file(video: &std::path::Path) -> Vec<Media> {
+    let Ok(video) = std::path::absolute(video) else { return vec![] };
+    let Some(dir) = video.parent().and_then(|d| std::fs::read_dir(d).ok()) else { return vec![] };
+    let files: Vec<_> = dir.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_dir())).map(|e| Media::file(e.path())).collect();
+    // 자리 대신 번호를 넣는다 — 경로는 글자로 바꾸면 깨질 수 있다
+    let all: Vec<_> = files.iter().enumerate().map(|(i, m)| Entry { name: m.display_name(), path: i.to_string(), folder: false, size: None }).collect();
+    subtitles_of(&Media::file(video).display_name(), &all, false).into_iter().filter_map(|e| Some(files[e.path.parse::<usize>().ok()?].clone())).collect()
+}
+fn same(a: &Media, b: &Media) -> bool {
+    if a.origin.is_some() || b.origin.is_some() { a.origin == b.origin } else { a.address().ok() == b.address().ok() }
+}
+
 type Notify = Arc<dyn Fn(Update) + Send + Sync>;
 
 /// 엔진 하나와 재생 목록. 여러 스레드에서 불러도 된다
@@ -213,8 +249,15 @@ impl Player {
             g.subtitles = list; // 고른 것이 기억해 둔 것보다 먼저다
             return Ok(());
         }
-        for m in list {
-            g.engine()?.add_subtitle(&m, true)?;
+        let turn = g.turn;
+        drop(g); // 서버에서 읽는 동안 막지 않는다
+        let list: Vec<_> = list.into_iter().map(|m| (languages(&*self.source, &m), m)).collect();
+        let mut g = self.lock();
+        if g.turn != turn {
+            return Ok(()); // 그 사이 다른 영상으로 넘어갔다
+        }
+        for (parts, m) in list {
+            g.attach(&parts, true)?;
             g.subtitles.push(m);
             (g.chose, g.subtitles_off) = (true, false);
         }
@@ -418,10 +461,18 @@ impl Inner {
         }
         e.open(&m, start)
     }
-    /// 서버의 자막을 뒤에서 붙인다 — 기억해 둔 것(`kept`)과, 영상 옆에 있는 것
+    /// 자막 하나를 붙인다. 언어가 여럿이면 첫 번째만 고르고 나머지는 붙여만 둔다
+    fn attach(&mut self, parts: &[Media], select: bool) -> Result<(), PlayError> {
+        let e = self.engine()?;
+        for (i, m) in parts.iter().enumerate() {
+            e.add_subtitle(m, select && i == 0)?;
+        }
+        Ok(())
+    }
+    /// 자막을 뒤에서 붙인다 — 서버에 있는 기억해 둔 것(`kept`)과, 영상 옆에 있는 것
     fn fetch_subtitles(&mut self, kept: Vec<Media>) {
-        let beside = self.current.and_then(|i| self.list[i].origin.clone());
-        if (beside.is_none() && kept.is_empty()) || !self.engine().is_ok_and(|e| e.capabilities().external_subtitles) {
+        let video = self.current.map(|i| self.list[i].clone()).filter(|m| m.origin.is_some() || matches!(m.location, Location::File(_)));
+        if (video.is_none() && kept.is_empty()) || !self.engine().is_ok_and(|e| e.capabilities().external_subtitles) {
             return;
         }
         self.subtitles.extend(kept.iter().cloned()); // 찾는 동안 기록하더라도 잊지 않게
@@ -436,10 +487,10 @@ impl Inner {
                 same
             });
             for m in &kept {
-                let real = m.origin.as_ref().map_or_else(|| Ok(m.clone()), |o| source.media(o));
+                let real = m.origin.as_ref().map_or_else(|| Ok(m.clone()), |o| source.media(o)).map(|m| languages(&*source, &m));
                 let ok = still(&mut |g| {
                     let select = !g.chose;
-                    if let Err(e) = real.clone().and_then(|m| g.engine()?.add_subtitle(&m, select)) {
+                    if let Err(e) = real.clone().and_then(|p| g.attach(&p, select)) {
                         g.subtitles.retain(|x| x.origin != m.origin);
                         (g.notify)(Update::Engine(Event::Error(PlayError::new(ErrorKind::Subtitle, e.message))));
                     }
@@ -449,13 +500,19 @@ impl Inner {
                 }
             }
             // 스스로 찾은 것이라 안 되더라도 알리지 않는다
-            for m in beside.map(|o| source.subtitles(&o).unwrap_or_default()).unwrap_or_default() {
+            let beside = match video.as_ref().map(|v| (&v.origin, &v.location)) {
+                Some((Some(o), _)) => source.subtitles(o).unwrap_or_default(),
+                Some((_, Location::File(p))) => beside_file(p),
+                _ => vec![],
+            };
+            for m in beside {
+                let parts = languages(&*source, &m);
                 let ok = still(&mut |g| {
-                    if g.subtitles.iter().any(|x| x.origin == m.origin) {
+                    if g.subtitles.iter().any(|x| same(x, &m)) {
                         return;
                     }
                     let select = !g.chose && !g.subtitles_off && g.subtitles.is_empty();
-                    if g.engine().and_then(|e| e.add_subtitle(&m, select)).is_ok() && select {
+                    if g.attach(&parts, select).is_ok() && select {
                         g.chose = true; // 다음 것부터는 붙여만 둔다
                     }
                 });
@@ -645,7 +702,8 @@ impl Inner {
         if attach {
             let (far, near): (Vec<_>, Vec<_>) = std::mem::take(&mut self.subtitles).into_iter().partition(|m| m.origin.is_some());
             for m in near {
-                match self.engine().and_then(|e| e.add_subtitle(&m, true)) {
+                let parts = languages(&*self.source, &m);
+                match self.attach(&parts, true) {
                     Ok(()) => self.subtitles.push(m),
                     Err(e) => (self.notify)(Update::Engine(Event::Error(e))), // 지웠거나 옮긴 자막은 잊는다
                 }
@@ -753,6 +811,9 @@ mod tests {
             (m.origin, m.credentials) = (Some(o.clone()), Some(Credentials { user: "u".into(), password: "비밀".into() }));
             Ok(m)
         }
+        fn read(&self, _: &Origin, _: u64) -> Result<Vec<u8>, PlayError> {
+            Ok("<SYNC Start=0><P Class=ENCC>hi<P Class=KRCC>안녕".into())
+        }
         /// 하나는 못 여는 것
         fn subtitles(&self, o: &Origin) -> Result<Vec<Media>, PlayError> {
             ["없는.srt", "1.srt", "2.srt"].map(|n| self.media(&Origin { path: format!("{}/{n}", o.path), ..o.clone() })).into_iter().collect()
@@ -794,6 +855,38 @@ mod tests {
         p.stop().unwrap();
         p.save();
         assert!(!std::fs::read_to_string(paths.data.join("history.json")).unwrap().contains("비밀"));
+    }
+
+    /// 여러 언어가 든 자막은 나눠 붙이고 한국어를 켠다. PC 의 영상 옆에 있는 것도, 서버에서 고른 것도
+    #[test]
+    fn splits_languages_in_one_file() {
+        let paths = temp_paths("languages");
+        let (p, rx) = player(&paths);
+        let dir = paths.data.join("영상");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (n, t) in [("가.mp4", ""), ("나.srt", ""), ("가.smi", "<SYNC Start=0><P Class=ENCC>hi<P Class=KRCC>안녕"), ("가.en.smi", "<SYNC Start=0><P Class=ENCC>hi")] {
+            std::fs::write(dir.join(n), t).unwrap();
+        }
+        let next = || loop {
+            match rx.recv_timeout(Duration::from_secs(8)).expect("자막이 붙지 않음") {
+                Update::Engine(Event::Tracks(t)) => return (t[0].title.clone().unwrap(), t[0].selected),
+                Update::Engine(Event::Error(e)) => panic!("{e}"),
+                _ => {}
+            }
+        };
+        let is = |n: &str, on: bool| (n.to_string(), on);
+        p.open(vec![Media::file(dir.join("가.mp4"))]).unwrap();
+        assert_eq!([next(), next(), next()], [is("한국어 · 가.smi", true), is("English · 가.smi", false), is("가.en.smi", false)]);
+        // 직접 연 것은 원래 파일로 기억하고, 옆에 있더라도 두 번 붙이지 않는다
+        p.add_subtitles(vec![Media::file(dir.join("가.en.smi"))]).unwrap();
+        assert_eq!(next(), is("가.en.smi", true));
+        p.stop().unwrap();
+        p.open(vec![Media::file(dir.join("가.mp4"))]).unwrap();
+        assert_eq!([next(), next(), next()], [is("가.en.smi", true), is("한국어 · 가.smi", false), is("English · 가.smi", false)]);
+        p.add_subtitles(vec![Nas.media(&Origin { library: "s".into(), path: "x/%EB%82%98.SMI".into() }).unwrap()]).unwrap();
+        assert_eq!([next(), next()], [is("한국어 · 나.SMI", true), is("English · 나.SMI", false)]);
+        p.save();
+        assert!(!std::fs::read_to_string(paths.data.join("history.json")).unwrap().contains("SYNC"));
     }
 
     #[test]

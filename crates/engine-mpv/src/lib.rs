@@ -155,6 +155,7 @@ impl MpvEngine {
             ("audio-client-name", "LetsPlay"),
             ("sub-font-size", "46"), // 기본값이 판마다 다르다
             ("sub-codepage", "cp949"), // UTF-8 이 아닌 자막은 한국어로 읽는다. 저절로 알아내기는 그 기능 없이 만든 mpv(AppImage)에서 깨진다
+            ("sub-auto", "no"), // 옆에 있는 자막은 앱이 찾는다(언어별로 나눠야 하는 것이 있다)
             ("network-timeout", "10"),
             ("tls-verify", "yes"), // mpv 는 기본이 꺼짐 — 비밀번호를 보내는 서버를 확인한다
         ]
@@ -287,7 +288,8 @@ impl MediaEngine for MpvEngine {
     fn add_subtitle(&mut self, file: &Media, select: bool) -> Result<(), PlayError> {
         let bad = |m: String| PlayError::new(ErrorKind::Subtitle, m);
         let c = |b: Vec<u8>| CString::new(b).map_err(|_| bad("쓸 수 없는 글자가 있음".into()));
-        let args = [c"sub-add".into(), c(file.address()?)?, if select { c"cached" } else { c"auto" }.into(), c(file.display_name().into_bytes())?];
+        let address = if let Location::Text(t) = &file.location { format!("memory://{t}").into_bytes() } else { file.address()? };
+        let args = [c"sub-add".into(), c(address)?, if select { c"cached" } else { c"auto" }.into(), c(file.display_name().into_bytes())?];
         self.mpv.command_raw(&args).map_err(|_| bad("파일이 없거나 읽을 수 없는 형식입니다".into())) // mpv 는 까닭을 나누어 주지 않는다
     }
     fn configure(&mut self, o: &EngineOptions) -> Result<(), PlayError> {
@@ -504,8 +506,8 @@ fn parse_tracks(json: &str) -> Vec<Track> {
                 "sub" => TrackKind::Subtitle,
                 _ => return None,
             };
-            // mpv 가 스스로 찾은 자막은 제목이 "srt" 뿐이다
-            let file = s("external-filename").and_then(|f| f.rsplit(['/', '\\']).next().map(String::from));
+            // 파일 이름이 있으면 그것을. 글로 넘긴 것에는 글이 통째로 들어 있다
+            let file = s("external-filename").filter(|f| !f.starts_with("memory://")).and_then(|f| f.rsplit(['/', '\\']).next().map(String::from));
             Some(Track { kind, id: t["id"].as_i64()?, title: file.or(s("title")), language: s("lang"), codec: s("codec"), selected: t["selected"].as_bool().unwrap_or(false) })
         })
         .collect()

@@ -3,6 +3,7 @@
 mod engine;
 mod library;
 mod media;
+mod sami;
 pub mod fake;
 pub mod testkit;
 mod video;
@@ -10,4 +11,5 @@ mod video;
 pub use engine::*;
 pub use library::*;
 pub use media::*;
+pub use sami::*;
 pub use video::*;

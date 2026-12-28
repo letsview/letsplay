@@ -161,6 +161,7 @@ impl Saved {
         }
         Some(match &m.location {
             _ if m.has_credentials() => return None,
+            Location::Text(_) => return None,
             Location::File(p) => {
                 let p = std::path::absolute(p).ok()?;
                 match p.to_str() {
