@@ -276,13 +276,17 @@ pub(crate) fn read<T: Default + for<'a> Deserialize<'a>>(p: &Path) -> T {
 /// 다 쓴 뒤 바꿔치기한다 — 쓰다 꺼져도 앞의 것이 남는다. 본 것의 기록이라 본인만 읽게 한다
 pub(crate) fn write<T: Serialize>(p: &Path, v: &T) -> std::io::Result<()> {
     std::fs::create_dir_all(p.parent().unwrap_or(Path::new(".")))?;
+    let new = serde_json::to_vec_pretty(v)?;
+    if std::fs::read(p).is_ok_and(|old| old == new) {
+        return Ok(()); // 멈춰 둔 동안에도 불린다 — 그대로면 디스크를 깨우지 않는다
+    }
     let tmp = p.with_extension("json.tmp");
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     let mut f = o.open(&tmp)?;
-    f.write_all(&serde_json::to_vec_pretty(v)?)?;
+    f.write_all(&new)?;
     f.sync_all()?;
     drop(f);
     std::fs::rename(&tmp, p)
