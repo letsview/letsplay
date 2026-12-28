@@ -1,19 +1,41 @@
 use crate::{ffi, Mpv};
 use lp_core::{FrameRenderer, Graphics, NativeDisplay, RedrawFn, RenderTarget};
 use std::ffi::{c_char, c_int, c_void, CStr};
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::Ordering, Arc, Mutex};
 
 pub(crate) struct MpvRenderer {
     mpv: Arc<Mpv>,
     ctx: ffi::render_ctx,
-    /// mpv 가 아무 스레드에서나 부른다. 상자에 담아 주소를 고정한다
-    redraw: Box<Mutex<Option<RedrawFn>>>,
+    clear: Option<Clear>,
 }
 unsafe impl Send for MpvRenderer {}
 
 impl MpvRenderer {
     pub fn new(mpv: Arc<Mpv>) -> Self {
-        Self { mpv, ctx: std::ptr::null_mut(), redraw: Box::default() }
+        Self { mpv, ctx: std::ptr::null_mut(), clear: None }
+    }
+}
+
+/// 화면을 검게 지우는 데 쓰는 OpenGL 함수
+struct Clear {
+    bind: unsafe extern "system" fn(u32, u32),
+    color: unsafe extern "system" fn(f32, f32, f32, f32),
+    clear: unsafe extern "system" fn(u32),
+}
+impl Clear {
+    fn new(load: Loader) -> Option<Self> {
+        let [bind, color, clear] = ["glBindFramebuffer", "glClearColor", "glClear"].map(load);
+        if bind.is_null() || color.is_null() || clear.is_null() {
+            return None;
+        }
+        unsafe { Some(Self { bind: std::mem::transmute::<*const c_void, unsafe extern "system" fn(u32, u32)>(bind), color: std::mem::transmute::<*const c_void, unsafe extern "system" fn(f32, f32, f32, f32)>(color), clear: std::mem::transmute::<*const c_void, unsafe extern "system" fn(u32)>(clear) }) }
+    }
+    unsafe fn black(&self, fbo: u32) {
+        const FRAMEBUFFER: u32 = 0x8D40;
+        const COLOR_BUFFER_BIT: u32 = 0x4000;
+        (self.bind)(FRAMEBUFFER, fbo);
+        (self.color)(0.0, 0.0, 0.0, 1.0);
+        (self.clear)(COLOR_BUFFER_BIT);
     }
 }
 
@@ -45,6 +67,7 @@ impl FrameRenderer for MpvRenderer {
     fn init(&mut self, gfx: &Graphics<'_>) -> Result<(), String> {
         let Graphics::OpenGl { load: loader, display } = gfx else { return Err("OpenGL 이 아님".into()) };
         self.release();
+        self.clear = Clear::new(loader);
         // 그래픽 카드 없이 CPU 로 그릴 때(가상 머신 등) mpv 0.37 + Mesa 25 는 자주 검은 화면을 낸다.
         // 단순한 그리기는 괜찮고 훨씬 가볍다
         self.mpv.set("gpu-dumb-mode", if software(loader) { "yes" } else { "auto" }).map_err(|e| e.message)?;
@@ -67,13 +90,13 @@ impl FrameRenderer for MpvRenderer {
                 self.ctx = std::ptr::null_mut();
                 return Err(self.mpv.err(r));
             }
-            (api.render_on_update)(self.ctx, Some(updated), &*self.redraw as *const _ as *mut c_void);
+            (api.render_on_update)(self.ctx, Some(updated), &self.mpv.redraw as *const _ as *mut c_void);
         }
         Ok(())
     }
 
     fn on_redraw(&mut self, f: RedrawFn) {
-        *self.redraw.lock().unwrap() = Some(f);
+        *self.mpv.redraw.lock().unwrap() = Some(f);
     }
 
     fn render(&mut self, target: RenderTarget) {
@@ -92,7 +115,13 @@ impl FrameRenderer for MpvRenderer {
         ];
         unsafe {
             (self.mpv.api.render_update)(self.ctx);
+            // 가리는 동안에도 그리게 해야 mpv 가 기다리지 않는다
             (self.mpv.api.render)(self.ctx, params.as_mut_ptr());
+            if self.mpv.cover.load(Ordering::SeqCst) != crate::SHOWN {
+                if let Some(c) = &self.clear {
+                    c.black(id);
+                }
+            }
         }
     }
 

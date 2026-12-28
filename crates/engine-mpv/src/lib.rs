@@ -4,8 +4,13 @@ mod render;
 
 use lp_core::*;
 use std::ffi::{c_char, c_int, CStr, CString};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Mpv::cover 의 값
+const SHOWN: u8 = 0;
+const WAITING_FILE: u8 = 1; // 열라고 했다
+const WAITING_PICTURE: u8 = 2; // 새 파일이 시작됐다
 
 /// mpv 핸들. 엔진·알림 스레드·렌더러가 나눠 갖고 마지막이 닫는다
 /// (렌더 컨텍스트보다 먼저 닫으면 안 된다).
@@ -15,6 +20,10 @@ pub(crate) struct Mpv {
     quit: AtomicBool,
     /// 지금 연 것이 실시간인가
     live: AtomicBool,
+    /// mpv 는 다음 영상의 첫 그림이 나올 때까지 앞 영상의 마지막 그림을 준다. 그동안 가린다
+    cover: AtomicU8,
+    /// mpv 가 아무 스레드에서나 부른다. Mpv 는 Arc 안에 있어 주소가 바뀌지 않는다
+    redraw: Mutex<Option<RedrawFn>>,
 }
 // mpv 의 클라이언트 API 는 여러 스레드에서 불러도 된다
 unsafe impl Send for Mpv {}
@@ -31,6 +40,13 @@ fn c(s: &str) -> Result<CString, PlayError> {
 }
 
 impl Mpv {
+    fn cover(&self, v: u8) {
+        self.cover.store(v, Ordering::SeqCst);
+        let f = self.redraw.lock().unwrap().clone();
+        if let Some(f) = f {
+            f();
+        }
+    }
     fn err(&self, code: c_int) -> String {
         unsafe { CStr::from_ptr((self.api.error_string)(code)) }.to_string_lossy().into_owned()
     }
@@ -86,6 +102,8 @@ const CATCH_UP_SPEED: &str = "2";
 
 pub struct MpvEngine {
     mpv: Arc<Mpv>,
+    /// 연 것의 주소. 그만두면 없다
+    address: Option<Vec<u8>>,
     /// 사용자가 고른 배속. 실시간에는 쓰지 않는다
     speed: f64,
     /// 모양이 정해진 자막을 다루는 이 mpv 의 원래 방식
@@ -113,7 +131,7 @@ impl MpvEngine {
         if h.is_null() {
             return Err(engine("만들지 못함".into()));
         }
-        let mpv = Arc::new(Mpv { api, h, quit: AtomicBool::new(false), live: AtomicBool::new(false) });
+        let mpv = Arc::new(Mpv { api, h, quit: AtomicBool::new(false), live: AtomicBool::new(false), cover: AtomicU8::new(SHOWN), redraw: Mutex::default() });
         for (k, v) in [
             ("vo", "libmpv"),
             ("hwdec", "auto-safe"),
@@ -166,7 +184,7 @@ impl MpvEngine {
         let ass_override = mpv.get("sub-ass-override").unwrap_or("yes".into());
         let m = mpv.clone();
         let events = std::thread::Builder::new().name("mpv-events".into()).spawn(move || Pump::new(m, sink).run()).map_err(|e| engine(e.to_string()))?;
-        Ok(Self { speed: 1.0, ass_override, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
+        Ok(Self { address: None, speed: 1.0, ass_override, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
     }
 }
 
@@ -210,11 +228,19 @@ impl MediaEngine for MpvEngine {
         } else {
             self.normal.iter().try_for_each(|(k, v)| m.set(k, v))?;
         }
+        // 끊긴 카메라에 다시 붙을 때는 마지막 그림을 그대로 둔다
+        let here = media.address()?;
+        if !(media.is_live() && self.address.as_ref() == Some(&here)) {
+            m.cover(WAITING_FILE);
+        }
+        self.address = Some(here);
         m.set("start", &if start > 0.0 { format!("{start:.3}") } else { "none".into() })?;
         let address = CString::new(media.address()?).map_err(|_| PlayError::new(ErrorKind::BadAddress, "쓸 수 없는 글자가 있음"))?;
         m.command_raw(&[c"loadfile".into(), address, c"replace".into()])
     }
     fn stop(&mut self) -> Result<(), PlayError> {
+        self.address = None;
+        self.mpv.cover(WAITING_FILE);
         self.mpv.command(&["stop"])
     }
     fn set_paused(&mut self, paused: bool) -> Result<(), PlayError> {
@@ -334,9 +360,12 @@ impl Pump {
                 ffi::EVENT_START_FILE => {
                     (self.loaded, self.eof, self.cache, self.pos, self.video) = (false, false, false, -1.0, None);
                     (self.denied, self.linear, self.moved, self.empty, self.hurry) = (false, false, false, false, false);
+                    let _ = self.mpv.cover.compare_exchange(WAITING_FILE, WAITING_PICTURE, Ordering::SeqCst, Ordering::SeqCst);
                     self.last = State::Idle; // 재생 중에 다른 것을 열어도 Opening 을 알린다
                     self.state(State::Opening);
                 }
+                // 첫 그림이 준비됐다. 앞 영상이 늦게 보낸 것이면 WAITING_FILE 이라 그대로 가린다
+                ffi::EVENT_PLAYBACK_RESTART if self.mpv.cover.load(Ordering::SeqCst) == WAITING_PICTURE => self.mpv.cover(SHOWN),
                 ffi::EVENT_FILE_LOADED => {
                     self.loaded = true;
                     let d = self.mpv.get("duration").and_then(|s| s.parse().ok());
@@ -537,6 +566,32 @@ mod tests {
         // 같은 것도 파일로는 끝까지 나온다
         let seen = run(Media::file(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/index-at-end.mp4")));
         assert!(seen.iter().any(|v| matches!(v, Event::Position(p) if *p > 1.0)) && seen.last() == Some(&Event::State(State::Ended)), "{seen:?}");
+    }
+
+    /// 다른 것을 열거나 그만두면 새 그림이 나올 때까지 앞의 그림을 가린다
+    #[test]
+    fn covers_the_last_picture_until_the_next_one() {
+        let mut e = MpvEngine::with_options(std::sync::Arc::new(|_| {}), &[("ao", "null")]).unwrap();
+        let shown = |e: &MpvEngine| {
+            (0..100).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                e.mpv.cover.load(Ordering::SeqCst) == SHOWN
+            })
+        };
+        let clip = Media::file(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/index-at-end.mp4"));
+        for _ in 0..2 {
+            e.open(&clip, 0.0).unwrap();
+            assert_ne!(e.mpv.cover.load(Ordering::SeqCst), SHOWN);
+            assert!(shown(&e));
+        }
+        e.stop().unwrap();
+        assert_ne!(e.mpv.cover.load(Ordering::SeqCst), SHOWN);
+        // 끊긴 카메라에 다시 붙을 때는 가리지 않는다
+        let camera = Media::parse("rtsp://127.0.0.1:9/x").unwrap();
+        e.open(&camera, 0.0).unwrap();
+        e.mpv.cover(SHOWN);
+        e.open(&camera, 0.0).unwrap();
+        assert_eq!(e.mpv.cover.load(Ordering::SeqCst), SHOWN);
     }
 
     /// 실시간을 본 뒤 파일을 열면 실시간용 설정이 남지 않는다
