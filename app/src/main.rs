@@ -212,6 +212,8 @@ fn camera_play(c: C, p: P, id: String) -> Done {
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // 오른쪽 버튼 메뉴의 붙여넣기에 필요하다. 설정 파일로는 켤 수 없어 창을 여기서 만든다
+    tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?.enable_clipboard_access().build()?;
     let h = app.handle().clone();
     let paths = AppPaths { config: app.path().app_config_dir()?, data: app.path().app_data_dir()? };
     let keyring: Arc<dyn Secrets> = Arc::new(secrets::Keyring);

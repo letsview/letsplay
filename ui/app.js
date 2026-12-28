@@ -1,5 +1,5 @@
 import { host } from "./host.js";
-import { h, dialog, typing } from "./kit/kit.js";
+import { h, dialog, typing, editMenu } from "./kit/kit.js";
 const $ = (id) => document.getElementById(id);
 const when = (id, type, f) => $(id).addEventListener(type, f);
 
@@ -134,6 +134,33 @@ const options = () => ({ items: [
   caps.speed && dur && { icon: "speed", label: "재생 속도", value: pace(speed), page: speedPage },
   caps.delay && (has("subtitle") || has("audio")) && { icon: "sync", label: "자막·소리 싱크", value: delay.subtitle || delay.audio ? "맞춤" : "그대로", page: syncPage },
 ].filter(Boolean) });
+/// 오른쪽 버튼 메뉴
+const quick = () => {
+  const act = (icon, label, key, f, more) => ({ icon, label, key, press: () => { $("options").close(); f(); }, ...more });
+  const on = state !== "idle", going = state === "playing" || state === "buffering", many = on && list.length > 1, own = on ? options().items : [];
+  return { items: [
+    on && act(going ? "pause" : "play", going ? "일시정지" : "재생", "Space", toggle),
+    many && act("prev", "이전 영상", "Page Up", () => step(-1), { disabled: !(current > 0) }),
+    many && act("next", "다음 영상", "Page Down", () => step(1), { disabled: !(current < list.length - 1) }),
+    on && caps.audio && act($("vol").value ? "mute" : "volume", $("vol").value ? "음소거" : "소리 켜기", "M", mute),
+    own.length && { line: true }, ...own,
+    on && { line: true },
+    act($("full").icon, $("full").icon === "full" ? "전체 화면" : "전체 화면 끝내기", on ? "F" : null, full),
+    on && act("list", $("list").hidden ? "재생 목록 보기" : "재생 목록 닫기", "L", panel),
+    { line: true },
+    act("folder", "파일 열기…", null, () => call("player_pick", { add: false })),
+    act("tune", "설정", "쉼표", settings),
+    on && act("back", "그만 보기", null, () => call("player_stop")),
+  ].filter(Boolean) };
+};
+addEventListener("contextmenu", (e) => {
+  e.preventDefault(); // 웹뷰의 메뉴(새로 고침 등)는 쓰지 않는다
+  if (e.target.closest?.("ui-menu")) return;
+  const edit = editMenu(e, () => $("options").close());
+  if (!edit && dialog()) return;
+  show();
+  $("options").at(e.clientX, e.clientY, edit ? () => ({ items: edit }) : quick);
+});
 
 const WHY = { auth: "계정이나 비밀번호가 맞지 않습니다", open: "열지 못했습니다 — 파일이 없거나 서버에 연결할 수 없습니다", format: "재생할 수 없는 형식입니다", no_seek: "이 서버에서는 볼 수 없는 영상입니다 — 서버가 파일 중간부터 읽기(Range)를 지원하지 않습니다. 내려받아서 여세요", subtitle: "자막을 열지 못했습니다" };
 // ── 서버(WebDAV) — at = { id, folder, server }. folder 는 서버가 준 자리(퍼센트 인코딩)를 그대로 쓴다
@@ -253,6 +280,7 @@ const on = {
     show(); // 재생을 시작하면 숨기는 시계도 다시 돈다
     if (v === "opening") { pos = 0; dur = null; $("info").textContent = ""; tracks([]); }
     if (v === "idle") { recent(); $("title").textContent = "LetsPlay"; host.title("LetsPlay"); $("list").hidden = true; $("options").close(); }
+    $("options").refresh();
   },
   position(v) { pos = v; },
   duration(v) { dur = v; },

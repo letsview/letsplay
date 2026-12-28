@@ -51,6 +51,7 @@ class Button extends Part {
     }
   }
   set text(v) { this.words.textContent = v; this.update(); }
+  get icon() { return this.getAttribute("icon"); }
   set icon(v) { if (this.getAttribute("icon") !== v) this.setAttribute("icon", v); }
   focus() { this.b.focus(); }
 }
@@ -307,7 +308,8 @@ export const dialog = () => shown;
 
 /// 단추에서 여는 메뉴. page = () => ({ title?, items: [...] })
 ///   { icon, label, value, page }  다음 쪽으로      { label, checked, press }  고르기
-///   { label, value, less, more }  줄이고 늘리기    { label, press } 누르기    { text } 설명
+///   { label, value, less, more }  줄이고 늘리기    { label, press } 누르기    { text } 설명    { line } 가름선
+///   누르기에는 key(단축키 이름)·disabled 를 붙일 수 있다
 class Menu extends Part {
   build() {
     this.classList.add("ui-pop");
@@ -322,16 +324,34 @@ class Menu extends Part {
       e.preventDefault();
       e.stopPropagation();
     });
-    outside(this, (e) => !this.from?.contains(e.target) && this.close());
+    outside(this, (e) => (this.spot || !this.from.contains(e.target)) && this.close());
   }
   toggle(from, page) {
     if (!this.hidden) return this.close();
-    this.from = from;
-    this.path = [page];
-    this.hidden = false;
+
     from.setAttribute("aria-expanded", "true");
+    this.open(from, page, null);
+  }
+  /// 오른쪽 버튼 메뉴 — 누른 자리에 편다. 대화 상자 위에서도 쓴다
+  at(x, y, page) {
+    this.close();
+    this.inert = false;
+    this.open(document.activeElement, page, [x, y]);
+  }
+  open(from, page, spot) {
+    Object.assign(this, { from, spot, path: [page], hidden: false });
     this.draw();
     this.focus();
+  }
+  /// 자리가 모자라면 누른 자리의 왼쪽·위로
+  put() {
+    const s = this.style, [x, y] = this.spot ?? [];
+    s.cssText = "";
+    if (!this.spot) return;
+    s.cssText = "left:0;top:0;right:auto;bottom:auto;max-height:calc(100vh - 16px)";
+    const w = this.offsetWidth, t = this.offsetHeight;
+    s.left = `${Math.max(8, x + w + 8 < innerWidth ? x : x - w)}px`;
+    s.top = `${Math.max(8, Math.min(y, innerHeight - t - 8))}px`;
   }
   /// 열려 있던 것을 닫았으면 true
   close() {
@@ -351,14 +371,16 @@ class Menu extends Part {
   draw() {
     const { title, items } = this.path.at(-1)();
     this.replaceChildren(...(title ? [h("button", { type: "button", class: "head", onclick: () => this.back() }, icon("left"), h("span", {}, title))] : []), ...items.map((m) => {
+      if (m.line) return h("hr");
       if (m.text) return h("p", {}, m.text);
       if (m.less) return h("div", {}, h("span", {}, m.label), h("ui-button", { variant: "icon", icon: "minus", label: `${m.label} ${m.words[0]}`, hint: m.words[0], onpress: m.less }), h("output", {}, m.value), h("ui-button", { variant: "icon", icon: "plus", label: `${m.label} ${m.words[1]}`, hint: m.words[1], onpress: m.more }));
       const pick = m.checked != null;
       return h("button", {
-        type: "button", role: pick ? "menuitemradio" : "menuitem", "aria-checked": pick && String(m.checked), "data-more": !!m.page,
+        type: "button", role: pick ? "menuitemradio" : "menuitem", "aria-checked": pick && String(m.checked), "data-more": !!m.page, disabled: !!m.disabled,
         onclick: () => { if (m.page) { this.path.push(m.page); this.draw(); this.focus(); } else { m.press(); if (pick) this.back(); } },
-      }, ...(pick ? [m.checked ? icon("check") : h("i")] : m.icon ? [icon(m.icon)] : []), h("span", {}, m.label), ...(m.page ? [h("small", {}, m.value ?? ""), icon("right")] : []));
+      }, ...(pick ? [m.checked ? icon("check") : h("i")] : m.icon ? [icon(m.icon)] : []), h("span", {}, m.label), ...(m.page ? [h("small", {}, m.value ?? ""), icon("right")] : m.key ? [h("small", {}, m.key)] : []));
     }));
+    this.put();
   }
 }
 
@@ -379,7 +401,7 @@ class Spinner extends Part {}
 function walk(box, e) {
   const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
   if (!by) return false;
-  const all = [...box.querySelectorAll("button")], i = all.indexOf(document.activeElement);
+  const all = [...box.querySelectorAll("button:not(:disabled)")], i = all.indexOf(document.activeElement);
   all[i < 0 ? (by > 0 ? 0 : all.length - 1) : (i + by + all.length) % all.length]?.focus();
   return true;
 }
@@ -387,6 +409,20 @@ function walk(box, e) {
 const outside = (el, f) => addEventListener("pointerdown", (e) => { if (!el.contains(e.target) && f(e)) e.dismissed = true; }, true);
 /// 글자를 쓰는 중인지 — 앱의 단축키를 멈춘다
 export const typing = (e) => !!e.target.closest?.("ui-field,ui-color input");
+/// 글자를 쓰거나 골라 둔 곳의 메뉴 줄. 그런 곳이 아니면 null. close 는 메뉴를 닫는 일
+export function editMenu(e, close) {
+  const i = e.target.closest?.("input"), all = getSelection(), on = i ? i.selectionStart !== i.selectionEnd : !all.isCollapsed;
+  if (!i && !on) return null;
+  const range = i ? [i.selectionStart, i.selectionEnd] : all.getRangeAt(0).cloneRange();
+  const run = (label, key, cmd, can) => ({ label, key, disabled: !can, press: () => {
+    close();
+    // 메뉴로 옮겨 간 초점과 고른 자리를 되돌린 뒤에
+    if (i) { i.focus(); i.setSelectionRange(...range); } else { all.removeAllRanges(); all.addRange(range); }
+    document.execCommand(cmd);
+  } });
+  const open = on && i?.type !== "password"; // 비밀번호는 밖으로 내보내지 않는다
+  return i ? [run("잘라내기", "Ctrl+X", "cut", open), run("복사", "Ctrl+C", "copy", open), run("붙여넣기", "Ctrl+V", "paste", true), { line: true }, run("모두 선택", "Ctrl+A", "selectAll", i.value)] : [run("복사", "Ctrl+C", "copy", true)];
+}
 
 // 도움말. hint 속성이 있는 것에 마우스를 올리면 나온다
 const hint = {

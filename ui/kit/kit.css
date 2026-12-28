@@ -64,6 +64,7 @@ ui-menu>button,ui-menu>div{display:flex;align-items:center;gap:14px;width:100%;m
 ui-menu>button:hover,ui-menu>button:focus-visible{background:var(--hover);outline:0}
 ui-menu span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}ui-menu small{color:var(--dim);max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 ui-menu>button>svg:last-child{width:18px;height:18px;margin-left:-8px}ui-menu>button>i{width:24px}
+ui-menu hr{border:0;border-top:1px solid var(--line);margin:6px 0}ui-menu button:disabled{opacity:.35;pointer-events:none}
 ui-menu .head{border-bottom:1px solid var(--line);margin-bottom:8px;padding-bottom:4px!important;font-weight:500}
 ui-menu>div{gap:4px}ui-menu output{width:88px;text-align:center;font-variant-numeric:tabular-nums}ui-menu p{margin:6px 14px;color:var(--dim);font-size:12px}
 [data-keys] ui-menu:focus{outline:0}
