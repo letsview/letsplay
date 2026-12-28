@@ -1,0 +1,9 @@
+# AppImage 만들기: docker compose run --rm appimage
+services:
+  appimage:
+    build: scripts
+    image: letsplay-build
+    user: "${UID:-1000}:${GID:-1000}" # 만든 파일이 root 의 것이 되지 않게
+    volumes: [".:/work", "cache:/cache"]
+volumes:
+  cache:

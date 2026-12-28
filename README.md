@@ -37,11 +37,11 @@ sudo apt install ./LetsPlay_*.deb               # libmpv 는 배포판의 것을
 scripts/smoke.sh                                # 설치한 앱을 가짜 화면에서 띄워 영상이 나오는지 확인
 ```
 
-AppImage — 설치 없이 어느 배포판에서나. libmpv 와 FFmpeg 을 LGPL 로 직접 빌드해 넣는다(Ubuntu 22.04 에서 빌드).
+AppImage — 설치 없이 어느 배포판에서나. libmpv 와 FFmpeg 을 LGPL 로 직접 빌드해 넣는다(Ubuntu 22.04 컨테이너에서 빌드). 컨테이너 없이 하려면 Ubuntu 22.04 에서 `scripts/Dockerfile` 의 것을 설치하고 `scripts/libmpv.sh && scripts/appimage.sh`.
 
 ```sh
-sudo apt install $(scripts/libmpv.sh --deps); pip install meson ninja
-scripts/libmpv.sh && scripts/appimage.sh        # target/release/bundle/appimage/*.AppImage
+docker compose run --rm appimage                # target/release/bundle/appimage/*.AppImage
+docker compose build                            # scripts/Dockerfile 이나 libmpv.sh 의 패키지를 바꿨을 때
 ```
 
 master 에 push 하면 GitHub Actions(`ci`)가 리눅스·Windows 시험을 돌리고, deb 는 우분투 22.04·24.04, AppImage 는 우분투·페도라에서 영상이 나오는지 본다. 만든 파일은 실행 결과의 산출물에 있다.
