@@ -89,6 +89,9 @@ pub fn conformance(make: impl Fn(EventSink) -> Box<dyn MediaEngine>, good: &Medi
     assert_eq!(e.set_volume(0.5).is_ok(), caps.audio);
     assert_eq!(e.set_speed(2.0).is_ok(), caps.speed);
     e.configure(&EngineOptions { hardware: false, subtitle_scale: 1.5 }).unwrap();
+    for f in [0.1, 0.0] {
+        e.set_subtitle_inset(f).unwrap();
+    }
     for (kind, s) in [(TrackKind::Subtitle, 0.3), (TrackKind::Audio, -0.1), (TrackKind::Subtitle, 0.0), (TrackKind::Audio, 0.0)] {
         assert_eq!(e.set_delay(kind, s).is_ok(), caps.delay);
     }

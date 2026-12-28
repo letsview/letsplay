@@ -222,6 +222,9 @@ impl Player {
     pub fn track(&self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayError> {
         self.lock().engine()?.select_track(kind, id)
     }
+    pub fn subtitle_inset(&self, fraction: f64) -> Result<(), PlayError> {
+        self.lock().engine()?.set_subtitle_inset(fraction)
+    }
     pub fn preferences(&self) -> Preferences {
         self.lock().settings.preferences.clone()
     }

@@ -240,6 +240,10 @@ impl MediaEngine for MpvEngine {
         self.mpv.set("hwdec", if o.hardware { "auto-safe" } else { "no" })?;
         self.mpv.set("sub-scale", &format!("{:.3}", o.subtitle_scale))
     }
+    fn set_subtitle_inset(&mut self, f: f64) -> Result<(), PlayError> {
+        // sub-pos: 100 이 맨 아래. 소수를 받지 않는 옛 mpv 가 있어 정수로
+        self.mpv.set("sub-pos", &format!("{:.0}", 100.0 - 100.0 * f.clamp(0.0, 0.5)))
+    }
     fn set_delay(&mut self, kind: TrackKind, seconds: f64) -> Result<(), PlayError> {
         let k = match kind {
             TrackKind::Audio => "audio-delay",

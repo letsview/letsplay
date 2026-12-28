@@ -31,6 +31,10 @@ pub trait MediaEngine: Send {
     fn configure(&mut self, _options: &EngineOptions) -> Result<(), PlayError> {
         Ok(())
     }
+    /// 자막을 화면 아래에서 이만큼(화면 높이의 0..0.5) 띄운다. 조작 화면이 자막을 가릴 때 쓴다. 자막이 없는 엔진은 무시한다
+    fn set_subtitle_inset(&mut self, _fraction: f64) -> Result<(), PlayError> {
+        Ok(())
+    }
     /// 소리나 자막을 영상보다 늦춘다(초). 음수면 앞당긴다. 다음에 여는 것에도 남는다
     fn set_delay(&mut self, _kind: TrackKind, _seconds: f64) -> Result<(), PlayError> {
         Err(unsupported("싱크 조절"))

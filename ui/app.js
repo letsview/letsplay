@@ -68,12 +68,27 @@ function draw() {
   $("cc").setAttribute("aria-pressed", String(!!picked("subtitle")));
   $("gear").hidden = !options().items.length;
   $("menu").setAttribute("aria-expanded", String(!$("list").hidden));
+  lift();
 }
 function show() {
   document.body.classList.remove("hide");
+  lift();
   clearTimeout(hideAt);
-  if (state === "playing") hideAt = setTimeout(() => !$("seek").held && !$("vol").held && $("list").hidden && $("options").hidden && !dialog() && document.body.classList.add("hide"), 2500);
+  if (state === "playing") hideAt = setTimeout(() => {
+    if ($("seek").held || $("vol").held || !$("list").hidden || !$("options").hidden || dialog()) return;
+    document.body.classList.add("hide");
+    lift();
+  }, 2500);
 }
+/// 조작줄이 보이는 동안 자막을 그 위로 올린다
+let lifted = 0;
+function lift() {
+  const over = state !== "idle" && picked("subtitle") && !document.body.classList.contains("hide");
+  const top = $("seek").hidden ? $("play").getBoundingClientRect().top : $("seek").getBoundingClientRect().top;
+  const f = over ? Math.ceil(((innerHeight - top) / innerHeight) * 100) / 100 : 0;
+  if (f !== lifted) call("player_subtitle_inset", { fraction: (lifted = f) });
+}
+addEventListener("resize", lift);
 
 // ── 소리·자막
 const has = (k) => own[k].length > 0;
@@ -192,7 +207,7 @@ const on = {
     if (v === "playing" || v === "idle") retry(null);
     show(); // 재생을 시작하면 숨기는 시계도 다시 돈다
     if (v === "opening") { pos = 0; dur = null; $("info").textContent = ""; tracks([]); }
-    if (v === "idle") { recent(); $("list").hidden = true; $("options").close(); }
+    if (v === "idle") { recent(); $("title").textContent = "LetsPlay"; host.title("LetsPlay"); $("list").hidden = true; $("options").close(); }
   },
   position(v) { pos = v; },
   duration(v) { dur = v; },
