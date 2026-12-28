@@ -63,18 +63,6 @@ class Item extends Part {
   }
 }
 
-/// 영상 한 칸 <ui-card icon name note badge progress="0..1"> — press
-class Card extends Part {
-  build() {
-    const a = (k) => this.getAttribute(k), part = Number(a("progress"));
-    const face = h("div", { class: "face" }, icon(a("icon") ?? "film"));
-    if (a("badge")) face.append(h("small", {}, a("badge")));
-    if (part > 0) face.append(h("i", { style: `width:${Math.min(part, 1) * 100}%` }));
-    this.setAttribute("hint", a("name"));
-    this.append(h("button", { type: "button", onclick: () => tell(this, "press") }, face, h("span", {}, a("name")), h("small", {}, a("note") ?? "")));
-  }
-}
-
 /// <ui-slider min max step value label> — slide(끄는 동안), commit(놓았을 때). words(v) 를 주면 가리킨 자리의 값을 보인다
 class Slider extends Part {
   static observedAttributes = ["min", "max", "value", "disabled"];
@@ -353,4 +341,4 @@ document.documentElement.addEventListener("mouseleave", () => { hint.on = null; 
 addEventListener("pointerdown", () => { hint.hide(); delete document.documentElement.dataset.keys; }, true);
 addEventListener("keydown", (e) => { hint.hide(); if (e.key === "Tab") document.documentElement.dataset.keys = ""; }, true);
 
-for (const [name, part] of Object.entries({ button: Button, item: Item, card: Card, slider: Slider, switch: Switch, select: Select, field: Field, form: Form, row: Row, dialog: Dialog, menu: Menu, toast: Toast, spinner: Spinner })) customElements.define(`ui-${name}`, part);
+for (const [name, part] of Object.entries({ button: Button, item: Item, slider: Slider, switch: Switch, select: Select, field: Field, form: Form, row: Row, dialog: Dialog, menu: Menu, toast: Toast, spinner: Spinner })) customElements.define(`ui-${name}`, part);

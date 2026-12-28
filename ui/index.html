@@ -14,13 +14,12 @@
   <span id="win"><ui-button id="w-min" variant="icon" icon="min" label="최소화"></ui-button><ui-button id="w-max" variant="icon" icon="max" label="최대화"></ui-button><ui-button id="w-close" variant="icon" icon="close" label="닫기"></ui-button></span>
 </header>
 <main id="start">
-  <div class="row" id="open">
-    <ui-form id="url"><ui-field bare name="input" label="주소" placeholder="rtsp:// 또는 https:// 주소" required></ui-field><ui-button submit>열기</ui-button></ui-form>
-    <ui-button id="pick" variant="primary" icon="folder">파일 열기</ui-button>
-  </div>
-  <section id="recent" hidden><div class="row"><h2>최근 본 것</h2><span class="gap"></span><ui-button id="clear" variant="link">기록 지우기</ui-button></div><div id="recents"></div></section>
+  <h1>LetsPlay</h1>
+  <ui-button id="pick" variant="primary" icon="folder">파일 열기</ui-button>
+  <ui-form id="url"><ui-field bare name="input" label="주소" placeholder="rtsp:// 또는 https:// 주소" required></ui-field><ui-button submit>열기</ui-button></ui-form>
   <section><div class="row"><h2>서버 (WebDAV)</h2><span class="gap"></span><ui-button id="srv-new" variant="link" icon="plus">추가</ui-button></div><div id="srv-list"></div></section>
   <section><div class="row"><h2>카메라 (RTSP)</h2><span class="gap"></span><ui-button id="cam-new" variant="link" icon="plus">추가</ui-button></div><div id="cam-list"></div></section>
+  <section id="recent" hidden><div class="row"><h2>최근 본 것</h2><span class="gap"></span><ui-button id="clear" variant="link">기록 지우기</ui-button></div><div id="recents"></div></section>
 </main>
 <section id="browse">
   <div class="row"><ui-button id="br-back" variant="icon" icon="back" label="처음으로" hint="처음으로"></ui-button><nav id="crumbs" aria-label="폴더 위치"></nav></div>

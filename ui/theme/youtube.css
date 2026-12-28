@@ -4,7 +4,6 @@
   --font:14px/1.5 Roboto,"Noto Sans KR","Noto Sans CJK KR",system-ui,sans-serif;
   --bg:#0f0f0f;            /* 첫 화면 */
   --surface:#212121;       /* 대화 상자·목록 */
-  --face:#272727;          /* 카드·입력 칸 */
   --pop:#282828f5;         /* 메뉴 */
   --fg:#f1f1f1;
   --dim:#aaa;
@@ -25,7 +24,7 @@
   --hint:#1c1c1ce6;
   --edge:#ffffff24;
   --shade-top:linear-gradient(#000c,#0006); --shade-bottom:linear-gradient(#0000,#000c);
-  --round-button:18px; --round-field:20px; --round-card:12px; --round-pop:12px; --round-note:8px;
+  --round-button:18px; --round-pop:12px; --round-note:8px;
   --bar-icon:26px;         /* 조작줄 아이콘 */
   --track-size:4px; --track-hover:6px; --knob:13px;
 }

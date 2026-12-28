@@ -43,9 +43,8 @@ function retry(v) {
 async function recent() {
   const r = (await call("recent_list")) ?? [];
   $("recent").hidden = !r.length;
-  $("recents").replaceChildren(...r.map((x) => h("ui-card", {
-    name: x.name, badge: x.duration ? clock(x.duration) : null, progress: x.duration ? x.position / x.duration : 0,
-    note: x.position ? `${clock(x.position)} 부터 이어보기` : "", onpress: () => call("recent_open", { index: x.index }),
+  $("recents").replaceChildren(...r.map((x) => h("ui-item", {
+    icon: "film", name: x.name, note: x.position ? `${clock(x.position)} 부터` : x.duration ? clock(x.duration) : "", onpress: () => call("recent_open", { index: x.index }),
   })));
 }
 
