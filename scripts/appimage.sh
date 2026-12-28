@@ -10,6 +10,8 @@ cd target/release/bundle/appimage; A=$(echo *.AppDir); O=$(echo *.AppImage)
 mkdir -p "$A/usr/lib/fallback"; find "$A/usr/lib" -maxdepth 1 -name 'libva*.so*' -exec mv {} "$A/usr/lib/fallback/" \;
 # GPL 라이브러리가 딸려 들어오지 않았는지
 if find "$A" -name 'libx26[45]*' -o -name 'libpostproc*' -o -name 'libsmbclient*' -o -name 'librubberband*' | grep .; then echo "GPL 라이브러리가 들어 있음" >&2; exit 1; fi
-rm "$O"; T=$(ls "${XDG_CACHE_HOME:-$HOME/.cache}"/tauri/linuxdeploy-plugin-appimage*.AppImage | head -1)
+rm "$O"; # Tauri 가 받아 둔 도구. CLI 에 따라 두는 곳이 다르다
+T=$(find "$PWD" "$R/target/.tauri" "${XDG_CACHE_HOME:-$HOME/.cache}/tauri" -name 'linuxdeploy-plugin-appimage*.AppImage' 2>/dev/null | head -1 || true)
+[ -n "$T" ] || { echo "linuxdeploy-plugin-appimage 를 찾지 못함" >&2; exit 1; }; chmod +x "$T"
 ARCH=x86_64 OUTPUT=$O "$T" --appimage-extract-and-run --appdir "$A" >/dev/null 2>&1
 ls -lh "$O"
