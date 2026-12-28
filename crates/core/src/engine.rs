@@ -50,6 +50,8 @@ pub struct EngineOptions {
     /// 그래픽 카드로 디코딩(되는 것만)
     pub hardware: bool,
     pub subtitle: SubtitleStyle,
+    /// 글자 자막은 엔진이 그리지 않는다. 화면이 [`Event::Subtitle`] 을 받아 그린다. 그림 자막은 그대로 엔진이 그린다
+    pub subtitle_by_app: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -103,6 +105,8 @@ pub enum Event {
     Duration(Option<f64>),
     Tracks(Vec<Track>),
     Video(VideoInfo),
+    /// 지금 보일 자막의 글자(모양 표시는 뺀 것). 빈 글자 = 없음. 그림 자막은 알리지 않는다
+    Subtitle(String),
     Error(PlayError),
 }
 

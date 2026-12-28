@@ -24,6 +24,8 @@ pub(crate) struct Mpv {
     cover: AtomicU8,
     /// mpv 가 아무 스레드에서나 부른다. Mpv 는 Arc 안에 있어 주소가 바뀌지 않는다
     redraw: Mutex<Option<RedrawFn>>,
+    /// 글자 자막은 앱이 그린다
+    by_app: AtomicBool,
 }
 // mpv 의 클라이언트 API 는 여러 스레드에서 불러도 된다
 unsafe impl Send for Mpv {}
@@ -46,6 +48,11 @@ impl Mpv {
         if let Some(f) = f {
             f();
         }
+    }
+    /// 글자 자막을 앱이 그리면 mpv 는 그림 자막만 그린다
+    fn show_subtitles(&self) -> Result<(), PlayError> {
+        let picture = || self.get("current-tracks/sub/codec").is_some_and(|c| ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"].contains(&c.as_str()));
+        self.set("sub-visibility", if !self.by_app.load(Ordering::SeqCst) || picture() { "yes" } else { "no" })
     }
     fn err(&self, code: c_int) -> String {
         unsafe { CStr::from_ptr((self.api.error_string)(code)) }.to_string_lossy().into_owned()
@@ -131,7 +138,7 @@ impl MpvEngine {
         if h.is_null() {
             return Err(engine("만들지 못함".into()));
         }
-        let mpv = Arc::new(Mpv { api, h, quit: AtomicBool::new(false), live: AtomicBool::new(false), cover: AtomicU8::new(SHOWN), redraw: Mutex::default() });
+        let mpv = Arc::new(Mpv { api, h, quit: AtomicBool::new(false), live: AtomicBool::new(false), cover: AtomicU8::new(SHOWN), redraw: Mutex::default(), by_app: AtomicBool::new(false) });
         for (k, v) in [
             ("vo", "libmpv"),
             ("hwdec", "auto-safe"),
@@ -175,6 +182,7 @@ impl MpvEngine {
             ("dwidth", ffi::FORMAT_NONE),
             ("dheight", ffi::FORMAT_NONE),
             ("hwdec-current", ffi::FORMAT_NONE),
+            ("sub-text", ffi::FORMAT_NONE),
         ] {
             mpv.check(unsafe { (mpv.api.observe)(h, 0, c(k)?.as_ptr(), f) })?;
         }
@@ -284,7 +292,9 @@ impl MediaEngine for MpvEngine {
         m.set("sub-border-size", &format!("{:.2}", s.outline))?;
         m.set("sub-back-color", &format!("#{:02X}000000", (s.background.clamp(0.0, 1.0) * 255.0).round() as u8))?;
         let _ = m.set("sub-border-style", if s.background > 0.0 { "background-box" } else { "outline-and-shadow" }); // 옛 mpv 는 배경색만으로 상자를 그린다
-        m.set("sub-ass-override", if s.force { "force" } else { &self.ass_override })
+        m.set("sub-ass-override", if s.force { "force" } else { &self.ass_override })?;
+        m.by_app.store(o.subtitle_by_app, Ordering::SeqCst);
+        m.show_subtitles()
     }
     fn set_subtitle_inset(&mut self, f: f64) -> Result<(), PlayError> {
         // sub-pos: 100 이 맨 아래. 소수를 받지 않는 옛 mpv 가 있어 정수로
@@ -311,6 +321,8 @@ struct Pump {
     eof: bool,
     pos: f64,
     video: Option<VideoInfo>,
+    /// 보이고 있는 자막
+    text: String,
     /// 서버가 계정을 거절했다
     denied: bool,
     /// 앞으로만 읽히는 것에서 되돌아가려다 실패했다
@@ -325,7 +337,7 @@ struct Pump {
 
 impl Pump {
     fn new(mpv: Arc<Mpv>, sink: EventSink) -> Self {
-        Self { mpv, sink, last: State::Idle, loaded: false, pause: false, cache: false, eof: false, pos: -1.0, video: None, denied: false, linear: false, moved: false, empty: false, hurry: false }
+        Self { mpv, sink, last: State::Idle, loaded: false, pause: false, cache: false, eof: false, pos: -1.0, video: None, text: String::new(), denied: false, linear: false, moved: false, empty: false, hurry: false }
     }
     fn state(&mut self, s: State) {
         if self.last != s {
@@ -360,6 +372,7 @@ impl Pump {
                 ffi::EVENT_START_FILE => {
                     (self.loaded, self.eof, self.cache, self.pos, self.video) = (false, false, false, -1.0, None);
                     (self.denied, self.linear, self.moved, self.empty, self.hurry) = (false, false, false, false, false);
+                    self.text.clear();
                     let _ = self.mpv.cover.compare_exchange(WAITING_FILE, WAITING_PICTURE, Ordering::SeqCst, Ordering::SeqCst);
                     self.last = State::Idle; // 재생 중에 다른 것을 열어도 Opening 을 알린다
                     self.state(State::Opening);
@@ -425,6 +438,13 @@ impl Pump {
             }
             b"duration" if self.loaded => (self.sink)(Event::Duration(num())),
             b"track-list" if self.loaded => self.tracks(),
+            b"sub-text" if self.loaded => {
+                let t = self.mpv.get("sub-text").unwrap_or_default();
+                if t != self.text {
+                    self.text = t.clone();
+                    (self.sink)(Event::Subtitle(t));
+                }
+            }
             b"dwidth" | b"dheight" | b"hwdec-current" => {
                 let n = |k| self.mpv.get(k).and_then(|s| s.parse().ok());
                 if let (Some(width), Some(height)) = (n("dwidth"), n("dheight")) {
@@ -452,6 +472,7 @@ impl Pump {
         }
     }
     fn tracks(&self) {
+        let _ = self.mpv.show_subtitles();
         let list = self.mpv.get("track-list").map(|j| parse_tracks(&j)).unwrap_or_default();
         (self.sink)(Event::Tracks(list));
     }
@@ -592,6 +613,36 @@ mod tests {
         e.mpv.cover(SHOWN);
         e.open(&camera, 0.0).unwrap();
         assert_eq!(e.mpv.cover.load(Ordering::SeqCst), SHOWN);
+    }
+
+    /// 앱이 자막을 그리면 mpv 는 감추고 글자만 알린다. 끄거나 때가 지나면 빈 글자를 알린다
+    #[test]
+    fn hands_subtitle_text_to_the_app() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let mut e = MpvEngine::with_options(std::sync::Arc::new(move |v| drop(tx.lock().unwrap().send(v))), &[("ao", "null")]).unwrap();
+        let wait = |t: &str| {
+            let t = Event::Subtitle(t.into());
+            while rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or_else(|_| panic!("오지 않음: {t:?}")) != t {}
+        };
+        let dir = std::env::temp_dir().join(format!("lp-text-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (wav, srt) = (dir.join("a.wav"), dir.join("b.srt"));
+        std::fs::write(&wav, silent_wav(4)).unwrap();
+        std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:01,500\n<i>첫째</i>\n둘째 줄\n\n2\n00:00:02,000 --> 00:00:09,000\n셋째\n").unwrap();
+        e.configure(&EngineOptions { hardware: false, subtitle: Default::default(), subtitle_by_app: true }).unwrap();
+        e.open(&Media::file(&wav), 0.0).unwrap();
+        while !matches!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), Event::State(State::Playing)) {}
+        e.add_subtitle(&Media::file(&srt), true).unwrap();
+        wait("첫째\n둘째 줄");
+        assert_eq!(e.mpv.get("sub-visibility").as_deref(), Some("no"));
+        wait("");
+        wait("셋째");
+        e.select_track(TrackKind::Subtitle, None).unwrap();
+        wait("");
+        e.configure(&EngineOptions { hardware: false, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
+        assert_eq!(e.mpv.get("sub-visibility").as_deref(), Some("yes"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// 실시간을 본 뒤 파일을 열면 실시간용 설정이 남지 않는다

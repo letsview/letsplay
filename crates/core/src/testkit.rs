@@ -90,7 +90,8 @@ pub fn conformance(make: impl Fn(EventSink) -> Box<dyn MediaEngine>, good: &Medi
     assert_eq!(e.set_speed(2.0).is_ok(), caps.speed);
     let odd = SubtitleStyle { scale: 1.5, font: "없는 글꼴, x".into(), bold: true, color: "#FFEE00".into(), outline: 0.0, background: 0.5, force: true, ..Default::default() };
     for subtitle in [odd, SubtitleStyle::default()] {
-        e.configure(&EngineOptions { hardware: false, subtitle }).unwrap();
+        let subtitle_by_app = subtitle.force;
+        e.configure(&EngineOptions { hardware: false, subtitle, subtitle_by_app }).unwrap();
     }
     for f in [0.1, 0.0] {
         e.set_subtitle_inset(f).unwrap();

@@ -297,11 +297,13 @@ const on = {
     state = v;
     if (v === "playing" || v === "paused" || v === "idle") retry(null);
     show(); // 재생을 시작하면 숨기는 시계도 다시 돈다
+    if (v === "opening" || v === "idle") on.subtitle("");
     if (v === "opening") { pos = 0; dur = null; $("info").textContent = ""; tracks([]); }
     if (v === "idle") { recent(); $("title").textContent = "LetsPlay"; host.title("LetsPlay"); $("list").hidden = true; $("options").close(); $("sub-dlg").close(); }
     $("options").refresh();
   },
   position(v) { pos = v; },
+  subtitle(v) { spoken = v.trim(); upright(); },
   duration(v) { dur = v; },
   tracks,
   playlist,
@@ -347,7 +349,13 @@ function fill() {
 }
 /// 자막 미리보기. 실제 크기의 절반쯤으로 보인다
 function sample() {
-  const v = (k) => field(`subtitle_${k}`).value, s = $("sample").firstElementChild.style, px = 22 * v("scale");
+  const v = (k) => field(`subtitle_${k}`).value, el = $("sample").firstElementChild, tall = v("place") !== "bottom";
+  $("sample").className = v("place");
+  el.textContent = tall ? wide("자막 A1") : "자막 Aa 12";
+  paint(el.style, (tall ? 16 : 22) * v("scale"), v);
+}
+/// 자막의 모양을 입힌다. v 는 설정 값을 주는 것
+function paint(s, px, v) {
   s.fontFamily = v("font") ? `"${v("font").replace(/["\\]/g, "")}", sans-serif` : "sans-serif";
   s.fontSize = `${px}px`;
   s.fontWeight = v("bold") ? 700 : 400;
@@ -355,6 +363,19 @@ function sample() {
   s.webkitTextStroke = `${(v("outline") * 2 * px) / 46}px ${v("outline_color")}`;
   s.background = `rgb(0 0 0 / ${v("background")})`;
 }
+/// 세로로 쓸 때 숫자·영문·부호를 한글과 같은 너비로. 그래야 눕지 않고, 쉼표와 괄호가 세로쓰기의 자리에 놓인다
+const wide = (t) => t.replace(/[!-~]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
+/// 세로 자막. 아래에 놓는 것은 엔진이 그린다
+let spoken = "";
+function upright() {
+  const box = $("upright"), el = box.firstElementChild, place = prefs.subtitle_place;
+  box.hidden = !spoken || !["left", "right"].includes(place);
+  if (box.hidden) return;
+  box.className = place;
+  paint(el.style, (34 * prefs.subtitle_scale * innerHeight) / 720, (k) => prefs[`subtitle_${k}`]);
+  el.textContent = wide(spoken);
+}
+addEventListener("resize", upright);
 field("subtitle_scale").words = (v) => `${Math.round(v * 100)}%`;
 field("subtitle_outline").words = (v) => v ? String(v) : "없음";
 for (const k of ["subtitle_scale", "subtitle_outline"]) field(k).addEventListener("slide", sample);
@@ -364,6 +385,7 @@ async function settings() {
   fill();
   $("set-hw").hidden = !caps.hardware_decoding;
   $("set").querySelector("ui-tabs").allow($("set-sub"), caps.tracks);
+  $("set").querySelector("ui-tabs").allow($("set-lab"), caps.tracks); // 지금은 세로 자막뿐이다
   $("options").close();
   if (!families && caps.tracks) {
     families = (await call("fonts")) ?? [];
@@ -378,11 +400,13 @@ async function settings() {
 when("set", "change", async ({ target: el }) => {
   prefs = (await call("preferences_set", { value: { ...prefs, [el.name]: typeof prefs[el.name] === "number" ? Number(el.value) : el.value } })) ?? prefs;
   fill();
+  upright();
 });
 // 빠진 값은 앱이 기본값으로 채운다
 when("set-sub-reset", "press", async () => {
-  prefs = (await call("preferences_set", { value: Object.fromEntries(Object.entries(prefs).filter(([k]) => !k.startsWith("subtitle_"))) })) ?? prefs;
+  prefs = (await call("preferences_set", { value: Object.fromEntries(Object.entries(prefs).filter(([k]) => !k.startsWith("subtitle_") || k === "subtitle_place")) })) ?? prefs;
   fill();
+  upright();
 });
 when("set-b", "press", settings);
 const forget = async () => { await call("recent_clear"); recent(); note1("기록을 지웠습니다"); };

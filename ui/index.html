@@ -13,6 +13,7 @@
   <ui-button id="set-b" variant="icon" icon="tune" label="설정" hint="설정 (,)"></ui-button>
   <span id="win"><ui-button id="w-min" variant="icon" icon="min" label="최소화"></ui-button><ui-button id="w-max" variant="icon" icon="max" label="최대화"></ui-button><ui-button id="w-close" variant="icon" icon="close" label="닫기"></ui-button></span>
 </header>
+<div id="upright" aria-hidden="true" hidden><span></span></div>
 <main id="start">
   <h1>LetsPlay</h1>
   <ui-button id="pick" variant="primary" icon="folder">파일 열기</ui-button>
@@ -72,6 +73,10 @@
   <ui-tab name="기록" icon="history">
     <ui-row label="본 영상과 보던 자리 남기기" note="끄면 이어보기와 자막 싱크도 기억하지 않습니다"><ui-switch name="keep_history"></ui-switch></ui-row>
     <ui-row label="지금까지의 기록"><ui-button id="set-clear">모두 지우기</ui-button></ui-row>
+  </ui-tab>
+  <ui-tab id="set-lab" name="실험실" icon="flask">
+    <p>시험 중인 기능입니다. 모양이 바뀌거나 없어질 수 있습니다.</p>
+    <ui-row label="세로 자막" note="글꼴과 색은 자막 탭의 것을 따릅니다. ASS 자막의 자리와 효과는 사라지고, 그림으로 된 자막은 아래에 나옵니다"><ui-select name="subtitle_place"><ui-option value="bottom">끔</ui-option><ui-option value="left">왼쪽</ui-option><ui-option value="right">오른쪽</ui-option></ui-select></ui-row>
   </ui-tab>
   <ui-tab name="정보" icon="info"><div id="about"></div></ui-tab>
 </ui-tabs></ui-dialog>

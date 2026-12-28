@@ -70,6 +70,8 @@ pub struct Preferences {
     pub subtitle_outline: f64,
     pub subtitle_background: f64,
     pub subtitle_force: bool,
+    /// 실험실: "bottom"(끔), 세로쓰기로 "left"·"right"
+    pub subtitle_place: String,
     /// 본 것과 보던 자리를 남긴다
     pub keep_history: bool,
 }
@@ -89,6 +91,7 @@ impl Default for Preferences {
             subtitle_outline: s.outline,
             subtitle_background: s.background,
             subtitle_force: s.force,
+            subtitle_place: "bottom".into(),
             keep_history: true,
         }
     }
@@ -106,6 +109,9 @@ impl Preferences {
             let hex = v.strip_prefix('#').is_some_and(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
             *v = if hex { v.to_ascii_uppercase() } else { d };
         }
+        if !["left", "right"].contains(&self.subtitle_place.as_str()) {
+            self.subtitle_place = d.subtitle_place;
+        }
         if self.subtitle_font.len() > 200 || self.subtitle_font.contains(char::is_control) {
             self.subtitle_font.clear();
         }
@@ -122,7 +128,7 @@ impl Preferences {
             background: self.subtitle_background,
             force: self.subtitle_force,
         };
-        EngineOptions { hardware: self.hardware, subtitle }
+        EngineOptions { hardware: self.hardware, subtitle, subtitle_by_app: self.subtitle_place != "bottom" }
     }
 }
 
