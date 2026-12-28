@@ -1,7 +1,7 @@
 import { host } from "./host.js";
 const $ = (id) => document.getElementById(id);
 
-let caps = {}, state = "idle", pos = 0, dur = null, dragging = false, list = [], current = null, at = null, live = false, hideAt, toastAt;
+let caps = {}, state = "idle", pos = 0, dur = null, dragging = false, list = [], current = null, at = null, live = false, hideAt, noteAt, toastAt;
 
 const call = (cmd, args) => host.call(cmd, args).catch((e) => toast(e?.message ?? String(e)));
 function toast(m) {
@@ -18,6 +18,7 @@ const clock = (s) => {
 
 function playlist(v) {
   ({ items: list, current, live } = v);
+  Object.assign(delay, { subtitle: v.subtitle_delay, audio: v.audio_delay });
   retry(null);
   if (document.activeElement !== $("vol")) $("vol").value = v.volume * 100;
   const name = list[current]?.name;
@@ -64,12 +65,17 @@ function draw() {
   $("vol").hidden = !caps.audio;
   $("speed").hidden = !caps.speed || !dur;
   $("time").textContent = dur ? `${clock(pos)} / ${clock(dur)}` : clock(pos);
+  $("sync-b").hidden = !caps.delay || !(has("subtitle") || has("audio"));
+  for (const k of ["subtitle", "audio"]) {
+    $(`sy-${k}`).hidden = !has(k);
+    $(`sy-${k}`).querySelector("output").textContent = late(k);
+  }
   if (!dragging && dur) $("seek").value = (pos / dur) * 1000;
 }
 function show() {
   document.body.classList.remove("hide");
   clearTimeout(hideAt);
-  if (state === "playing") hideAt = setTimeout(() => !dragging && $("list").hidden && document.body.classList.add("hide"), 2500);
+  if (state === "playing") hideAt = setTimeout(() => !dragging && $("list").hidden && $("sync").hidden && document.body.classList.add("hide"), 2500);
 }
 
 function tracks(list) {
@@ -176,7 +182,7 @@ const on = {
     if (v === "playing" || v === "idle") retry(null);
     show(); // 재생을 시작하면 숨기는 시계도 다시 돈다
     if (v === "opening") { pos = 0; dur = null; $("info").textContent = ""; tracks([]); }
-    if (v === "idle") { recent(); $("list").hidden = true; }
+    if (v === "idle") { recent(); $("list").hidden = $("sync").hidden = true; }
   },
   position(v) { pos = v; },
   duration(v) { dur = v; },
@@ -190,6 +196,24 @@ const on = {
 const seekTo = (s) => { if (caps.seek && dur) { pos = Math.min(Math.max(s, 0), dur); call("player_seek", { seconds: pos }); draw(); } };
 const toggle = () => state === "ended" ? (seekTo(0), call("player_pause", { paused: false })) : call("player_pause", { paused: state !== "paused" });
 const volume = (v) => { if (!caps.audio) return; $("vol").value = v; call("player_volume", { volume: $("vol").value / 100 }); };
+/// 싱크: + 는 영상보다 늦게, - 는 빨리
+const delay = { subtitle: 0, audio: 0 }, STEP = { subtitle: 0.1, audio: 0.05 }, NAME = { subtitle: "자막", audio: "소리" };
+const late = (k) => { const d = delay[k]; return d ? `${Math.abs(d).toFixed(k === "audio" ? 2 : 1)}초 ${d > 0 ? "늦게" : "빨리"}` : "그대로"; };
+const has = (k) => $(k).options.length > 1; // 첫 칸은 "끔"
+async function shift(k, to) {
+  if (!caps.delay || !has(k)) return;
+  delay[k] = Math.round(to * 1000) / 1000; // 빨리 여러 번 눌러도 쌓이게 먼저 바꾼다
+  const r = await call("player_delay", { kind: k, seconds: delay[k] });
+  if (typeof r === "number" && Math.abs(r) < Math.abs(delay[k])) delay[k] = r; // 끝까지 갔다
+  draw();
+  if ($("sync").hidden) note1(`${NAME[k]} ${late(k)}`);
+}
+function note1(m) {
+  $("note").textContent = m;
+  $("note").hidden = false;
+  clearTimeout(noteAt);
+  noteAt = setTimeout(() => { $("note").hidden = true; }, 1500);
+}
 const full = () => host.fullscreen();
 const step = (by) => call("player_step", { by });
 const panel = () => { $("list").hidden = !$("list").hidden; };
@@ -201,6 +225,13 @@ $("clear").onclick = async () => { await call("recent_clear"); recent(); };
 $("prev").onclick = () => step(-1);
 $("next").onclick = () => step(1);
 $("menu").onclick = panel;
+$("sync-b").onclick = () => { $("sync").hidden = !$("sync").hidden; };
+for (const k of ["subtitle", "audio"]) {
+  const [less, more] = $(`sy-${k}`).querySelectorAll("button");
+  less.onclick = () => shift(k, delay[k] - STEP[k]);
+  more.onclick = () => shift(k, delay[k] + STEP[k]);
+}
+$("sy-reset").onclick = () => { shift("subtitle", 0); shift("audio", 0); };
 $("play").onclick = toggle;
 $("stop").onclick = () => call("player_stop");
 $("full").onclick = full;
@@ -210,10 +241,10 @@ $("vol").oninput = () => volume($("vol").value);
 $("speed").onchange = () => call("player_speed", { speed: Number($("speed").value) });
 for (const kind of ["audio", "subtitle"]) $(kind).onchange = () => call("player_track", { kind, id: $(kind).value ? Number($(kind).value) : null });
 addEventListener("mousemove", show);
-addEventListener("dblclick", (e) => { if (state !== "idle" && !e.target.closest("footer,#list")) full(); });
+addEventListener("dblclick", (e) => { if (state !== "idle" && !e.target.closest("footer,#list,#sync")) full(); });
 addEventListener("keydown", (e) => {
   if (state === "idle" || e.ctrlKey || e.altKey || e.metaKey || e.target.matches("select,input:not([type=range])")) return;
-  const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - 5), ArrowRight: () => seekTo(pos + 5), ArrowUp: () => volume(+$("vol").value + 5), ArrowDown: () => volume(+$("vol").value - 5), f: full, F: full, ㄹ: full, PageUp: () => step(-1), PageDown: () => step(1), l: panel, L: panel, ㅣ: panel, Escape: () => host.fullscreen(false) };
+  const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - 5), ArrowRight: () => seekTo(pos + 5), ArrowUp: () => volume(+$("vol").value + 5), ArrowDown: () => volume(+$("vol").value - 5), f: full, F: full, ㄹ: full, PageUp: () => step(-1), PageDown: () => step(1), z: () => shift("subtitle", delay.subtitle - 0.1), x: () => shift("subtitle", delay.subtitle + 0.1), ㅋ: () => keys.z(), ㅌ: () => keys.x(), Z: () => keys.z(), X: () => keys.x(), l: panel, L: panel, ㅣ: panel, Escape: () => host.fullscreen(false) };
   if (keys[e.key]) { e.preventDefault(); show(); keys[e.key](); }
 });
 servers();

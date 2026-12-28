@@ -27,6 +27,10 @@ pub trait MediaEngine: Send {
     fn select_track(&mut self, _kind: TrackKind, _id: Option<i64>) -> Result<(), PlayError> {
         Err(unsupported("트랙 고르기"))
     }
+    /// 소리나 자막을 영상보다 늦춘다(초). 음수면 앞당긴다. 다음에 여는 것에도 남는다
+    fn set_delay(&mut self, _kind: TrackKind, _seconds: f64) -> Result<(), PlayError> {
+        Err(unsupported("싱크 조절"))
+    }
 }
 
 fn unsupported(what: &str) -> PlayError {
@@ -40,6 +44,7 @@ pub struct Capabilities {
     pub seek: bool,
     pub speed: bool,
     pub tracks: bool,
+    pub delay: bool,
     pub hardware_decoding: bool,
 }
 

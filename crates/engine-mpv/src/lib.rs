@@ -189,7 +189,7 @@ impl MediaEngine for MpvEngine {
         "mpv"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { audio: true, seek: true, speed: true, tracks: true, hardware_decoding: true }
+        Capabilities { audio: true, seek: true, speed: true, tracks: true, delay: true, hardware_decoding: true }
     }
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
@@ -235,6 +235,14 @@ impl MediaEngine for MpvEngine {
             TrackKind::Subtitle => "sid",
         };
         self.mpv.set(k, &id.map_or("no".into(), |i| i.to_string()))
+    }
+    fn set_delay(&mut self, kind: TrackKind, seconds: f64) -> Result<(), PlayError> {
+        let k = match kind {
+            TrackKind::Audio => "audio-delay",
+            TrackKind::Subtitle => "sub-delay",
+            TrackKind::Video => return Err(PlayError::new(ErrorKind::Unsupported, "영상이 기준이다")),
+        };
+        self.mpv.set(k, &format!("{seconds:.3}"))
     }
 }
 
@@ -356,7 +364,9 @@ impl Pump {
             return;
         }
         let behind = self.mpv.get("demuxer-cache-duration").and_then(|s| s.parse().ok()).unwrap_or(0.0);
-        let hurry = behind > if self.hurry { CAUGHT_UP } else { BEHIND };
+        // 소리 싱크를 옮긴 만큼은 늘 쌓여 있다 — 밀린 것이 아니다
+        let shifted = self.mpv.get("audio-delay").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0).abs();
+        let hurry = behind - shifted > if self.hurry { CAUGHT_UP } else { BEHIND };
         if hurry != self.hurry && self.mpv.set("speed", if hurry { CATCH_UP_SPEED } else { "1" }).is_ok() {
             self.hurry = hurry;
         }

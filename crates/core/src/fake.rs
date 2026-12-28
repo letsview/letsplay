@@ -76,7 +76,7 @@ impl MediaEngine for FakeEngine {
         "fake"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { seek: true, ..Default::default() }
+        Capabilities { seek: true, delay: true, ..Default::default() }
     }
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
@@ -114,6 +114,9 @@ impl MediaEngine for FakeEngine {
     fn seek(&mut self, seconds: f64) -> Result<(), PlayError> {
         self.s.lock().unwrap().pos = seconds.clamp(0.0, LENGTH);
         (self.sink)(Event::Position(seconds));
+        Ok(())
+    }
+    fn set_delay(&mut self, _: TrackKind, _: f64) -> Result<(), PlayError> {
         Ok(())
     }
 }

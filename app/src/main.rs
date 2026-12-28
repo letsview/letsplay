@@ -96,6 +96,10 @@ fn player_speed(p: P, speed: f64) -> Done {
     p.speed(speed)
 }
 #[tauri::command(async)]
+fn player_delay(p: P, kind: TrackKind, seconds: f64) -> Result<f64, PlayError> {
+    p.delay(kind, seconds)
+}
+#[tauri::command(async)]
 fn player_track(p: P, kind: TrackKind, id: Option<i64>) -> Done {
     p.track(kind, id)
 }
@@ -210,7 +214,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            player_ready, player_open_address, player_pick, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_track, recent_list, recent_open, recent_clear,
+            player_ready, player_open_address, player_pick, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_track, player_delay, recent_list, recent_open, recent_clear,
             server_list, server_add, server_remove, server_browse, server_play,
             camera_list, camera_add, camera_remove, camera_play
         ])

@@ -49,3 +49,8 @@ dialog form{flex-direction:column;width:auto}dialog label{display:grid;grid-temp
 dialog .row button{padding:8px 14px;line-height:1.5}
 #live{color:#f87171;font-weight:600}#live::before{content:"● "}
 #retry{position:fixed;left:50%;top:44%;transform:translateX(-50%);padding:9px 16px;border-radius:8px;background:#000c}
+.row .txt{padding:4px 10px;line-height:1.5}
+#sync{position:fixed;right:12px;bottom:104px;padding:12px 14px;border-radius:10px;background:#12161df2;width:min(330px,86vw)}
+#sync .row{gap:8px;margin:4px 0}#sync .row span{width:34px}#sync .row button{padding:5px 12px;line-height:1.5}#sync output{flex:1;text-align:center}
+#sync p{margin:8px 0 0;font-size:12px;color:#aab3c0}#sync .link{background:none;color:var(--acc);padding:0;font-size:12px}
+#note{position:fixed;left:50%;top:60px;transform:translateX(-50%);padding:7px 14px;border-radius:8px;background:#000c}

@@ -29,21 +29,31 @@ impl AppPaths {
 pub struct Settings {
     /// 0.0 ~ 1.0
     pub volume: f64,
+    /// 소리를 늦추는 초(음수 = 앞당김). 스피커 탓이므로 모든 영상에 쓴다
+    pub audio_delay: f64,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: 1.0 }
+        Self { volume: 1.0, audio_delay: 0.0 }
     }
 }
 impl Settings {
     pub fn load(p: &AppPaths) -> Self {
         let mut s: Self = read(&p.settings());
         s.volume = if s.volume.is_finite() { s.volume.clamp(0.0, 1.0) } else { 1.0 };
+        s.audio_delay = delay(s.audio_delay, MAX_AUDIO_DELAY);
         s
     }
     pub fn save(&self, p: &AppPaths) -> std::io::Result<()> {
         write(&p.settings(), self)
     }
+}
+
+pub(crate) const MAX_AUDIO_DELAY: f64 = 5.0;
+pub(crate) const MAX_SUBTITLE_DELAY: f64 = 600.0;
+/// 쓸 수 있는 값으로. 여러 번 더해 생긴 0.30000000000000004 같은 꼬리도 뗀다
+pub(crate) fn delay(s: f64, max: f64) -> f64 {
+    if s.is_finite() { (s.clamp(-max, max) * 1000.0).round() / 1000.0 + 0.0 } else { 0.0 }
 }
 
 /// 저장하는 주소. 글자로 못 쓰는 파일 이름은 바이트 그대로 남긴다
@@ -103,6 +113,12 @@ struct Entry {
     position: f64,
     #[serde(default)]
     duration: Option<f64>,
+    /// 자막을 늦추는 초 — 파일 탓이므로 영상마다 기억한다
+    #[serde(default, skip_serializing_if = "is_zero")]
+    subtitle_delay: f64,
+}
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// 최근에 본 것(앞이 최신)과 보던 자리
@@ -130,17 +146,23 @@ impl History {
         write(&p.history(), self)
     }
     /// 맨 앞에 적는다. 끝까지 봤으면 자리는 0. 주소에 계정이 있으면 남기지 않는다
-    pub fn record(&mut self, m: &Media, position: f64, duration: Option<f64>) {
+    pub fn record(&mut self, m: &Media, position: f64, duration: Option<f64>, subtitle_delay: f64) {
         let Some(at) = Saved::new(m) else { return };
         self.entries.retain(|e| e.at != at);
         let position = if resumable(position, duration) { position } else { 0.0 };
-        self.entries.insert(0, Entry { at, position, duration });
+        self.entries.insert(0, Entry { at, position, duration, subtitle_delay });
         self.entries.truncate(KEEP);
+    }
+    fn find(&self, m: &Media) -> Option<&Entry> {
+        let at = Saved::new(m)?;
+        self.entries.iter().find(|e| e.at == at)
+    }
+    pub fn subtitle_delay(&self, m: &Media) -> f64 {
+        self.find(m).map_or(0.0, |e| delay(e.subtitle_delay, MAX_SUBTITLE_DELAY))
     }
     /// 이어서 볼 자리. 처음부터면 0
     pub fn resume(&self, m: &Media) -> f64 {
-        let at = Saved::new(m);
-        self.entries.iter().find(|e| Some(&e.at) == at.as_ref()).map_or(0.0, |e| if resumable(e.position, e.duration) { e.position } else { 0.0 })
+        self.find(m).map_or(0.0, |e| if resumable(e.position, e.duration) { e.position } else { 0.0 })
     }
     pub fn recent(&self, n: usize) -> Vec<Recent> {
         self.entries.iter().take(n).enumerate().map(|(index, e)| Recent { index, name: e.at.media().display_name(), position: e.position, duration: e.duration }).collect()
@@ -198,16 +220,17 @@ pub(crate) mod tests {
         let p = temp_paths("history");
         let mut h = History::load(&p);
         let (a, b) = (Media::file("/v/가.mkv"), Media::parse("https://h/b.mp4?t=1").unwrap());
-        h.record(&a, 60.0, Some(100.0));
-        h.record(&b, 97.0, Some(100.0)); // 거의 끝 → 처음부터
-        h.record(&Media::parse("rtsp://u:p@cam/1").unwrap(), 50.0, None); // 계정이 있어 남기지 않음
+        h.record(&a, 60.0, Some(100.0), -1.5);
+        h.record(&b, 97.0, Some(100.0), 0.0); // 거의 끝 → 처음부터
+        h.record(&Media::parse("rtsp://u:p@cam/1").unwrap(), 50.0, None, 0.0); // 계정이 있어 남기지 않음
         #[cfg(unix)]
         let odd = Media::file(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b"/v/\xbf\xb5.mkv".to_vec()));
         #[cfg(unix)]
-        h.record(&odd, 30.0, Some(100.0));
+        h.record(&odd, 30.0, Some(100.0), 0.0);
         h.save(&p).unwrap();
         let h = History::load(&p);
         assert_eq!((h.resume(&a), h.resume(&b), h.resume(&Media::file("/v/나.mkv"))), (60.0, 0.0, 0.0));
+        assert_eq!((h.subtitle_delay(&a), h.subtitle_delay(&b)), (-1.5, 0.0));
         #[cfg(unix)]
         {
             assert_eq!(h.resume(&odd), 30.0);
@@ -229,5 +252,6 @@ pub(crate) mod tests {
         assert!(p.settings().with_extension("json.bad").exists());
         std::fs::write(p.settings(), r#"{"volume": 7, "모르는것": 1}"#).unwrap();
         assert_eq!(Settings::load(&p).volume, 1.0);
+        assert_eq!((delay(0.1 + 0.2, 5.0), delay(-9.0, 5.0), delay(f64::NAN, 5.0)), (0.3, -5.0, 0.0));
     }
 }

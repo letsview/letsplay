@@ -1,3 +1,4 @@
+use crate::store::{delay, MAX_AUDIO_DELAY, MAX_SUBTITLE_DELAY};
 use crate::{AppPaths, History, Recent, Settings};
 use lp_core::*;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
@@ -14,7 +15,7 @@ pub enum Update {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum PlaylistUpdate {
-    Playlist { items: Vec<Item>, current: Option<usize>, volume: f64, live: bool },
+    Playlist { items: Vec<Item>, current: Option<usize>, volume: f64, live: bool, subtitle_delay: f64, audio_delay: f64 },
     /// 실시간이 끊겨 다시 연결하려고 기다린다
     Retry { attempt: u32, seconds: f64 },
 }
@@ -49,6 +50,8 @@ struct Inner {
     position: f64,
     duration: Option<f64>,
     saved_at: Instant,
+    /// 지금 영상의 자막을 늦추는 초
+    subtitle_delay: f64,
     /// 저장하지 않은 설정이 있나
     dirty: bool,
     pace: Pace,
@@ -120,6 +123,7 @@ impl Player {
             position: 0.0,
             duration: None,
             saved_at: Instant::now(),
+            subtitle_delay: 0.0,
             dirty: false,
             pace: PACE,
             live: None,
@@ -215,6 +219,20 @@ impl Player {
     pub fn track(&self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayError> {
         self.lock().engine()?.select_track(kind, id)
     }
+    /// 소리(모든 영상)나 자막(이 영상)을 늦추는 초. 음수 = 앞당김. 실제로 쓴 값을 돌려준다
+    pub fn delay(&self, kind: TrackKind, seconds: f64) -> Result<f64, PlayError> {
+        let mut g = self.lock();
+        let s = delay(seconds, if kind == TrackKind::Audio { MAX_AUDIO_DELAY } else { MAX_SUBTITLE_DELAY });
+        g.engine()?.set_delay(kind, s)?;
+        if kind == TrackKind::Audio {
+            g.settings.audio_delay = s;
+        } else {
+            g.subtitle_delay = s;
+            g.remember();
+        }
+        g.dirty = true;
+        Ok(s)
+    }
     pub fn volume(&self, volume: f64) -> Result<(), PlayError> {
         let mut g = self.lock();
         g.engine()?.set_volume(volume)?;
@@ -263,8 +281,15 @@ impl Inner {
         self.current = Some(index);
         (self.switching, self.played, self.position, self.duration) = (true, false, start, None);
         self.live = m.is_live().then(|| Live::new(self.pace));
+        self.subtitle_delay = self.history.subtitle_delay(&m);
         self.tell_list();
-        self.engine()?.open(&m, start)
+        let (sub, audio) = (self.subtitle_delay, self.settings.audio_delay);
+        let e = self.engine()?;
+        if e.capabilities().delay {
+            e.set_delay(TrackKind::Subtitle, sub)?;
+            e.set_delay(TrackKind::Audio, audio)?;
+        }
+        e.open(&m, start)
     }
     /// 실시간을 다시 연다
     fn reopen(&mut self) -> Result<(), PlayError> {
@@ -324,13 +349,13 @@ impl Inner {
     }
     fn tell_list(&self) {
         let items = self.list.iter().map(|m| Item { name: m.display_name() }).collect();
-        (self.notify)(Update::Playlist(PlaylistUpdate::Playlist { items, current: self.current, volume: self.settings.volume, live: self.live.is_some() }));
+        (self.notify)(Update::Playlist(PlaylistUpdate::Playlist { items, current: self.current, volume: self.settings.volume, live: self.live.is_some(), subtitle_delay: self.subtitle_delay, audio_delay: self.settings.audio_delay }));
     }
     /// 보던 자리를 적는다. 아직 열리지 않은 것은 적지 않는다
     fn remember(&mut self) {
         if let (Some(i), true) = (self.current, self.played) {
             let m = self.list[i].clone();
-            self.history.record(&m, self.position, self.duration);
+            self.history.record(&m, self.position, self.duration, self.subtitle_delay);
         }
     }
     fn save(&mut self) {
@@ -594,6 +619,30 @@ mod tests {
         assert!(!rx.try_iter().any(|u| retry(1)(&u)), "그만뒀는데 다시 연결함");
     }
 
+    /// 자막은 영상마다, 소리는 모든 영상에. 다시 켜도 남는다
+    #[test]
+    fn remembers_delays() {
+        let paths = temp_paths("delay");
+        let delays = |u: &Update| match u {
+            Update::Playlist(PlaylistUpdate::Playlist { items, subtitle_delay, audio_delay, .. }) if !items.is_empty() => Some((*subtitle_delay, *audio_delay)),
+            _ => None,
+        };
+        {
+            let (p, rx) = player(&paths);
+            p.open(vec![Media::file("/가.mp4")]).unwrap();
+            wait(&rx, "재생", state(State::Playing));
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(p.delay(TrackKind::Subtitle, 0.1 + 0.2).unwrap(), 0.3);
+            assert_eq!(p.delay(TrackKind::Audio, -0.15).unwrap(), -0.15);
+            p.open(vec![Media::file("/나.mp4")]).unwrap();
+            wait(&rx, "다른 영상", |u| delays(u) == Some((0.0, -0.15)));
+            p.save();
+        }
+        let (p, rx) = player(&paths);
+        p.open(vec![Media::file("/가.mp4")]).unwrap();
+        wait(&rx, "다시 켬", |u| delays(u) == Some((0.3, -0.15)));
+    }
+
     #[test]
     fn works_without_an_engine() {
         let p = Player::new(temp_paths("none"), |_| Err(PlayError::new(ErrorKind::Engine, "없음")), resolve(), Arc::new(|_| {}));
@@ -606,6 +655,6 @@ mod tests {
     fn updates_have_one_shape() {
         let j = |u| serde_json::to_string(&u).unwrap();
         assert_eq!(j(Update::Engine(Event::Position(1.5))), r#"{"type":"position","value":1.5}"#);
-        assert_eq!(j(Update::Playlist(PlaylistUpdate::Playlist { items: vec![], current: None, volume: 1.0, live: false })), r#"{"type":"playlist","value":{"items":[],"current":null,"volume":1.0,"live":false}}"#);
+        assert_eq!(j(Update::Playlist(PlaylistUpdate::Playlist { items: vec![], current: None, volume: 1.0, live: false, subtitle_delay: 0.0, audio_delay: 0.0 })), r#"{"type":"playlist","value":{"items":[],"current":null,"volume":1.0,"live":false,"subtitle_delay":0.0,"audio_delay":0.0}}"#);
     }
 }

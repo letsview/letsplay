@@ -52,10 +52,17 @@
     <span class="gap"></span>
     <label class="tr" hidden>소리 <select id="audio"></select></label>
     <label class="tr" hidden>자막 <select id="subtitle"></select></label>
+    <button id="sync-b" class="txt" title="자막·소리 싱크 맞추기" hidden>싱크</button>
     <select id="speed" title="배속"><option>0.5</option><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option><option>2</option></select>
     <input id="vol" type="range" min="0" max="100" value="100" aria-label="음량" title="음량 (↑ ↓)">
     <button id="menu" aria-label="재생 목록" title="재생 목록 (L)"><svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zM4 11h16v2H4zM4 16h10v2H4z"/></svg></button>
     <button id="full" aria-label="전체 화면" title="전체 화면 (F)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5v2H6v3zM15 4h5v5h-2V6h-3zM4 15h2v3h3v2H4zM18 15h2v5h-5v-2h3z"/></svg></button>
   </div>
 </footer>
+<div id="sync" hidden>
+  <div class="row" id="sy-subtitle"><span>자막</span><button aria-label="자막 빨리" title="0.1초 빨리 (Z)">빨리</button><output></output><button aria-label="자막 늦게" title="0.1초 늦게 (X)">늦게</button></div>
+  <div class="row" id="sy-audio"><span>소리</span><button aria-label="소리 빨리" title="0.05초 빨리">빨리</button><output></output><button aria-label="소리 늦게" title="0.05초 늦게">늦게</button></div>
+  <p>자막은 이 영상에만, 소리는 모든 영상에 적용됩니다. <button id="sy-reset" class="link">모두 처음으로</button></p>
+</div>
+<div id="note" role="status" hidden></div>
 <script type="module" src="app.js"></script>
