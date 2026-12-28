@@ -1,0 +1,217 @@
+use lp_core::{Location, Media};
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// OS 마다 다른 저장 위치. 앱이 정해서 넣어 준다
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    pub config: PathBuf,
+    pub data: PathBuf,
+}
+impl AppPaths {
+    fn settings(&self) -> PathBuf {
+        self.config.join("settings.json")
+    }
+    fn history(&self) -> PathBuf {
+        self.data.join("history.json")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// 0.0 ~ 1.0
+    pub volume: f64,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self { volume: 1.0 }
+    }
+}
+impl Settings {
+    pub fn load(p: &AppPaths) -> Self {
+        let mut s: Self = read(&p.settings());
+        s.volume = if s.volume.is_finite() { s.volume.clamp(0.0, 1.0) } else { 1.0 };
+        s
+    }
+    pub fn save(&self, p: &AppPaths) -> std::io::Result<()> {
+        write(&p.settings(), self)
+    }
+}
+
+/// 저장하는 주소. 글자로 못 쓰는 파일 이름은 바이트 그대로 남긴다
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Saved {
+    File(PathBuf),
+    #[cfg(unix)]
+    FileBytes(Vec<u8>),
+    Http(String),
+    Rtsp(String),
+}
+impl Saved {
+    fn new(m: &Media) -> Option<Self> {
+        Some(match &m.location {
+            _ if m.has_credentials() => return None,
+            Location::File(p) => {
+                let p = std::path::absolute(p).ok()?;
+                match p.to_str() {
+                    Some(_) => Self::File(p),
+                    #[cfg(unix)]
+                    None => Self::FileBytes(std::os::unix::ffi::OsStringExt::into_vec(p.into_os_string())),
+                    #[cfg(not(unix))]
+                    None => return None,
+                }
+            }
+            Location::Http(u) => Self::Http(u.clone()),
+            Location::Rtsp(u) => Self::Rtsp(u.clone()),
+        })
+    }
+    fn media(&self) -> Media {
+        let location = match self {
+            Self::File(p) => Location::File(p.clone()),
+            #[cfg(unix)]
+            Self::FileBytes(b) => Location::File(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b.clone()).into()),
+            Self::Http(u) => Location::Http(u.clone()),
+            Self::Rtsp(u) => Location::Rtsp(u.clone()),
+        };
+        Media { location, headers: vec![] }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Entry {
+    at: Saved,
+    #[serde(default)]
+    position: f64,
+    #[serde(default)]
+    duration: Option<f64>,
+}
+
+/// 최근에 본 것(앞이 최신)과 보던 자리
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct History {
+    entries: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Recent {
+    pub index: usize,
+    pub name: String,
+    pub position: f64,
+    pub duration: Option<f64>,
+}
+
+const KEEP: usize = 200;
+
+impl History {
+    pub fn load(p: &AppPaths) -> Self {
+        read(&p.history())
+    }
+    pub fn save(&self, p: &AppPaths) -> std::io::Result<()> {
+        write(&p.history(), self)
+    }
+    /// 맨 앞에 적는다. 끝까지 봤으면 자리는 0. 주소에 계정이 있으면 남기지 않는다
+    pub fn record(&mut self, m: &Media, position: f64, duration: Option<f64>) {
+        let Some(at) = Saved::new(m) else { return };
+        self.entries.retain(|e| e.at != at);
+        let position = if resumable(position, duration) { position } else { 0.0 };
+        self.entries.insert(0, Entry { at, position, duration });
+        self.entries.truncate(KEEP);
+    }
+    /// 이어서 볼 자리. 처음부터면 0
+    pub fn resume(&self, m: &Media) -> f64 {
+        let at = Saved::new(m);
+        self.entries.iter().find(|e| Some(&e.at) == at.as_ref()).map_or(0.0, |e| if resumable(e.position, e.duration) { e.position } else { 0.0 })
+    }
+    pub fn recent(&self, n: usize) -> Vec<Recent> {
+        self.entries.iter().take(n).enumerate().map(|(index, e)| Recent { index, name: e.at.media().display_name(), position: e.position, duration: e.duration }).collect()
+    }
+    pub fn media(&self, index: usize) -> Option<Media> {
+        self.entries.get(index).map(|e| e.at.media())
+    }
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+/// 앞 5 초와 끝 5%(길어도 30 초 전)는 이어보지 않는다. 길이를 모르면(실시간) 이어볼 자리가 없다
+fn resumable(position: f64, duration: Option<f64>) -> bool {
+    duration.is_some_and(|d| position.is_finite() && position >= 5.0 && position < d - (d * 0.05).min(30.0))
+}
+
+/// 없으면 기본값. 깨졌으면 옆에 남겨 두고 기본값으로 — 앱이 못 켜지는 것보다 낫다
+fn read<T: Default + for<'a> Deserialize<'a>>(p: &Path) -> T {
+    let Ok(b) = std::fs::read(p) else { return T::default() };
+    serde_json::from_slice(&b).unwrap_or_else(|e| {
+        eprintln!("{}: 읽을 수 없어 새로 시작함({e})", p.display());
+        let _ = std::fs::rename(p, p.with_extension("json.bad"));
+        T::default()
+    })
+}
+
+/// 다 쓴 뒤 바꿔치기한다 — 쓰다 꺼져도 앞의 것이 남는다. 본 것의 기록이라 본인만 읽게 한다
+fn write<T: Serialize>(p: &Path, v: &T) -> std::io::Result<()> {
+    std::fs::create_dir_all(p.parent().unwrap_or(Path::new(".")))?;
+    let tmp = p.with_extension("json.tmp");
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let mut f = o.open(&tmp)?;
+    f.write_all(&serde_json::to_vec_pretty(v)?)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, p)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub fn temp_paths(name: &str) -> AppPaths {
+        let d = std::env::temp_dir().join(format!("lp-session-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        AppPaths { config: d.join("config"), data: d.join("data") }
+    }
+
+    #[test]
+    fn remembers_where_you_were() {
+        let p = temp_paths("history");
+        let mut h = History::load(&p);
+        let (a, b) = (Media::file("/v/가.mkv"), Media::parse("https://h/b.mp4?t=1").unwrap());
+        h.record(&a, 60.0, Some(100.0));
+        h.record(&b, 97.0, Some(100.0)); // 거의 끝 → 처음부터
+        h.record(&Media::parse("rtsp://u:p@cam/1").unwrap(), 50.0, None); // 계정이 있어 남기지 않음
+        #[cfg(unix)]
+        let odd = Media::file(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b"/v/\xbf\xb5.mkv".to_vec()));
+        #[cfg(unix)]
+        h.record(&odd, 30.0, Some(100.0));
+        h.save(&p).unwrap();
+        let h = History::load(&p);
+        assert_eq!((h.resume(&a), h.resume(&b), h.resume(&Media::file("/v/나.mkv"))), (60.0, 0.0, 0.0));
+        #[cfg(unix)]
+        {
+            assert_eq!(h.resume(&odd), 30.0);
+            assert!(h.media(0).unwrap() == odd);
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(p.history()).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let names: Vec<_> = h.recent(9).into_iter().map(|r| r.name).collect();
+        assert_eq!(&names[names.len() - 2..], ["https://h/b.mp4", "가.mkv"]);
+        assert!(!std::fs::read_to_string(p.history()).unwrap().contains("u:p"));
+    }
+
+    #[test]
+    fn survives_broken_files() {
+        let p = temp_paths("broken");
+        std::fs::create_dir_all(&p.config).unwrap();
+        std::fs::write(p.settings(), "{깨짐").unwrap();
+        assert_eq!(Settings::load(&p), Settings::default());
+        assert!(p.settings().with_extension("json.bad").exists());
+        std::fs::write(p.settings(), r#"{"volume": 7, "모르는것": 1}"#).unwrap();
+        assert_eq!(Settings::load(&p).volume, 1.0);
+    }
+}

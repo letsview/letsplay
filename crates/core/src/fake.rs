@@ -25,6 +25,7 @@ impl FrameStream for Frames {
     }
 }
 
+/// 이름에 "없는" 이 든 것은 열지 못한다
 pub struct FakeEngine {
     s: Arc<Mutex<Shared>>,
     sink: EventSink,
@@ -79,9 +80,9 @@ impl MediaEngine for FakeEngine {
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
     }
-    fn open(&mut self, media: &Media) -> Result<(), PlayError> {
+    fn open(&mut self, media: &Media, start: f64) -> Result<(), PlayError> {
         (self.sink)(Event::State(State::Opening));
-        if media.uri().contains("없는") {
+        if media.display_name().contains("없는") {
             (self.sink)(Event::Error(PlayError::new(ErrorKind::Open, "파일이 없음")));
             (self.sink)(Event::State(State::Idle));
             return Ok(());
@@ -90,7 +91,7 @@ impl MediaEngine for FakeEngine {
         (self.sink)(Event::Video(VideoInfo { width: 16, height: 9, hardware: None }));
         (self.sink)(Event::State(State::Playing));
         let mut g = self.s.lock().unwrap();
-        (g.open, g.paused, g.pos) = (true, false, 0.0);
+        (g.open, g.paused, g.pos) = (true, false, start);
         Ok(())
     }
     fn stop(&mut self) -> Result<(), PlayError> {

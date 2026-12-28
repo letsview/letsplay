@@ -9,6 +9,7 @@ edition = "2021"
 [workspace.dependencies]
 lp-core = { path = "crates/core" }
 lp-render-gl = { path = "crates/render-gl" }
+lp-session = { path = "crates/session" }
 lp-engine-mpv = { path = "crates/engine-mpv" }
 lp-engine-ffmpeg = { path = "crates/engine-ffmpeg" }
 lp-platform-linux = { path = "crates/platform-linux" }

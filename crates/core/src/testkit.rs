@@ -49,14 +49,14 @@ pub fn conformance(make: impl Fn(EventSink) -> Box<dyn MediaEngine>, good: &Medi
     assert!(e.take_video().is_none(), "영상 출력을 두 번 줌");
 
     // 없는 파일: 실패를 알리고, 그 뒤에도 쓸 수 있다
-    e.open(missing).unwrap();
+    e.open(missing, 0.0).unwrap();
     match log.wait("오류", |e| matches!(e, Event::Error(_))) {
         Event::Error(err) => assert!(matches!(err.kind, ErrorKind::Open | ErrorKind::Format), "{err:?}"),
         _ => unreachable!(),
     }
     log.state(State::Idle);
 
-    e.open(good).unwrap();
+    e.open(good, 0.0).unwrap();
     log.state(State::Opening);
     log.state(State::Playing);
     log.position_from(0.3);
@@ -91,8 +91,15 @@ pub fn conformance(make: impl Fn(EventSink) -> Box<dyn MediaEngine>, good: &Medi
     assert_eq!(e.select_track(TrackKind::Subtitle, None).is_ok(), caps.tracks);
 
     log.state(State::Ended);
+    // 중간부터 열기(이어보기)
+    if caps.seek {
+        e.open(good, 1.0).unwrap();
+        log.state(State::Playing);
+        let p = log.position_from(0.0);
+        assert!((0.8..1.6).contains(&p), "1초부터 열었는데 {p}");
+    }
     // 끝난 뒤 다시 열기, 재생 중 그만두기
-    e.open(good).unwrap();
+    e.open(good, 0.0).unwrap();
     log.state(State::Playing);
     e.stop().unwrap();
     log.state(State::Idle);
@@ -101,7 +108,7 @@ pub fn conformance(make: impl Fn(EventSink) -> Box<dyn MediaEngine>, good: &Medi
         assert!(f.current().is_none(), "그만뒀는데 마지막 그림이 남음");
     }
     // 재생 중에 버려도 멈추거나 죽지 않는다
-    e.open(good).unwrap();
+    e.open(good, 0.0).unwrap();
     log.state(State::Playing);
     let t = Instant::now();
     drop(e);

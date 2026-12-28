@@ -103,7 +103,7 @@ impl MediaEngine for FfmpegEngine {
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
     }
-    fn open(&mut self, media: &Media) -> Result<(), PlayError> {
+    fn open(&mut self, media: &Media, _start: f64) -> Result<(), PlayError> {
         self.tell(true, |c| (c.next, c.paused) = (Some(media.clone()), false));
         Ok(())
     }
@@ -160,11 +160,10 @@ fn work(s: &Shared, sink: &EventSink) {
 
 fn play(s: &Shared, sink: &EventSink, media: &Media) -> Result<(), PlayError> {
     let bad = |_| PlayError::new(ErrorKind::BadAddress, "쓸 수 없는 글자가 있음");
-    let uri = match &media.location {
-        // file: 을 붙여 "이름:…" 꼴 파일을 다른 방식으로 읽지 않게
-        Location::File(p) => format!("file:{}", std::path::absolute(p).map_err(|e| PlayError::new(ErrorKind::Open, e.to_string()))?.to_string_lossy()),
-        _ => media.uri(),
-    };
+    let mut uri = media.address()?;
+    if matches!(media.location, Location::File(_)) {
+        uri.splice(0..0, *b"file:"); // "이름:…" 꼴 파일을 다른 방식으로 읽지 않게
+    }
     let headers: String = media.headers.iter().map(|(k, v)| format!("{}: {}\r\n", k.replace(['\r', '\n'], ""), v.replace(['\r', '\n'], ""))).collect();
     let (uri, headers) = (CString::new(uri).map_err(bad)?, CString::new(headers).map_err(bad)?);
     let mut p = std::ptr::null_mut();
@@ -251,7 +250,7 @@ mod tests {
     fn ffmpeg_conforms() {
         let dir = std::env::temp_dir().join(format!("lp-ff-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let clip = dir.join("영상: 1.y4m");
+        let clip = dir.join(odd_name(".y4m"));
         std::fs::write(&clip, y4m(64, 36, 75)).unwrap();
         testkit::conformance(|s| Box::new(FfmpegEngine::new(s).unwrap()), &Media::file(&clip), &Media::file(dir.join("없는.mp4")));
         std::fs::remove_dir_all(dir).unwrap();
@@ -265,5 +264,15 @@ mod tests {
             b.resize(b.len() + w * h / 2, 128);
         }
         b
+    }
+
+    /// 리눅스는 UTF-8 이 아닌 이름(EUC-KR "영상")으로 — 엔진까지 그대로 가는지 본다
+    fn odd_name(ext: &str) -> std::ffi::OsString {
+        #[cfg(unix)]
+        let mut n: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(b"a: \xbf\xb5\xbb\xf3".to_vec());
+        #[cfg(not(unix))]
+        let mut n: std::ffi::OsString = "영상 1".into();
+        n.push(ext);
+        n
     }
 }

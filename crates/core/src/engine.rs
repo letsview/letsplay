@@ -8,8 +8,8 @@ pub trait MediaEngine: Send {
     /// 영상이 나오는 곳. 한 번만 꺼낼 수 있다
     fn take_video(&mut self) -> Option<VideoOutput>;
 
-    /// 열고 바로 재생한다. 재생 중이던 것은 닫는다
-    fn open(&mut self, media: &Media) -> Result<(), PlayError>;
+    /// 열고 `start` 초부터 바로 재생한다. 재생 중이던 것은 닫는다. 탐색할 수 없는 엔진은 처음부터 재생한다
+    fn open(&mut self, media: &Media, start: f64) -> Result<(), PlayError>;
     fn stop(&mut self) -> Result<(), PlayError>;
     fn set_paused(&mut self, paused: bool) -> Result<(), PlayError>;
     /// 처음부터 센 초

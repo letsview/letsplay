@@ -14,13 +14,12 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 lp-core.workspace = true
 lp-render-gl.workspace = true
+lp-session.workspace = true
 lp-engine-mpv.workspace = true
 lp-engine-ffmpeg = { workspace = true, optional = true }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"] }
 serde.workspace = true
-serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 lp-platform-linux.workspace = true
-gtk = "0.18"

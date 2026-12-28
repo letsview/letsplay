@@ -1,0 +1,10 @@
+[package]
+name = "lp-session"
+version.workspace = true
+edition.workspace = true
+
+# 엔진·플랫폼·Tauri 를 모른다
+[dependencies]
+lp-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,21 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! 어떤 엔진과 플랫폼을 쓸지는 여기서만 정한다. 나머지는 lp-core 의 트레이트로만 다룬다.
+//! 엔진을 고르고, 플랫폼을 붙이고, 화면의 명령을 Player 로 넘긴다. 동작은 lp-session 에 있다.
+mod platform;
+
 use lp_core::*;
-use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager, State as Tauri};
+use lp_session::*;
+use std::ffi::OsString;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, LazyLock};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State as Tauri, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
-
-/// 엔진을 못 켜면 이유를 갖고 있다가 화면에 보인다
-struct Player(Mutex<Result<Box<dyn MediaEngine>, PlayError>>);
-
-impl Player {
-    fn with<T>(&self, f: impl FnOnce(&mut dyn MediaEngine) -> Result<T, PlayError>) -> Result<T, PlayError> {
-        match &mut *self.0.lock().unwrap() {
-            Ok(e) => f(e.as_mut()),
-            Err(e) => Err(e.clone()),
-        }
-    }
-}
 
 fn make_engine(sink: EventSink) -> Result<Box<dyn MediaEngine>, PlayError> {
     match std::env::var("LETSPLAY_ENGINE").as_deref() {
@@ -28,123 +21,159 @@ fn make_engine(sink: EventSink) -> Result<Box<dyn MediaEngine>, PlayError> {
 }
 
 fn log(m: impl FnOnce() -> String) {
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("LETSPLAY_LOG").is_some());
+    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("LETSPLAY_LOG").is_some());
     if *ON {
         eprintln!("[lp] {}", m());
     }
 }
 
+/// 명령줄이나 끌어다 놓기로 받은 것. 주소처럼 보이면 주소, 아니면 파일(글자로 바꾸지 않는다)
+fn from_os(list: impl IntoIterator<Item = OsString>) -> Vec<Media> {
+    list.into_iter()
+        .filter_map(|a| match a.to_str() {
+            Some(s) if s.contains("://") => Media::parse(s).map_err(|e| eprintln!("{e}")).ok(),
+            _ => Some(Media::file(a)),
+        })
+        .collect()
+}
+
 // ── 명령: 모두 (async) — mpv 를 화면 스레드에서 기다리면 그리기와 서로 막힐 수 있다
+type P<'a> = Tauri<'a, Player>;
+type Done = Result<(), PlayError>;
 
 #[derive(serde::Serialize)]
 struct Info {
     engine: &'static str,
     capabilities: Capabilities,
-    /// 명령줄로 받은 파일이나 주소
-    initial: Option<String>,
+}
+/// 화면이 준비되면 한 번 부른다. 명령줄로 받은 것은 그때 연다
+#[tauri::command(async)]
+fn player_ready(p: P) -> Result<Info, PlayError> {
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    let (engine, capabilities) = p.info()?;
+    p.refresh();
+    let mut r = Ok(());
+    FIRST.call_once(|| r = p.open(from_os(std::env::args_os().skip(1))));
+    r.map(|_| Info { engine, capabilities })
+}
+#[tauri::command(async)]
+fn player_open_address(p: P, input: String) -> Done {
+    p.open(vec![Media::parse(&input)?])
+}
+#[tauri::command(async)]
+fn player_pick(app: AppHandle, p: P, add: bool) -> Done {
+    const MEDIA: &[&str] = &["mp4", "mkv", "webm", "mov", "avi", "ts", "m2ts", "mts", "mpg", "mpeg", "m4v", "wmv", "flv", "ogv", "3gp", "mp3", "flac", "m4a", "ogg", "opus", "wav"];
+    let picked = app.dialog().file().add_filter("영상·음악", MEDIA).add_filter("모든 파일", &["*"]).blocking_pick_files().unwrap_or_default();
+    let list = picked.into_iter().filter_map(|f| f.into_path().ok()).map(Media::file).collect();
+    if add { p.enqueue(list) } else { p.open(list) }
+}
+#[tauri::command(async)]
+fn player_play(p: P, index: usize) -> Done {
+    p.play(index)
+}
+#[tauri::command(async)]
+fn player_step(p: P, by: isize) -> Done {
+    p.step(by)
+}
+#[tauri::command(async)]
+fn player_stop(p: P) -> Done {
+    p.stop()
+}
+#[tauri::command(async)]
+fn player_pause(p: P, paused: bool) -> Done {
+    p.pause(paused)
+}
+#[tauri::command(async)]
+fn player_seek(p: P, seconds: f64) -> Done {
+    p.seek(seconds)
+}
+#[tauri::command(async)]
+fn player_volume(p: P, volume: f64) -> Done {
+    p.volume(volume)
+}
+#[tauri::command(async)]
+fn player_speed(p: P, speed: f64) -> Done {
+    p.speed(speed)
+}
+#[tauri::command(async)]
+fn player_track(p: P, kind: TrackKind, id: Option<i64>) -> Done {
+    p.track(kind, id)
+}
+#[tauri::command(async)]
+fn recent_list(p: P) -> Vec<Recent> {
+    p.recent(8)
+}
+#[tauri::command(async)]
+fn recent_open(p: P, index: usize) -> Done {
+    p.open_recent(index)
+}
+#[tauri::command(async)]
+fn recent_clear(p: P) {
+    p.clear_recent()
 }
 
-#[tauri::command(async)]
-fn player_info(p: Tauri<Player>) -> Result<Info, PlayError> {
-    p.with(|e| Ok(Info { engine: e.name(), capabilities: e.capabilities(), initial: std::env::args().nth(1) }))
-}
-
-/// 화면에 보일 이름을 돌려준다(주소 안의 비밀번호는 뺀 것)
-#[tauri::command(async)]
-fn player_open(p: Tauri<Player>, input: String) -> Result<String, PlayError> {
-    let m = Media::parse(&input)?;
-    log(|| format!("열기 {m:?}"));
-    p.with(|e| e.open(&m))?;
-    Ok(m.display_name())
-}
-
-#[tauri::command(async)]
-fn player_stop(p: Tauri<Player>) -> Result<(), PlayError> {
-    p.with(|e| e.stop())
-}
-#[tauri::command(async)]
-fn player_pause(p: Tauri<Player>, paused: bool) -> Result<(), PlayError> {
-    p.with(|e| e.set_paused(paused))
-}
-#[tauri::command(async)]
-fn player_seek(p: Tauri<Player>, seconds: f64) -> Result<(), PlayError> {
-    p.with(|e| e.seek(seconds))
-}
-#[tauri::command(async)]
-fn player_volume(p: Tauri<Player>, volume: f64) -> Result<(), PlayError> {
-    p.with(|e| e.set_volume(volume))
-}
-#[tauri::command(async)]
-fn player_speed(p: Tauri<Player>, speed: f64) -> Result<(), PlayError> {
-    p.with(|e| e.set_speed(speed))
-}
-#[tauri::command(async)]
-fn player_track(p: Tauri<Player>, kind: TrackKind, id: Option<i64>) -> Result<(), PlayError> {
-    p.with(|e| e.select_track(kind, id))
-}
-
-#[tauri::command(async)]
-fn pick_file(app: AppHandle) -> Option<String> {
-    const VIDEO: &[&str] = &["mp4", "mkv", "webm", "mov", "avi", "ts", "m2ts", "mts", "mpg", "mpeg", "m4v", "wmv", "flv", "ogv", "3gp", "mp3", "flac", "m4a", "ogg", "opus", "wav"];
-    let f = app.dialog().file().add_filter("영상·음악", VIDEO).add_filter("모든 파일", &["*"]).blocking_pick_file()?;
-    Some(f.into_path().ok()?.to_string_lossy().into_owned())
-}
-
-#[cfg(target_os = "linux")]
-fn attach_video(w: &tauri::WebviewWindow, out: VideoOutput) -> Result<(), String> {
-    use gtk::prelude::*;
-    let renderer: Box<dyn FrameRenderer> = match out {
-        VideoOutput::Renderer(r) => r,
-        VideoOutput::Frames(f) => Box::new(lp_render_gl::GlFrameRenderer::new(f)),
-    };
-    // 웹 화면은 tauri 가 창에 넣어 둔 상자의 마지막 자식이다
-    let ui = w.default_vbox().map_err(|e| e.to_string())?.children().pop().ok_or("웹 화면이 없음")?;
-    let surface = lp_platform_linux::GtkVideoSurface::install(&ui)?;
-    surface.attach(renderer)?;
-    let n = surface.draw_counter();
-    std::thread::spawn(move || loop {
-        let a = n.load(std::sync::atomic::Ordering::Relaxed);
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        let d = n.load(std::sync::atomic::Ordering::Relaxed) - a;
-        if d > 0 {
-            log(|| format!("그리기 {d}/초"));
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let h = app.handle().clone();
+    let paths = AppPaths { config: app.path().app_config_dir()?, data: app.path().app_data_dir()? };
+    let player = Player::new(
+        paths,
+        make_engine,
+        Arc::new(move |u| {
+            if !matches!(u, Update::Engine(Event::Position(_))) {
+                log(|| format!("{u:?}"));
+            }
+            let _ = h.emit("player", &u);
+        }),
+    );
+    if let Some(v) = player.take_video() {
+        let renderer = match v {
+            VideoOutput::Renderer(r) => r,
+            VideoOutput::Frames(f) => Box::new(lp_render_gl::GlFrameRenderer::new(f)),
+        };
+        match platform::attach_video(&app.get_webview_window("main").ok_or("창이 없음")?, renderer) {
+            Ok(n) => {
+                std::thread::spawn(move || loop {
+                    let before = n.load(Ordering::Relaxed);
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    let d = n.load(Ordering::Relaxed) - before;
+                    if d > 0 {
+                        log(|| format!("그리기 {d}/초"));
+                    }
+                });
+            }
+            Err(m) => player.disable(PlayError::new(ErrorKind::Engine, m)),
         }
-    });
-    Box::leak(Box::new(surface)); // 창과 함께 산다
+    }
+    if let Err(e) = player.info() {
+        eprintln!("재생 엔진: {e}");
+    }
+    app.manage(player);
     Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn attach_video(_: &tauri::WebviewWindow, _: VideoOutput) -> Result<(), String> {
-    Err("이 OS 의 영상 화면은 아직 없음".into())
 }
 
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![player_info, player_open, player_stop, player_pause, player_seek, player_volume, player_speed, player_track, pick_file])
-        .setup(|app| {
-            let h = app.handle().clone();
-            let mut engine = make_engine(Arc::new(move |e: Event| {
-                if !matches!(e, Event::Position(_)) {
-                    log(|| format!("{e:?}"));
-                }
-                let _ = h.emit("player", &e);
-            }));
-            if let Ok(e) = &mut engine {
-                let w = app.get_webview_window("main").ok_or("창이 없음")?;
-                if let Some(v) = e.take_video() {
-                    if let Err(m) = attach_video(&w, v) {
-                        engine = Err(PlayError::new(ErrorKind::Engine, m));
+        .invoke_handler(tauri::generate_handler![
+            player_ready, player_open_address, player_pick, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_track, recent_list, recent_open, recent_clear
+        ])
+        .setup(setup)
+        // 끌어다 놓은 파일은 여기서 받는다 — 화면(JS)을 거치면 글자로 바뀐다
+        .on_window_event(|w, e| {
+            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = e {
+                let (app, list) = (w.app_handle().clone(), from_os(platform::dropped_paths(paths).into_iter().map(Into::into)));
+                std::thread::spawn(move || {
+                    if let Err(e) = app.state::<Player>().open(list) {
+                        let _ = app.emit("player", Update::Engine(Event::Error(e)));
                     }
-                }
+                });
             }
-            if let Err(e) = &engine {
-                eprintln!("재생 엔진: {e}");
-            }
-            app.manage(Player(Mutex::new(engine)));
-            Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("앱을 켜지 못함");
+        .build(tauri::generate_context!())
+        .expect("앱을 켜지 못함")
+        .run(|app, e| {
+            if let RunEvent::Exit = e {
+                app.state::<Player>().save();
+            }
+        });
 }

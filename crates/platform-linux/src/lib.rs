@@ -8,7 +8,8 @@ use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 pub struct GtkVideoSurface {
     area: gtk::GLArea,
@@ -19,6 +20,39 @@ pub struct GtkVideoSurface {
 struct Slot {
     renderer: Option<Box<dyn FrameRenderer>>,
     gl: Option<GlLoader>,
+}
+
+static DROPPED: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
+
+/// 웹 화면(wry)은 끌어온 경로를 글자로 바꿔, UTF-8 이 아닌 이름이 깨진다. 같은 것을 여기서도 받아 둔다
+fn watch_drops(ui: &gtk::Widget) {
+    ui.connect_drag_data_received(|_, _, _, _, data, _, _| {
+        let uris = data.uris();
+        if !uris.is_empty() {
+            *DROPPED.lock().unwrap() = uris.iter().map(|u| from_uri(u)).collect();
+        }
+    });
+}
+/// 파일이 아닌 것(웹 주소)은 그대로 둔다
+fn from_uri(uri: &str) -> PathBuf {
+    glib::filename_from_uri(uri).map_or_else(|_| uri.into(), |(p, _)| p)
+}
+/// 놓은 것의 원래 경로. `seen` 은 웹 화면이 알려 준 것
+pub fn dropped_paths(seen: &[PathBuf]) -> Vec<PathBuf> {
+    let d = std::mem::take(&mut *DROPPED.lock().unwrap());
+    if d.len() == seen.len() { d } else { seen.to_vec() }
+}
+
+/// 창에 영상 화면을 붙인다. `content` 는 웹 화면이 든 상자. 돌려주는 것은 그린 횟수(측정용)
+pub fn attach(content: &gtk::Box, renderer: Box<dyn FrameRenderer>) -> Result<Arc<AtomicU64>, String> {
+    let ui = content.children().pop().ok_or("웹 화면이 없음")?;
+    watch_drops(&ui);
+    let surface = GtkVideoSurface::install(&ui)?;
+    surface.attach(renderer)?;
+    let n = surface.draw_counter();
+    // 창이 사라질 때까지 산다. 그래픽 자원은 창이 닫힐 때(unrealize) 놓는다
+    std::mem::forget(surface);
+    Ok(n)
 }
 
 impl GtkVideoSurface {
@@ -181,5 +215,20 @@ impl GlLoader {
                 std::mem::transmute::<*const c_void, unsafe extern "C" fn(c_uint)>(clear)(0x4000);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_names_keep_their_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        assert_eq!(from_uri("file:///a/%BF%B5%20%BB%F3.mkv").as_os_str().as_bytes(), b"/a/\xbf\xb5 \xbb\xf3.mkv");
+        assert_eq!(from_uri("https://h/v.mp4"), PathBuf::from("https://h/v.mp4"));
+        *DROPPED.lock().unwrap() = vec!["/a".into()];
+        assert_eq!(dropped_paths(&["/x".into()]), [PathBuf::from("/a")]);
+        assert_eq!(dropped_paths(&["/x".into()]), [PathBuf::from("/x")]);
     }
 }

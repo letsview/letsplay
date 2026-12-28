@@ -43,11 +43,23 @@ impl Media {
         Ok(Self { location, headers: vec![] })
     }
 
-    /// 엔진에 넘길 주소
-    pub fn uri(&self) -> String {
+    /// 엔진(C 라이브러리)에 넘길 주소. 파일은 절대 경로로 —
+    /// "-"(표준 입력)나 "이름://" 꼴 파일 이름을 엔진이 달리 읽지 않게.
+    /// 글자로 바꾸지 않는다: 리눅스 파일 이름은 UTF-8 이 아닐 수 있다(옛 EUC-KR 파일).
+    pub fn address(&self) -> Result<Vec<u8>, PlayError> {
         match &self.location {
-            Location::File(p) => p.to_string_lossy().into_owned(),
-            Location::Http(u) | Location::Rtsp(u) => u.clone(),
+            Location::File(p) => native(&std::path::absolute(p).map_err(|e| PlayError::new(ErrorKind::Open, e.to_string()))?),
+            Location::Http(u) | Location::Rtsp(u) => Ok(u.clone().into_bytes()),
+        }
+    }
+
+    /// 주소에 계정이 들어 있나 — 있으면 디스크에 남기지 않는다
+    pub fn has_credentials(&self) -> bool {
+        match &self.location {
+            Location::File(_) => false,
+            Location::Http(u) | Location::Rtsp(u) => {
+                !self.headers.is_empty() || u.split_once("://").is_some_and(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or("").contains('@'))
+            }
         }
     }
 
@@ -58,7 +70,7 @@ impl Media {
     /// 화면과 로그에 쓰는 이름 — 주소 안의 계정과 질의(토큰)는 뺀다
     pub fn display_name(&self) -> String {
         match &self.location {
-            Location::File(p) => p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned(),
+            Location::File(p) => readable(p.file_name().unwrap_or(p.as_os_str())),
             Location::Http(u) | Location::Rtsp(u) => {
                 let (scheme, rest) = u.split_once("://").unwrap_or(("", u));
                 let rest = rest.split(['?', '#']).next().unwrap_or("");
@@ -71,6 +83,29 @@ impl Media {
             }
         }
     }
+}
+
+/// 보여 주기 위한 이름. UTF-8 이 아니면 EUC-KR(CP949)로 읽어 본다
+fn readable(n: &std::ffi::OsStr) -> String {
+    #[cfg(unix)]
+    if n.to_str().is_none() {
+        let (s, _, bad) = encoding_rs::EUC_KR.decode(std::os::unix::ffi::OsStrExt::as_bytes(n));
+        if !bad {
+            return s.into_owned();
+        }
+    }
+    n.to_string_lossy().into_owned()
+}
+
+#[cfg(unix)]
+fn native(p: &std::path::Path) -> Result<Vec<u8>, PlayError> {
+    use std::os::unix::ffi::OsStrExt;
+    Ok(p.as_os_str().as_bytes().to_vec())
+}
+/// Windows 의 mpv·FFmpeg 은 UTF-8 을 받는다
+#[cfg(not(unix))]
+fn native(p: &std::path::Path) -> Result<Vec<u8>, PlayError> {
+    p.to_str().map(|s| s.as_bytes().to_vec()).ok_or_else(|| PlayError::new(ErrorKind::BadAddress, "읽을 수 없는 파일 이름"))
 }
 
 // 비밀번호와 헤더가 로그로 새지 않게
@@ -133,6 +168,18 @@ mod tests {
         assert_eq!(m.display_name(), "rtsp://cam:554/live");
         let d = format!("{m:?}");
         assert!(!d.contains("p@ss") && !d.contains("abc") && !d.contains("zzz"), "{d}");
-        assert_eq!(m.uri(), "rtsp://admin:p@ss@cam:554/live?token=abc");
+        assert_eq!(m.address().unwrap(), b"rtsp://admin:p@ss@cam:554/live?token=abc");
+        assert!(m.has_credentials() && !Media::parse("https://h/a@b.mp4").unwrap().has_credentials());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_names_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let raw = b"/tmp/\xbf\xb5\xbb\xf3.mkv".to_vec(); // EUC-KR "영상"
+        let m = Media::file(std::ffi::OsString::from_vec(raw.clone()));
+        assert_eq!((m.address().unwrap(), m.display_name().as_str()), (raw, "영상.mkv"));
+        assert_eq!(Media::file(std::ffi::OsString::from_vec(b"/a/\xff\xff".to_vec())).display_name(), "\u{fffd}\u{fffd}");
+        assert!(Media::file("-").address().unwrap().starts_with(b"/"));
     }
 }

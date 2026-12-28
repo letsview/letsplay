@@ -7,7 +7,7 @@ body.empty{background:#12161d}
 header,footer{position:fixed;left:0;right:0;padding:12px 16px;transition:opacity .2s}
 #top{top:0;display:flex;gap:12px;background:linear-gradient(#000b,#0000)}
 #title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#info{color:var(--dim);white-space:nowrap}
+#info,#count{color:var(--dim);white-space:nowrap}
 #bar{bottom:0;padding-top:36px;background:linear-gradient(#0000,#000c)}
 .empty #bar,.empty #top{display:none}
 .hide{cursor:none}.hide header,.hide footer{opacity:0;pointer-events:none}
@@ -27,3 +27,14 @@ input[type=range]{accent-color:var(--acc)}#seek{width:100%;margin:0 0 6px}#vol{w
 #busy{position:fixed;left:50%;top:50%;width:44px;height:44px;margin:-22px;border:4px solid #fff4;border-top-color:#fff;border-radius:50%;animation:r 1s linear infinite}
 @keyframes r{to{transform:rotate(1turn)}}
 #toast{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);max-width:80vw;padding:9px 14px;border-radius:8px;background:#7f1d1df2}
+h2{font-size:13px;margin:0;color:var(--dim);font-weight:600}
+button:disabled{opacity:.35;cursor:default}
+.row .link{background:none;color:var(--acc);line-height:1.5;padding:2px 6px}
+#recent{width:min(480px,86vw);margin-top:10px}
+.list{display:flex;flex-direction:column;gap:2px;margin-top:6px;overflow:auto}
+.list button{display:flex;gap:12px;justify-content:space-between;flex:none;width:100%;text-align:left;background:none;padding:6px 8px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.list button:hover{background:#ffffff1f}.list span{overflow:hidden;text-overflow:ellipsis}.list small{color:var(--dim)}
+.list [aria-current]{background:#2563eb80}
+#recents{max-height:34vh}
+#list{position:fixed;right:12px;top:52px;bottom:104px;width:min(300px,60vw);padding:10px;border-radius:10px;background:#12161de6;display:flex;flex-direction:column}
+#items{display:block}

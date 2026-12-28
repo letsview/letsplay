@@ -1,11 +1,9 @@
-const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
-const win = window.__TAURI__.window.getCurrentWindow();
+import { host } from "./host.js";
 const $ = (id) => document.getElementById(id);
 
-let caps = {}, state = "idle", pos = 0, dur = null, dragging = false, hideAt, toastAt;
+let caps = {}, state = "idle", pos = 0, dur = null, dragging = false, list = [], current = null, hideAt, toastAt;
 
-const call = (cmd, args) => invoke(cmd, args).catch((e) => toast(e?.message ?? String(e)));
+const call = (cmd, args) => host.call(cmd, args).catch((e) => toast(e?.message ?? String(e)));
 function toast(m) {
   $("toast").textContent = m;
   $("toast").hidden = false;
@@ -18,11 +16,35 @@ const clock = (s) => {
   return h ? `${h}:${p(m)}:${p(s % 60)}` : `${m}:${p(s % 60)}`;
 };
 
-async function open(input) {
-  const name = await call("player_open", { input });
-  if (name == null) return;
-  $("title").textContent = name;
-  win.setTitle(`${name} — LetsPlay`).catch(() => {});
+function playlist(v) {
+  ({ items: list, current } = v);
+  if (document.activeElement !== $("vol")) $("vol").value = v.volume * 100;
+  const name = list[current]?.name;
+  $("title").textContent = name ?? "";
+  host.title(name ? `${name} — LetsPlay` : "LetsPlay");
+  $("count").textContent = list.length > 1 ? `${current + 1}/${list.length}` : "";
+  $("prev").disabled = !(current > 0);
+  $("next").disabled = !(current != null && current < list.length - 1);
+  $("items").replaceChildren(...list.map((it, i) => {
+    const b = document.createElement("button");
+    b.textContent = it.name;
+    b.title = it.name;
+    if (i === current) b.setAttribute("aria-current", "true");
+    b.onclick = () => call("player_play", { index: i });
+    return b;
+  }));
+}
+async function recent() {
+  const r = (await call("recent_list")) ?? [];
+  $("recent").hidden = !r.length;
+  $("recents").replaceChildren(...r.map((x) => {
+    const b = document.createElement("button"), n = document.createElement("span"), t = document.createElement("small");
+    n.textContent = b.title = x.name;
+    t.textContent = x.position ? `${clock(x.position)} 부터` : x.duration ? clock(x.duration) : "";
+    b.append(n, t);
+    b.onclick = () => call("recent_open", { index: x.index });
+    return b;
+  }));
 }
 
 function draw() {
@@ -38,7 +60,7 @@ function draw() {
 function show() {
   document.body.classList.remove("hide");
   clearTimeout(hideAt);
-  if (state === "playing") hideAt = setTimeout(() => !dragging && document.body.classList.add("hide"), 2500);
+  if (state === "playing") hideAt = setTimeout(() => !dragging && $("list").hidden && document.body.classList.add("hide"), 2500);
 }
 
 function tracks(list) {
@@ -57,11 +79,12 @@ const on = {
     state = v;
     show(); // 재생을 시작하면 숨기는 시계도 다시 돈다
     if (v === "opening") { pos = 0; dur = null; $("info").textContent = ""; tracks([]); }
-    if (v === "idle") win.setTitle("LetsPlay").catch(() => {});
+    if (v === "idle") { recent(); $("list").hidden = true; }
   },
   position(v) { pos = v; },
   duration(v) { dur = v; },
   tracks,
+  playlist,
   video(v) { $("info").textContent = `${v.width}×${v.height}${v.hardware ? ` · ${v.hardware}` : ""}`; },
   error(e) { toast(WHY[e.kind] ?? e.message); },
 };
@@ -69,10 +92,17 @@ const on = {
 const seekTo = (s) => { if (caps.seek && dur) { pos = Math.min(Math.max(s, 0), dur); call("player_seek", { seconds: pos }); draw(); } };
 const toggle = () => state === "ended" ? (seekTo(0), call("player_pause", { paused: false })) : call("player_pause", { paused: state !== "paused" });
 const volume = (v) => { if (!caps.audio) return; $("vol").value = v; call("player_volume", { volume: $("vol").value / 100 }); };
-const full = async () => win.setFullscreen(!(await win.isFullscreen()));
+const full = () => host.fullscreen();
+const step = (by) => call("player_step", { by });
+const panel = () => { $("list").hidden = !$("list").hidden; };
 
-$("pick").onclick = async () => { const f = await call("pick_file"); if (f) open(f); };
-$("url").onsubmit = (e) => { e.preventDefault(); open($("addr").value); };
+$("pick").onclick = () => call("player_pick", { add: false });
+$("add").onclick = () => call("player_pick", { add: true });
+$("url").onsubmit = (e) => { e.preventDefault(); call("player_open_address", { input: $("addr").value }); };
+$("clear").onclick = async () => { await call("recent_clear"); recent(); };
+$("prev").onclick = () => step(-1);
+$("next").onclick = () => step(1);
+$("menu").onclick = panel;
 $("play").onclick = toggle;
 $("stop").onclick = () => call("player_stop");
 $("full").onclick = full;
@@ -82,18 +112,13 @@ $("vol").oninput = () => volume($("vol").value);
 $("speed").onchange = () => call("player_speed", { speed: Number($("speed").value) });
 for (const kind of ["audio", "subtitle"]) $(kind).onchange = () => call("player_track", { kind, id: $(kind).value ? Number($(kind).value) : null });
 addEventListener("mousemove", show);
-addEventListener("dblclick", (e) => { if (state !== "idle" && !e.target.closest("footer")) full(); });
+addEventListener("dblclick", (e) => { if (state !== "idle" && !e.target.closest("footer,#list")) full(); });
 addEventListener("keydown", (e) => {
   if (state === "idle" || e.ctrlKey || e.altKey || e.metaKey || e.target.matches("select,#addr")) return;
-  const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - 5), ArrowRight: () => seekTo(pos + 5), ArrowUp: () => volume(+$("vol").value + 5), ArrowDown: () => volume(+$("vol").value - 5), f: full, F: full, ㄹ: full, Escape: () => win.setFullscreen(false) };
+  const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - 5), ArrowRight: () => seekTo(pos + 5), ArrowUp: () => volume(+$("vol").value + 5), ArrowDown: () => volume(+$("vol").value - 5), f: full, F: full, ㄹ: full, PageUp: () => step(-1), PageDown: () => step(1), l: panel, L: panel, ㅣ: panel, Escape: () => host.fullscreen(false) };
   if (keys[e.key]) { e.preventDefault(); show(); keys[e.key](); }
 });
-window.__TAURI__.webview.getCurrentWebview().onDragDropEvent(({ payload: p }) => { if (p.type === "drop" && p.paths[0]) open(p.paths[0]); });
-
-await listen("player", ({ payload }) => { on[payload.type]?.(payload.value); draw(); });
-const info = await call("player_info");
-if (info) {
-  caps = info.capabilities;
-  if (info.initial) open(info.initial);
-}
+await host.onPlayer((u) => { on[u.type]?.(u.value); draw(); });
+recent();
+caps = (await call("player_ready"))?.capabilities ?? {};
 draw();

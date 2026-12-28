@@ -54,7 +54,9 @@ impl Mpv {
         }
     }
     fn command(&self, args: &[&str]) -> Result<(), PlayError> {
-        let args = args.iter().map(|a| c(a)).collect::<Result<Vec<_>, _>>()?;
+        self.command_raw(&args.iter().map(|a| c(a)).collect::<Result<Vec<_>, _>>()?)
+    }
+    fn command_raw(&self, args: &[CString]) -> Result<(), PlayError> {
         let mut p: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).chain([std::ptr::null()]).collect();
         self.check(unsafe { (self.api.command)(self.h, p.as_mut_ptr()) })
     }
@@ -152,7 +154,7 @@ impl MediaEngine for MpvEngine {
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
     }
-    fn open(&mut self, media: &Media) -> Result<(), PlayError> {
+    fn open(&mut self, media: &Media, start: f64) -> Result<(), PlayError> {
         let m = &self.mpv;
         m.set("pause", "no")?;
         m.set("http-header-fields", "")?; // 앞 서버의 인증을 다음 서버로 보내지 않는다
@@ -163,12 +165,9 @@ impl MediaEngine for MpvEngine {
             m.command(&["change-list", "http-header-fields", "append", &format!("{k}: {v}")])?;
         }
         m.set("cache", if media.is_live() { "no" } else { "auto" })?;
-        let uri = match &media.location {
-            // 절대 경로로: "-"(표준 입력)나 "이름://" 꼴 파일 이름을 mpv 가 달리 읽지 않게
-            Location::File(p) => std::path::absolute(p).map_err(|e| PlayError::new(ErrorKind::Open, e.to_string()))?.to_string_lossy().into_owned(),
-            _ => media.uri(),
-        };
-        m.command(&["loadfile", &uri, "replace"])
+        m.set("start", &if start > 0.0 { format!("{start:.3}") } else { "none".into() })?;
+        let address = CString::new(media.address()?).map_err(|_| PlayError::new(ErrorKind::BadAddress, "쓸 수 없는 글자가 있음"))?;
+        m.command_raw(&[c"loadfile".into(), address, c"replace".into()])
     }
     fn stop(&mut self) -> Result<(), PlayError> {
         self.mpv.command(&["stop"])
@@ -333,7 +332,7 @@ mod tests {
     fn mpv_conforms() {
         let dir = std::env::temp_dir().join(format!("lp-mpv-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let wav = dir.join("소리 1.wav");
+        let wav = dir.join(odd_name(".wav"));
         std::fs::write(&wav, silent_wav(3)).unwrap();
         testkit::conformance(|s| Box::new(MpvEngine::with_options(s, &[("ao", "null")]).unwrap()), &Media::file(&wav), &Media::file(dir.join("없는.mp4")));
         std::fs::remove_dir_all(dir).unwrap();
@@ -350,5 +349,15 @@ mod tests {
         b.extend(n.to_le_bytes());
         b.resize(b.len() + n as usize, 0);
         b
+    }
+
+    /// 리눅스는 UTF-8 이 아닌 이름(EUC-KR "영상")으로 — 엔진까지 그대로 가는지 본다
+    fn odd_name(ext: &str) -> std::ffi::OsString {
+        #[cfg(unix)]
+        let mut n: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(b"a: \xbf\xb5\xbb\xf3".to_vec());
+        #[cfg(not(unix))]
+        let mut n: std::ffi::OsString = "영상 1".into();
+        n.push(ext);
+        n
     }
 }

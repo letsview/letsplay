@@ -6,3 +6,5 @@ edition.workspace = true
 # 중립 계층 — Tauri·mpv·FFmpeg·GTK 를 여기에 넣지 않는다
 [dependencies]
 serde.workspace = true
+# 옛 EUC-KR 파일 이름을 보여 줄 때
+encoding_rs = "0.8"
