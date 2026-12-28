@@ -3,6 +3,12 @@ use lp_core::FrameRenderer;
 use std::path::PathBuf;
 use std::sync::{atomic::AtomicU64, Arc};
 
+/// 창을 만들기 전에 할 일
+pub fn prepare() {
+    #[cfg(target_os = "linux")]
+    lp_platform_linux::prepare();
+}
+
 #[cfg(target_os = "linux")]
 pub fn attach_video(w: &tauri::WebviewWindow, r: Box<dyn FrameRenderer>) -> Result<Arc<AtomicU64>, String> {
     lp_platform_linux::attach(&w.default_vbox().map_err(|e| e.to_string())?, r)

@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub struct GtkVideoSurface {
@@ -41,6 +41,41 @@ fn from_uri(uri: &str) -> PathBuf {
 pub fn dropped_paths(seen: &[PathBuf]) -> Vec<PathBuf> {
     let d = std::mem::take(&mut *DROPPED.lock().unwrap());
     if d.len() == seen.len() { d } else { seen.to_vec() }
+}
+
+/// 창을 만들기 전, 다른 스레드가 없을 때 한 번 부른다.
+/// 우분투의 WebKitGTK 는 NVIDIA 드라이버를 보면 가속을 끄는데, 가속이 꺼진 웹 화면은 투명해진 곳의 지난 그림을 지우지 않아
+/// 첫 화면이 영상을 가린다(2.50). 그렇다고 NVIDIA 로 그리게 하면 웹 화면이 멈춘다.
+/// 그래서 웹 화면(따로 도는 프로세스)만 Mesa 로 그리고, 영상을 그리는 이 프로세스는 NVIDIA 를 그대로 쓴다
+pub fn prepare() {
+    if !Path::new("/proc/driver/nvidia/version").exists() || WEBVIEW_CHOICES.iter().any(|k| std::env::var_os(k).is_some()) {
+        return;
+    }
+    let Some(mesa) = ["/etc/glvnd/egl_vendor.d", "/usr/share/glvnd/egl_vendor.d"].iter().find_map(|d| mesa_in(Path::new(d))) else { return };
+    // EGL 은 드라이버 목록을 처음 쓸 때 한 번만 읽는다. 먼저 읽혀 두면 아래의 환경 변수는 새로 뜨는 프로세스에만 듣는다
+    if load_egl_drivers().is_none() {
+        return;
+    }
+    std::env::set_var(EGL_DRIVERS, mesa);
+    std::env::set_var("WEBKIT_FORCE_DMABUF_RENDERER", "1"); // NVIDIA 검사를 건너뛴다
+    std::env::set_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1"); // 그림은 보통 메모리로 주고받는다
+}
+const EGL_DRIVERS: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
+/// 사용자가 이 가운데 하나라도 정했으면 건드리지 않는다
+const WEBVIEW_CHOICES: [&str; 6] = [EGL_DRIVERS, "__EGL_VENDOR_LIBRARY_DIRS", "WEBKIT_FORCE_DMABUF_RENDERER", "WEBKIT_DMABUF_RENDERER_FORCE_SHM", "WEBKIT_DISABLE_DMABUF_RENDERER", "WEBKIT_DISABLE_COMPOSITING_MODE"];
+
+fn mesa_in(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "json") && p.file_name().is_some_and(|n| n.to_string_lossy().contains("mesa")))
+}
+fn load_egl_drivers() -> Option<()> {
+    const EXTENSIONS: c_int = 0x3055;
+    unsafe {
+        let lib = libloading::Library::new("libEGL.so.1").ok()?;
+        let query = *lib.get::<unsafe extern "C" fn(*const c_void, c_int) -> *const c_char>(b"eglQueryString\0").ok()?;
+        let ok = !query(std::ptr::null(), EXTENSIONS).is_null();
+        std::mem::forget(lib); // 내리면 읽은 목록도 사라진다
+        ok.then_some(())
+    }
 }
 
 /// 창에 영상 화면을 붙인다. `content` 는 웹 화면이 든 상자. 돌려주는 것은 그린 횟수(측정용)
@@ -230,6 +265,17 @@ impl GlLoader {
 mod tests {
     use super::*;
 
+    #[test]
+    fn finds_the_mesa_driver_file() {
+        let d = std::env::temp_dir().join(format!("lp-egl-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("10_nvidia.json"), "").unwrap();
+        assert_eq!(mesa_in(&d), None);
+        std::fs::write(d.join("50_mesa.json"), "").unwrap();
+        assert_eq!(mesa_in(&d), Some(d.join("50_mesa.json")));
+        std::fs::remove_dir_all(d).unwrap();
+        assert_eq!(mesa_in(Path::new("/없는 폴더")), None);
+    }
     #[test]
     fn dropped_names_keep_their_bytes() {
         use std::os::unix::ffi::OsStrExt;
