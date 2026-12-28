@@ -2,3 +2,4 @@
 /.sysroot/
 /app/gen/
 node_modules/
+/.libmpv/

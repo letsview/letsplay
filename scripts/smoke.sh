@@ -1,5 +1,5 @@
 #!/bin/bash
-# 설치한 앱을 가짜 화면에 띄워 실제로 영상이 나오는지 본다(xvfb, dbus, ffmpeg 필요). scripts/smoke.sh [실행 파일]
+# 설치한 앱을 가짜 화면에 띄워 실제로 영상이 나오는지 본다(xvfb, dbus, ffmpeg 필요). scripts/smoke.sh [실행 파일·AppImage]
 set -euo pipefail
 APP=${1:-letsplay}
 if [ -z "${SMOKE_INSIDE:-}" ]; then
@@ -11,7 +11,8 @@ export HOME=$T XDG_CONFIG_HOME=$T/c XDG_DATA_HOME=$T/d XDG_CACHE_HOME=$T/k XDG_R
 mkdir -m 700 "$T/r"
 # UTF-8 이 아닌 이름(EUC-KR "영상")으로 — 온통 빨간 영상이라 화면에서 가려내기 쉽다
 F=$T/$(printf '\xbf\xb5\xbb\xf3').mp4
-ffmpeg -loglevel error -f lavfi -i color=red:s=1280x720:r=30:d=30 -c:v libx264 -preset ultrafast -pix_fmt yuv420p "$F"
+make() { ffmpeg -loglevel error -y -f lavfi -i color=red:s=1280x720:r=30:d=30 "$@" -pix_fmt yuv420p "$F"; }
+make -c:v libx264 -preset ultrafast 2>/dev/null || make -c:v mpeg4 -q:v 3 # x264 가 없는 배포판
 LETSPLAY_LOG=1 "$APP" "$F" > "$T/log" 2>&1 & P=$!
 red() { ffmpeg -loglevel error -f x11grab -video_size 1280x800 -i "$DISPLAY" -frames:v 1 -vf scale=32:20 -f rawvideo -pix_fmt rgb24 - | od -An -v -tu1 -w3 | awk '$1>180 && $2<70 && $3<70{n++} END{print n+0}'; }
 for _ in $(seq 40); do

@@ -115,10 +115,25 @@ const NAMES: &[&str] = &["libmpv.2.dylib"];
 #[cfg(all(unix, not(target_os = "macos")))]
 const NAMES: &[&str] = &["libmpv.so.2", "libmpv.so.1"];
 
+/// AppImage: 그래픽 가속은 PC 의 드라이버와 짝인 시스템의 libva 로. 먼저 올려 두면 libmpv 가 그것을 쓴다.
+/// 없으면 함께 넣은 것으로 — 가속은 안 되지만 libmpv 가 열린다
+#[cfg(target_os = "linux")]
+fn preload_va() {
+    let Some(app) = std::env::var_os("APPDIR") else { return };
+    let own = std::path::Path::new(&app).join("usr/lib/fallback");
+    for n in ["libva.so.2", "libva-drm.so.2"] {
+        if let Ok(l) = unsafe { libloading::Library::new(n) }.or_else(|_| unsafe { libloading::Library::new(own.join(n)) }) {
+            std::mem::forget(l);
+        }
+    }
+}
+
 pub fn load() -> Result<Api, String> {
-    // 앱과 함께 넣은 것 먼저. Windows 는 그것만 — 현재 폴더의 DLL 이 끼어들지 않게
+    #[cfg(target_os = "linux")]
+    preload_va();
+    // 앱과 함께 넣은 것(AppImage 는 ../lib) 먼저. Windows 는 그것만 — 현재 폴더의 DLL 이 끼어들지 않게
     let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
-    let mut tried: Vec<std::path::PathBuf> = beside.iter().flat_map(|d| NAMES.iter().map(|n| d.join(n))).filter(|p| p.exists()).collect();
+    let mut tried: Vec<std::path::PathBuf> = beside.iter().flat_map(|d| [d.clone(), d.join("../lib")]).flat_map(|d| NAMES.iter().map(move |n| d.join(n))).filter(|p| p.exists()).collect();
     if !cfg!(windows) {
         tried.extend(NAMES.iter().map(Into::into));
     }

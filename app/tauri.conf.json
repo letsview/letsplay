@@ -27,6 +27,13 @@
         "recommends": ["xdg-desktop-portal", "gnome-keyring | kwalletmanager", "va-driver-all"],
         "desktopTemplate": "linux/letsplay.desktop",
         "files": { "/usr/share/doc/lets-play/copyright": "linux/copyright" }
+      },
+      "appimage": {
+        "files": {
+          "/usr/lib/libmpv.so.2": "../.libmpv/lib/libmpv.so.2",
+          "/usr/share/doc/lets-play/copyright": "linux/copyright",
+          "/usr/share/doc/lets-play/third-party": "../.libmpv/doc"
+        }
       }
     }
   }

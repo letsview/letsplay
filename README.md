@@ -31,7 +31,14 @@ sudo apt install ./LetsPlay_*.deb               # libmpv 는 배포판의 것을
 scripts/smoke.sh                                # 설치한 앱을 가짜 화면에서 띄워 영상이 나오는지 확인
 ```
 
-master 에 push 하면 GitHub Actions(`ci`)가 리눅스·Windows 시험을 돌리고, deb 를 만들어 22.04·24.04 에 설치해 본다. 만든 deb 는 실행 결과의 산출물에 있다.
+AppImage — 설치 없이 어느 배포판에서나. libmpv 와 FFmpeg 을 LGPL 로 직접 빌드해 넣는다(Ubuntu 22.04 에서 빌드).
+
+```sh
+sudo apt install $(scripts/libmpv.sh --deps); pip install meson ninja
+scripts/libmpv.sh && scripts/appimage.sh        # target/release/bundle/appimage/*.AppImage
+```
+
+master 에 push 하면 GitHub Actions(`ci`)가 리눅스·Windows 시험을 돌리고, deb 는 우분투 22.04·24.04, AppImage 는 우분투·페도라에서 영상이 나오는지 본다. 만든 파일은 실행 결과의 산출물에 있다.
 
 ## 빌드 (Ubuntu 22.04 이상)
 
@@ -56,4 +63,4 @@ scripts/test.sh
 
 ## 라이선스
 
-[MIT](LICENSE-MIT) 또는 [Apache-2.0](LICENSE-APACHE) 가운데 원하는 것. libmpv·FFmpeg 은 이 저장소에 들어 있지 않으며 각자의 라이선스를 따른다.
+[MIT](LICENSE-MIT) 또는 [Apache-2.0](LICENSE-APACHE) 가운데 원하는 것. libmpv·FFmpeg 은 이 저장소에 들어 있지 않으며 각자의 라이선스를 따른다. AppImage 에는 고치지 않은 LGPL 빌드가 들어 있고, 소스와 빌드 방법은 `scripts/libmpv.sh` 에 있다.

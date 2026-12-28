@@ -122,7 +122,6 @@ impl MpvEngine {
             // 사용자의 mpv 설정·스크립트·외부 프로그램이 끼어들지 않게
             ("config", "no"),
             ("load-scripts", "no"),
-            ("ytdl", "no"),
             ("osd-level", "0"),
             ("audio-client-name", "LetsPlay"),
             ("network-timeout", "10"),
@@ -132,6 +131,10 @@ impl MpvEngine {
         .chain(extra)
         {
             mpv.option(k, v)?;
+        }
+        let _ = mpv.option("ytdl", "no"); // Lua 없이 만든 mpv(AppImage)에는 이 설정이 없다
+        if let Some(f) = ca_file() {
+            mpv.option("tls-ca-file", f)?;
         }
         // 개발용: mpv 의 자세한 기록. 연 주소가 비밀번호까지 그대로 남으므로 평소에는 쓰지 않는다
         if let Ok(f) = std::env::var("LETSPLAY_MPV_LOG") {
@@ -160,6 +163,14 @@ impl MpvEngine {
         let events = std::thread::Builder::new().name("mpv-events".into()).spawn(move || Pump::new(m, sink).run()).map_err(|e| engine(e.to_string()))?;
         Ok(Self { speed: 1.0, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
     }
+}
+
+/// 함께 넣은 FFmpeg 은 인증서를 데비안·우분투의 자리에서만 찾는다. 다른 배포판이면 그 자리를 알려 준다
+fn ca_file() -> Option<&'static str> {
+    if !cfg!(target_os = "linux") || std::path::Path::new("/etc/ssl/certs/ca-certificates.crt").exists() {
+        return None;
+    }
+    ["/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"].into_iter().find(|p| std::path::Path::new(p).exists())
 }
 
 impl Drop for MpvEngine {
