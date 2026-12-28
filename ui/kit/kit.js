@@ -26,7 +26,8 @@ class Part extends HTMLElement {
     this.update();
   }
   connectedCallback() { this.init(); }
-  attributeChangedCallback() { if (this.made) this.update(); }
+  /// 같은 값을 다시 넣는 것으로는 그리지 않는다. 누르는 사이에 속이 새것으로 바뀌면 누름이 사라진다
+  attributeChangedCallback(_, was, now) { if (this.made && was !== now) this.update(); }
   update() {}
   get disabled() { return this.hasAttribute("disabled"); }
   set disabled(v) { this.toggleAttribute("disabled", !!v); }

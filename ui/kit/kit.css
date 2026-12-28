@@ -9,6 +9,7 @@ svg{width:24px;height:24px;flex:none;display:block;fill:currentColor}
 svg.line{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .ui-pop{position:fixed;z-index:20;padding:8px 0;border-radius:var(--round-pop);background:var(--pop);color:var(--fg);overflow:auto;max-height:calc(100vh - 16px)}
 
+button svg{pointer-events:none} /* 누르는 사이 아이콘이 바뀌어도 누름은 단추가 받는다 */
 ui-button button{display:flex;align-items:center;justify-content:center;gap:6px;height:36px;padding:0 16px;border-radius:var(--round-button);background:var(--button);font-weight:500;white-space:nowrap}
 ui-button button:hover{background:var(--press)}
 ui-button button:disabled{opacity:.35;cursor:default;pointer-events:none}
