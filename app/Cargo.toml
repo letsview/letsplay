@@ -15,11 +15,14 @@ tauri-build = { version = "2", features = [] }
 lp-core.workspace = true
 lp-render-gl.workspace = true
 lp-session.workspace = true
+lp-webdav.workspace = true
 lp-engine-mpv.workspace = true
 lp-engine-ffmpeg = { workspace = true, optional = true }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"] }
 serde.workspace = true
+# 비밀번호: GNOME Keyring·KWallet / Windows 자격 증명 / macOS 키체인
+keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust", "apple-native", "windows-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 lp-platform-linux.workspace = true

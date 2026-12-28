@@ -101,6 +101,7 @@ impl MpvEngine {
             ("audio-client-name", "LetsPlay"),
             ("rtsp-transport", "tcp"),
             ("network-timeout", "10"),
+            ("tls-verify", "yes"), // mpv 는 기본이 꺼짐 — 비밀번호를 보내는 서버를 확인한다
         ]
         .iter()
         .chain(extra)
@@ -157,13 +158,6 @@ impl MediaEngine for MpvEngine {
     fn open(&mut self, media: &Media, start: f64) -> Result<(), PlayError> {
         let m = &self.mpv;
         m.set("pause", "no")?;
-        m.set("http-header-fields", "")?; // 앞 서버의 인증을 다음 서버로 보내지 않는다
-        for (k, v) in &media.headers {
-            if k.contains(['\r', '\n', ':']) || v.contains(['\r', '\n']) {
-                return Err(PlayError::new(ErrorKind::BadAddress, "헤더에 쓸 수 없는 글자가 있음"));
-            }
-            m.command(&["change-list", "http-header-fields", "append", &format!("{k}: {v}")])?;
-        }
         m.set("cache", if media.is_live() { "no" } else { "auto" })?;
         m.set("start", &if start > 0.0 { format!("{start:.3}") } else { "none".into() })?;
         let address = CString::new(media.address()?).map_err(|_| PlayError::new(ErrorKind::BadAddress, "쓸 수 없는 글자가 있음"))?;

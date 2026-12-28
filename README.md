@@ -8,7 +8,8 @@
 ui/                    조작 화면(JS, 번들러 없음). 바탕이 투명하고 영상 위에 얹힌다. 앱·창 호출은 host.js 에만
 app/                   Tauri 앱. 엔진은 main.rs, 플랫폼은 platform.rs 에서 고른다
 crates/core            중립 계층: MediaEngine · VideoSurface · FrameRenderer · FrameStream · Media
-crates/session         재생 목록·이어보기·최근 본 것·설정(엔진과 OS 를 모른다)
+crates/webdav          WebDAV 폴더 훑기(core 의 Library). 재생은 엔진이 http 로 직접
+crates/session         서버 등록·재생 목록·이어보기·최근 본 것·설정(엔진과 OS 를 모른다)
 crates/engine-mpv      libmpv 엔진(기본). 실행 중에 불러온다
 crates/engine-ffmpeg   FFmpeg 엔진(시험용: 소리·탐색 없음)
 crates/render-gl       프레임만 주는 엔진을 OpenGL 로 그리는 공용 렌더러
@@ -18,6 +19,7 @@ crates/platform-linux  웹 화면 아래의 GtkGLArea (X11·Wayland 공용)
 규칙
 - `core` 는 Tauri·mpv·FFmpeg·GTK 를 모른다. 엔진과 플랫폼도 서로 모른다(`scripts/test.sh` 가 검사).
 - 파일 경로는 글자로 바꾸지 않는다(UTF-8 이 아닌 이름이 있다). 화면에는 이름만 보낸다.
+- 비밀번호는 OS 키링과 메모리에만 둔다. 설정·기록 파일에는 서버 id 와 경로만 남긴다.
 - 엔진마다 다른 것은 `capabilities()` 로 알리고, 화면은 없는 기능을 숨긴다.
 - 새 엔진은 `lp_core::testkit::conformance` 를 통과해야 한다.
 
@@ -40,4 +42,4 @@ scripts/test.sh
 
 ## 남은 일
 
-WebDAV → RTSP(저지연·재연결) → 배포(LGPL libmpv 포함) → Windows → 모바일
+RTSP(저지연·재연결) → 배포(LGPL libmpv 포함) → Windows → 모바일

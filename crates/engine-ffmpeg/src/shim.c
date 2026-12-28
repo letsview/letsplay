@@ -28,7 +28,7 @@ void lpff_close(LpFf *s) {
 }
 
 // stop: 1 이 되면 읽기를 그만둔다(닫을 때까지 살아 있어야 한다)
-int lpff_open(const char *url, const char *headers, int live, int *stop, LpFf **out) {
+int lpff_open(const char *url, int live, int *stop, LpFf **out) {
     LpFf *s = calloc(1, sizeof *s);
     AVDictionary *o = NULL;
     const AVCodec *dec = NULL;
@@ -37,7 +37,7 @@ int lpff_open(const char *url, const char *headers, int live, int *stop, LpFf **
     av_log_set_level(AV_LOG_QUIET); // 주소의 비밀번호가 로그에 찍히지 않게
     if (!(s->f = avformat_alloc_context()) || !(s->pk = av_packet_alloc()) || !(s->fr = av_frame_alloc())) goto fail;
     s->f->interrupt_callback = (AVIOInterruptCB){stop_asked, stop};
-    if (headers && *headers) av_dict_set(&o, "headers", headers, 0);
+    av_dict_set(&o, "tls_verify", "1", 0);
     if (live) av_dict_set(&o, "rtsp_transport", "tcp", 0);
     r = avformat_open_input(&s->f, url, NULL, &o);
     av_dict_free(&o);

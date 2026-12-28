@@ -1,4 +1,4 @@
-use lp_core::{Location, Media};
+use lp_core::{Location, Media, Origin};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,9 @@ pub struct AppPaths {
 impl AppPaths {
     fn settings(&self) -> PathBuf {
         self.config.join("settings.json")
+    }
+    pub(crate) fn servers(&self) -> PathBuf {
+        self.config.join("servers.json")
     }
     fn history(&self) -> PathBuf {
         self.data.join("history.json")
@@ -49,9 +52,14 @@ enum Saved {
     FileBytes(Vec<u8>),
     Http(String),
     Rtsp(String),
+    /// 등록한 서버의 것 — 주소와 계정은 서버 쪽에 있다
+    Server(Origin),
 }
 impl Saved {
     fn new(m: &Media) -> Option<Self> {
+        if let Some(o) = &m.origin {
+            return Some(Self::Server(o.clone()));
+        }
         Some(match &m.location {
             _ if m.has_credentials() => return None,
             Location::File(p) => {
@@ -75,8 +83,10 @@ impl Saved {
             Self::FileBytes(b) => Location::File(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b.clone()).into()),
             Self::Http(u) => Location::Http(u.clone()),
             Self::Rtsp(u) => Location::Rtsp(u.clone()),
+            // 주소는 열 때 서버에서 받는다
+            Self::Server(o) => return Media { origin: Some(o.clone()), ..Media::at(Location::Http(String::new())) },
         };
-        Media { location, headers: vec![] }
+        Media::at(location)
     }
 }
 
@@ -143,7 +153,7 @@ fn resumable(position: f64, duration: Option<f64>) -> bool {
 }
 
 /// 없으면 기본값. 깨졌으면 옆에 남겨 두고 기본값으로 — 앱이 못 켜지는 것보다 낫다
-fn read<T: Default + for<'a> Deserialize<'a>>(p: &Path) -> T {
+pub(crate) fn read<T: Default + for<'a> Deserialize<'a>>(p: &Path) -> T {
     let Ok(b) = std::fs::read(p) else { return T::default() };
     serde_json::from_slice(&b).unwrap_or_else(|e| {
         eprintln!("{}: 읽을 수 없어 새로 시작함({e})", p.display());
@@ -153,7 +163,7 @@ fn read<T: Default + for<'a> Deserialize<'a>>(p: &Path) -> T {
 }
 
 /// 다 쓴 뒤 바꿔치기한다 — 쓰다 꺼져도 앞의 것이 남는다. 본 것의 기록이라 본인만 읽게 한다
-fn write<T: Serialize>(p: &Path, v: &T) -> std::io::Result<()> {
+pub(crate) fn write<T: Serialize>(p: &Path, v: &T) -> std::io::Result<()> {
     std::fs::create_dir_all(p.parent().unwrap_or(Path::new(".")))?;
     let tmp = p.with_extension("json.tmp");
     let mut o = std::fs::OpenOptions::new();

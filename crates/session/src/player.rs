@@ -22,11 +22,14 @@ pub struct Item {
     pub name: String,
 }
 
+/// 기록에 남은 서버의 것을 다시 열 수 있는 것으로 바꾼다(접속 정보는 기록에 없다)
+type Resolve = Box<dyn Fn(&Origin) -> Result<Media, PlayError> + Send + Sync>;
 type Notify = Arc<dyn Fn(Update) + Send + Sync>;
 
 /// 엔진 하나와 재생 목록. 여러 스레드에서 불러도 된다
 pub struct Player {
     inner: Arc<Mutex<Inner>>,
+    resolve: Resolve,
 }
 
 struct Inner {
@@ -52,7 +55,7 @@ const SAVE_EVERY: Duration = Duration::from_secs(10);
 
 impl Player {
     /// 엔진을 못 만들어도 켜진다. 그 이유는 명령을 부를 때 돌려준다
-    pub fn new(paths: AppPaths, make: impl FnOnce(EventSink) -> Result<Box<dyn MediaEngine>, PlayError>, notify: Notify) -> Self {
+    pub fn new(paths: AppPaths, make: impl FnOnce(EventSink) -> Result<Box<dyn MediaEngine>, PlayError>, resolve: Resolve, notify: Notify) -> Self {
         // 엔진의 스레드에서 바로 다음 영상을 열면 서로 기다릴 수 있어, 받아 적기만 하고 따로 처리한다
         let (tx, rx) = channel();
         let tx = Mutex::new(tx);
@@ -82,7 +85,7 @@ impl Player {
         }));
         let weak = Arc::downgrade(&inner);
         std::thread::Builder::new().name("player".into()).spawn(move || pump(rx, weak)).expect("스레드를 만들지 못함");
-        Self { inner }
+        Self { inner, resolve }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -103,6 +106,9 @@ impl Player {
 
     /// 목록을 갈아 끼우고 첫 번째부터 재생한다
     pub fn open(&self, list: Vec<Media>) -> Result<(), PlayError> {
+        self.open_at(list, 0)
+    }
+    pub fn open_at(&self, list: Vec<Media>, first: usize) -> Result<(), PlayError> {
         if list.is_empty() {
             return Ok(());
         }
@@ -110,7 +116,8 @@ impl Player {
         g.engine()?;
         g.remember();
         g.list = list;
-        g.play(0)
+        g.current = None;
+        g.play(first)
     }
     /// 목록 뒤에 넣는다. 재생 중인 것이 없으면 바로 재생한다
     pub fn enqueue(&self, list: Vec<Media>) -> Result<(), PlayError> {
@@ -171,6 +178,10 @@ impl Player {
     }
     pub fn open_recent(&self, index: usize) -> Result<(), PlayError> {
         let m = self.lock().history.media(index).ok_or(PlayError::new(ErrorKind::Open, "기록에 없음"))?;
+        let m = match &m.origin {
+            Some(o) => (self.resolve)(o)?, // 네트워크를 쓸 수 있어 잠그지 않고
+            None => m,
+        };
         self.open(vec![m])
     }
     pub fn clear_recent(&self) {
@@ -283,8 +294,33 @@ mod tests {
     fn player(paths: &AppPaths) -> (Player, Receiver<Update>) {
         let (tx, rx) = channel();
         let tx = Mutex::new(tx);
-        let p = Player::new(paths.clone(), |s| Ok(Box::new(fake::FakeEngine::new(s))), Arc::new(move |u| drop(tx.lock().unwrap().send(u))));
+        let p = Player::new(paths.clone(), |s| Ok(Box::new(fake::FakeEngine::new(s))), resolve(), Arc::new(move |u| drop(tx.lock().unwrap().send(u))));
         (p, rx)
+    }
+    fn resolve() -> Resolve {
+        Box::new(|o| {
+            let mut m = Media::parse("http://h/x.mp4")?;
+            (m.origin, m.credentials) = (Some(o.clone()), Some(Credentials { user: "u".into(), password: "비밀".into() }));
+            Ok(m)
+        })
+    }
+
+    #[test]
+    fn reopens_server_items_without_saving_secrets() {
+        let paths = temp_paths("origin");
+        let (p, rx) = player(&paths);
+        let m = resolve()(&Origin { library: "s1".into(), path: "a/2%ED%99%94.mp4".into() }).unwrap();
+        p.open_at(vec![Media::file("x.mp4"), m], 1).unwrap();
+        wait(&rx, "재생", state(State::Playing));
+        p.stop().unwrap();
+        p.save();
+        let saved = std::fs::read_to_string(paths.data.join("history.json")).unwrap();
+        assert!(!saved.contains("비밀") && saved.contains("s1"), "{saved}");
+        assert_eq!(p.recent(1)[0].name, "2화.mp4");
+        wait(&rx, "그만", state(State::Idle));
+        p.open_recent(0).unwrap();
+        wait(&rx, "다시 재생", state(State::Playing));
+        assert!(p.lock().list[0].credentials.is_some());
     }
     fn wait(rx: &Receiver<Update>, what: &str, f: impl Fn(&Update) -> bool) {
         let end = Instant::now() + Duration::from_secs(8);
@@ -352,7 +388,7 @@ mod tests {
 
     #[test]
     fn works_without_an_engine() {
-        let p = Player::new(temp_paths("none"), |_| Err(PlayError::new(ErrorKind::Engine, "없음")), Arc::new(|_| {}));
+        let p = Player::new(temp_paths("none"), |_| Err(PlayError::new(ErrorKind::Engine, "없음")), resolve(), Arc::new(|_| {}));
         assert_eq!(p.open(vec![Media::file("a")]).unwrap_err().kind, ErrorKind::Engine);
         assert!(p.info().is_err() && p.take_video().is_none());
         p.save();

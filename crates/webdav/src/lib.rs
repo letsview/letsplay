@@ -1,0 +1,268 @@
+//! WebDAV 폴더를 훑는다. 재생은 엔진이 http(s) 로 직접 한다.
+use lp_core::*;
+use std::io::Read;
+use std::time::Duration;
+
+pub struct WebDav {
+    id: String,
+    /// scheme://host[:port] — 끝에 / 없음
+    root: String,
+    /// 등록한 폴더의 원래 바이트. / 로 시작하고 끝난다
+    base: Vec<u8>,
+    who: Option<Credentials>,
+    agent: ureq::Agent,
+}
+
+fn bad(m: impl Into<String>) -> PlayError {
+    PlayError::new(ErrorKind::BadAddress, m)
+}
+
+impl WebDav {
+    /// `id` 는 [`Origin::library`] 에 적힌다
+    pub fn new(id: &str, url: &str, who: Option<Credentials>) -> Result<Self, PlayError> {
+        let url = url.trim();
+        let (scheme, rest) = url.split_once("://").ok_or_else(|| bad("http:// 나 https:// 로 시작하는 주소를 넣으세요"))?;
+        let scheme = scheme.to_ascii_lowercase();
+        if scheme != "http" && scheme != "https" {
+            return Err(bad("http:// 나 https:// 로 시작하는 주소를 넣으세요"));
+        }
+        let rest = rest.split(['?', '#']).next().unwrap_or("");
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        if host.is_empty() || host.contains(char::is_whitespace) {
+            return Err(bad("서버 주소가 없음"));
+        }
+        if host.contains('@') {
+            return Err(bad("계정은 주소가 아니라 계정 칸에 넣으세요"));
+        }
+        let mut base = vec![b'/'];
+        base.extend(decode(path.trim_matches('/')));
+        if base.len() > 1 {
+            base.push(b'/');
+        }
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .redirects(0) // 비밀번호를 다른 서버로 보내지 않는다
+            .try_proxy_from_env(true)
+            .build();
+        Ok(Self { id: id.into(), root: format!("{scheme}://{host}"), base, who: who.filter(|c| !c.user.is_empty()), agent })
+    }
+
+    fn url(&self, path: &str) -> Result<String, PlayError> {
+        let raw = decode(path);
+        if raw.split(|c| *c == b'/').any(|s| s == b".." || s == b".") || raw.starts_with(b"/") {
+            return Err(bad("쓸 수 없는 경로"));
+        }
+        Ok(format!("{}{}{}", self.root, encode(&self.base, true), encode(&raw, true)))
+    }
+}
+
+const ASK: &str = r#"<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/></D:prop></D:propfind>"#;
+
+impl Library for WebDav {
+    fn list(&self, folder: &str) -> Result<Vec<Entry>, PlayError> {
+        let folder = folder.trim_end_matches('/');
+        // 끝에 / 를 붙여 묻는다(없으면 다른 주소로 보내는 서버가 많다)
+        let at = if folder.is_empty() { String::new() } else { format!("{folder}/") };
+        let mut q = self.agent.request("PROPFIND", &self.url(&at)?).set("Depth", "1").set("Content-Type", "application/xml; charset=utf-8");
+        if let Some(c) = &self.who {
+            use base64::Engine;
+            q = q.set("Authorization", &format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", c.user, c.password))));
+        }
+        let r = q.send_string(ASK).map_err(explain)?;
+        match r.status() {
+            207 => {}
+            300..=399 => {
+                let to = r.header("location").map(|l| l.split(['?', '#']).next().unwrap_or("").to_string()).unwrap_or_default();
+                return Err(PlayError::new(ErrorKind::Open, format!("서버가 다른 주소로 안내함 — 그 주소로 등록하세요: {to}")));
+            }
+            _ => return Err(PlayError::new(ErrorKind::Open, "WebDAV 서버가 아님")),
+        }
+        let mut xml = vec![];
+        r.into_reader().take(64 << 20).read_to_end(&mut xml).map_err(|e| PlayError::new(ErrorKind::Open, e.to_string()))?;
+        let here = [&self.base[..], &decode(&at)].concat();
+        let mut v: Vec<Entry> = parse(&xml).map_err(|e| PlayError::new(ErrorKind::Open, format!("서버 응답을 읽을 수 없음: {e}")))?.into_iter().filter_map(|f| self.entry(&here, f)).collect();
+        sort_entries(&mut v);
+        Ok(v)
+    }
+
+    fn media(&self, path: &str) -> Result<Media, PlayError> {
+        let mut m = Media::at(Location::Http(self.url(path)?));
+        m.credentials = self.who.clone();
+        m.origin = Some(Origin { library: self.id.clone(), path: path.into() });
+        Ok(m)
+    }
+}
+
+impl WebDav {
+    fn entry(&self, here: &[u8], f: Found) -> Option<Entry> {
+        // href 는 전체 주소일 수도, 경로만일 수도 있다. 인코딩 방식도 서버마다 달라 풀어서 비교한다
+        let path = f.href.split_once("://").map_or(f.href.as_str(), |(_, r)| r.find('/').map_or("/", |i| &r[i..]));
+        let raw = decode(path);
+        let raw = raw.strip_suffix(b"/").unwrap_or(&raw);
+        let name = raw.strip_prefix(here)?;
+        if name.is_empty() || name.contains(&b'/') || name.starts_with(b".") {
+            return None; // 자기 자신·숨긴 것
+        }
+        let shown = readable(name);
+        (f.folder || is_media_name(&shown)).then(|| Entry { name: shown, path: encode(&raw[self.base.len()..], true), folder: f.folder, size: f.size.filter(|_| !f.folder) })
+    }
+}
+
+fn explain(e: ureq::Error) -> PlayError {
+    match e {
+        ureq::Error::Status(401, _) => PlayError::new(ErrorKind::Auth, "계정이나 비밀번호가 맞지 않음"),
+        ureq::Error::Status(403, _) => PlayError::new(ErrorKind::Auth, "이 폴더를 볼 권한이 없음"),
+        ureq::Error::Status(404, _) => PlayError::new(ErrorKind::Open, "서버에 그런 폴더가 없음"),
+        ureq::Error::Status(405 | 501, _) => PlayError::new(ErrorKind::Open, "WebDAV 서버가 아님"),
+        ureq::Error::Status(c, _) => PlayError::new(ErrorKind::Open, format!("서버 오류 {c}")),
+        ureq::Error::Transport(t) => {
+            let m = t.to_string();
+            let why = if m.to_lowercase().contains("certificate") { "서버 인증서를 믿을 수 없음".into() } else { format!("서버에 연결하지 못함: {}", t.message().unwrap_or(&t.kind().to_string())) };
+            PlayError::new(ErrorKind::Open, why)
+        }
+    }
+}
+
+#[derive(Default)]
+struct Found {
+    href: String,
+    folder: bool,
+    size: Option<u64>,
+}
+
+fn parse(xml: &[u8]) -> Result<Vec<Found>, quick_xml::Error> {
+    use quick_xml::events::Event;
+    let mut r = quick_xml::Reader::from_reader(xml);
+    let (mut out, mut cur, mut tag, mut buf) = (vec![], None::<Found>, vec![], vec![]);
+    loop {
+        match r.read_event_into(&mut buf)? {
+            Event::Start(e) => {
+                tag = e.local_name().as_ref().to_ascii_lowercase();
+                match tag.as_slice() {
+                    b"response" => cur = Some(Found::default()),
+                    b"collection" => cur.iter_mut().for_each(|f| f.folder = true),
+                    _ => {}
+                }
+            }
+            Event::Empty(e) if e.local_name().as_ref().eq_ignore_ascii_case(b"collection") => cur.iter_mut().for_each(|f| f.folder = true),
+            Event::Text(t) => {
+                if let Some(f) = &mut cur {
+                    match tag.as_slice() {
+                        b"href" if f.href.is_empty() => f.href = t.unescape()?.trim().into(),
+                        b"getcontentlength" => f.size = t.unescape()?.trim().parse().ok().or(f.size),
+                        _ => {}
+                    }
+                }
+            }
+            Event::End(e) => {
+                tag.clear();
+                if e.local_name().as_ref().eq_ignore_ascii_case(b"response") {
+                    out.extend(cur.take());
+                }
+            }
+            Event::Eof => return Ok(out),
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+
+    /// 요청을 받을 때마다 준비한 답을 하나씩 준다. 받은 요청 머리를 돌려준다
+    fn server(answers: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        let t = std::thread::spawn(move || {
+            answers
+                .into_iter()
+                .map(|a| {
+                    let (mut s, _) = l.accept().unwrap();
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let (mut head, mut len) = (String::new(), 0);
+                    loop {
+                        let mut line = String::new();
+                        r.read_line(&mut line).unwrap();
+                        if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                            len = n.trim().parse().unwrap();
+                        }
+                        if line.trim().is_empty() {
+                            break;
+                        }
+                        head += &line;
+                    }
+                    r.read_exact(&mut vec![0; len]).unwrap();
+                    s.write_all(a.as_bytes()).unwrap();
+                    head
+                })
+                .collect()
+        });
+        (at, t)
+    }
+    fn answer(status: &str, extra: &str, body: &str) -> String {
+        format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}", body.len())
+    }
+    fn item(href: &str, folder: bool) -> String {
+        let kind = if folder { "<D:collection/>" } else { "" };
+        format!("<D:response><D:href>{href}</D:href><D:propstat><D:prop><lp1:resourcetype>{kind}</lp1:resourcetype><lp1:getcontentlength>7</lp1:getcontentlength></D:prop></D:propstat></D:response>")
+    }
+
+    #[test]
+    fn lists_a_folder() {
+        // 전체 주소·경로만, 소문자 %xx, &amp;, EUC-KR 이름이 섞인 답
+        let items = [
+            item("/dav/%EC%98%81%ED%99%94/", true),
+            item("http://other/dav/%ec%98%81%ed%99%94/10%20&amp;%20b.mkv", false),
+            item("/dav/영화/2.mkv", false),
+            item("/dav/%EC%98%81%ED%99%94/%BF%B5%BB%F3.mp4", false),
+            item("/dav/%EC%98%81%ED%99%94/sub/", true),
+            item("/dav/%EC%98%81%ED%99%94/a.srt", false),
+            item("/dav/%EC%98%81%ED%99%94/.trash/", true),
+            item("/else/x.mkv", false),
+        ];
+        let xml = format!(r#"<?xml version="1.0"?><D:multistatus xmlns:D="DAV:" xmlns:lp1="DAV:">{}</D:multistatus>"#, items.concat());
+        let (at, t) = server(vec![answer("207 Multi-Status", "", &xml)]);
+        let d = WebDav::new("s1", &format!("{at}/dav/"), Some(Credentials { user: "u".into(), password: "p".into() })).unwrap();
+        let v = d.list("%EC%98%81%ED%99%94").unwrap();
+        assert_eq!(v.iter().map(|e| (e.name.as_str(), e.folder, e.size)).collect::<Vec<_>>(), [("sub", true, None), ("2.mkv", false, Some(7)), ("10 & b.mkv", false, Some(7)), ("영상.mp4", false, Some(7))]);
+        let m = d.media(&v[3].path).unwrap();
+        assert!(m.address().unwrap().ends_with(b"/dav/%EC%98%81%ED%99%94/%BF%B5%BB%F3.mp4"));
+        assert_eq!(m.display_name(), "영상.mp4");
+        let head = &t.join().unwrap()[0];
+        assert!(head.starts_with("PROPFIND /dav/%EC%98%81%ED%99%94/ ") && head.contains("Basic dTpw") && head.to_lowercase().contains("depth: 1"), "{head}");
+    }
+
+    #[test]
+    fn explains_failures_and_does_not_follow() {
+        let (at, t) = server(vec![
+            answer("401 Unauthorized", "", ""),
+            answer("302 Found", "Location: http://127.0.0.1:1/evil?x=1\r\n", ""),
+            answer("200 OK", "", "<html>"),
+            answer("207 Multi-Status", "", "<a></b>"),
+        ]);
+        let d = WebDav::new("s", &at, Some(Credentials { user: "u".into(), password: "p".into() })).unwrap();
+        assert_eq!(d.list("").unwrap_err().kind, ErrorKind::Auth);
+        let e = d.list("").unwrap_err();
+        assert!(e.message.ends_with("http://127.0.0.1:1/evil"), "{e}");
+        assert!(d.list("").unwrap_err().message.contains("WebDAV 서버가 아님"));
+        assert!(d.list("").is_err());
+        t.join().unwrap();
+        assert!(d.list("").unwrap_err().message.contains("연결하지 못함"));
+    }
+
+    #[test]
+    fn refuses_bad_addresses() {
+        for u in ["", "ftp://h/", "http://", "https://u:p@h/", "h/dav"] {
+            assert!(WebDav::new("s", u, None).is_err(), "{u}");
+        }
+        let d = WebDav::new("s", "HTTPS://h:8443/a b/?q", None).unwrap();
+        assert_eq!(d.url("c.mkv").unwrap(), "https://h:8443/a%20b/c.mkv");
+        for p in ["../x", "a/%2e%2e/x", "/x"] {
+            assert!(d.media(p).is_err(), "{p}");
+        }
+    }
+}

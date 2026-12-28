@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 extern "C" {
-    fn lpff_open(url: *const c_char, headers: *const c_char, live: c_int, stop: *const AtomicI32, out: *mut *mut c_void) -> c_int;
+    fn lpff_open(url: *const c_char, live: c_int, stop: *const AtomicI32, out: *mut *mut c_void) -> c_int;
     fn lpff_close(s: *mut c_void);
     fn lpff_duration(s: *mut c_void) -> f64;
     fn lpff_next(s: *mut c_void, pts: *mut f64, w: *mut c_int, h: *mut c_int) -> c_int;
@@ -164,10 +164,9 @@ fn play(s: &Shared, sink: &EventSink, media: &Media) -> Result<(), PlayError> {
     if matches!(media.location, Location::File(_)) {
         uri.splice(0..0, *b"file:"); // "이름:…" 꼴 파일을 다른 방식으로 읽지 않게
     }
-    let headers: String = media.headers.iter().map(|(k, v)| format!("{}: {}\r\n", k.replace(['\r', '\n'], ""), v.replace(['\r', '\n'], ""))).collect();
-    let (uri, headers) = (CString::new(uri).map_err(bad)?, CString::new(headers).map_err(bad)?);
+    let uri = CString::new(uri).map_err(bad)?;
     let mut p = std::ptr::null_mut();
-    let r = unsafe { lpff_open(uri.as_ptr(), headers.as_ptr(), media.is_live() as c_int, &s.stop, &mut p) };
+    let r = unsafe { lpff_open(uri.as_ptr(), media.is_live() as c_int, &s.stop, &mut p) };
     if r < 0 {
         return Err(error(r));
     }

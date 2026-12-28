@@ -1,0 +1,10 @@
+[package]
+name = "lp-webdav"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+lp-core.workspace = true
+ureq = { version = "2", default-features = false, features = ["tls", "native-certs"] }
+quick-xml = "0.36"
+base64 = "0.22"

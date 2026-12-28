@@ -30,11 +30,20 @@ input[type=range]{accent-color:var(--acc)}#seek{width:100%;margin:0 0 6px}#vol{w
 h2{font-size:13px;margin:0;color:var(--dim);font-weight:600}
 button:disabled{opacity:.35;cursor:default}
 .row .link{background:none;color:var(--acc);line-height:1.5;padding:2px 6px}
-#recent{width:min(480px,86vw);margin-top:10px}
+#recent,#servers{width:min(480px,86vw);margin-top:10px}
 .list{display:flex;flex-direction:column;gap:2px;margin-top:6px;overflow:auto}
 .list button{display:flex;gap:12px;justify-content:space-between;flex:none;width:100%;text-align:left;background:none;padding:6px 8px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .list button:hover{background:#ffffff1f}.list span{overflow:hidden;text-overflow:ellipsis}.list small{color:var(--dim)}
 .list [aria-current]{background:#2563eb80}
-#recents{max-height:34vh}
+#recents{max-height:26vh}#srv-list{max-height:20vh}
 #list{position:fixed;right:12px;top:52px;bottom:104px;width:min(300px,60vw);padding:10px;border-radius:10px;background:#12161de6;display:flex;flex-direction:column}
 #items{display:block}
+.srv{display:flex}.srv button:first-child{flex:1;min-width:0}.srv .link{width:auto}
+#browse{position:fixed;inset:0;display:none;flex-direction:column;padding:16px max(16px,calc(50vw - 400px))}
+.browsing #browse{display:flex}.browsing #start{display:none}
+#entries{flex:1}#crumbs{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#crumbs .link{padding:2px 4px}#crumbs .link:disabled{color:inherit;opacity:1}
+dialog{border:1px solid #39424f;border-radius:10px;background:#1a2029;color:inherit;padding:18px;width:min(440px,92vw)}dialog::backdrop{background:#000a}
+dialog form{flex-direction:column;width:auto}dialog label{display:grid;grid-template-columns:76px 1fr;align-items:center}
+#srv-msg{margin:0;min-height:1.5em;color:#fbbf24;font-size:13px}
+dialog .row button{padding:8px 14px;line-height:1.5}

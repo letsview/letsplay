@@ -1,7 +1,7 @@
 import { host } from "./host.js";
 const $ = (id) => document.getElementById(id);
 
-let caps = {}, state = "idle", pos = 0, dur = null, dragging = false, list = [], current = null, hideAt, toastAt;
+let caps = {}, state = "idle", pos = 0, dur = null, dragging = false, list = [], current = null, at = null, hideAt, toastAt;
 
 const call = (cmd, args) => host.call(cmd, args).catch((e) => toast(e?.message ?? String(e)));
 function toast(m) {
@@ -37,18 +37,12 @@ function playlist(v) {
 async function recent() {
   const r = (await call("recent_list")) ?? [];
   $("recent").hidden = !r.length;
-  $("recents").replaceChildren(...r.map((x) => {
-    const b = document.createElement("button"), n = document.createElement("span"), t = document.createElement("small");
-    n.textContent = b.title = x.name;
-    t.textContent = x.position ? `${clock(x.position)} 부터` : x.duration ? clock(x.duration) : "";
-    b.append(n, t);
-    b.onclick = () => call("recent_open", { index: x.index });
-    return b;
-  }));
+  $("recents").replaceChildren(...r.map((x) => row(x.name, x.position ? `${clock(x.position)} 부터` : x.duration ? clock(x.duration) : "", () => call("recent_open", { index: x.index }))));
 }
 
 function draw() {
   document.body.classList.toggle("empty", state === "idle");
+  document.body.classList.toggle("browsing", state === "idle" && at != null);
   $("busy").hidden = state !== "opening" && state !== "buffering";
   $("play-i").setAttribute("d", state === "playing" || state === "buffering" ? "M6 4h4v16H6zM14 4h4v16h-4z" : "M7 4l13 8-13 8z");
   $("seek").hidden = !caps.seek || !dur;
@@ -74,6 +68,76 @@ function tracks(list) {
 }
 
 const WHY = { open: "열지 못했습니다 — 파일이 없거나 서버에 연결할 수 없습니다", format: "재생할 수 없는 형식입니다" };
+// ── 서버(WebDAV) — at = { id, name, folder }. folder 는 서버가 준 자리(퍼센트 인코딩)를 그대로 쓴다
+const size = (n) => n == null ? "" : n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(0)} MB` : `${(n / 1e9).toFixed(1)} GB`;
+function row(name, note, onclick) {
+  const b = document.createElement("button"), n = document.createElement("span"), t = document.createElement("small");
+  n.textContent = b.title = name;
+  t.textContent = note;
+  b.append(n, t);
+  b.onclick = onclick;
+  return b;
+}
+async function servers() {
+  const l = (await call("server_list")) ?? [];
+  $("srv-list").replaceChildren(...l.map((s) => {
+    const d = document.createElement("div"), x = document.createElement("button");
+    d.className = "srv";
+    x.textContent = "지우기";
+    x.className = "link";
+    // 한 번 더 눌러야 지운다
+    x.onclick = async () => { if (x.dataset.sure) { await call("server_remove", { id: s.id }); servers(); } else { x.dataset.sure = 1; x.textContent = "정말 지우기"; setTimeout(() => { delete x.dataset.sure; x.textContent = "지우기"; }, 3000); } };
+    d.append(row(s.name, s.user, () => browse(s, "", [])), x);
+    return d;
+  }));
+}
+let asked = 0;
+async function browse(s, folder, trail) {
+  const mine = ++asked;
+  $("busy").hidden = false;
+  const l = await call("server_browse", { id: s.id, folder });
+  if (mine !== asked) return; // 그 사이 다른 곳을 눌렀다
+  $("busy").hidden = true;
+  if (!l) return;
+  at = { id: s.id, folder };
+  $("browse").hidden = false;
+  const steps = [{ name: s.name, path: "" }, ...trail];
+  $("crumbs").replaceChildren(...steps.flatMap((p, i) => {
+    const b = document.createElement("button");
+    b.className = "link";
+    b.textContent = p.name;
+    b.disabled = i === steps.length - 1;
+    b.onclick = () => browse(s, p.path, trail.slice(0, i));
+    return i ? [" / ", b] : [b];
+  }));
+  $("entries").replaceChildren(...l.map((e) => e.folder
+    ? row(`📁 ${e.name}`, "", () => browse(s, e.path, [...trail, e]))
+    : row(e.name, size(e.size), () => call("server_play", { id: s.id, path: e.path }))));
+  if (!l.length) $("entries").textContent = "볼 수 있는 영상이 없습니다";
+  draw();
+}
+$("br-back").onclick = () => { asked++; at = null; $("browse").hidden = true; $("busy").hidden = true; draw(); };
+$("srv-new").onclick = () => { $("srv-form").reset(); note(); $("srv-dlg").showModal(); };
+$("srv-cancel").onclick = () => $("srv-dlg").close();
+const note = (m) => { $("srv-msg").textContent = m ?? (/^http:/i.test($("srv-url").value.trim()) ? "http:// 는 비밀번호가 암호화되지 않은 채 오갑니다. 집 안 서버가 아니면 https:// 를 쓰세요." : ""); };
+$("srv-url").oninput = () => note();
+$("srv-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("srv-ok").disabled = true;
+  note("연결하는 중…");
+  try {
+    const r = await host.call("server_add", { name: $("srv-name").value, url: $("srv-url").value, user: $("srv-user").value, password: $("srv-pass").value });
+    $("srv-pass").value = "";
+    $("srv-dlg").close();
+    if (r.warning) toast(r.warning);
+    servers();
+    browse(r.server, "", []);
+  } catch (x) {
+    note(x?.message ?? String(x));
+  }
+  $("srv-ok").disabled = false;
+};
+
 const on = {
   state(v) {
     state = v;
@@ -114,10 +178,11 @@ for (const kind of ["audio", "subtitle"]) $(kind).onchange = () => call("player_
 addEventListener("mousemove", show);
 addEventListener("dblclick", (e) => { if (state !== "idle" && !e.target.closest("footer,#list")) full(); });
 addEventListener("keydown", (e) => {
-  if (state === "idle" || e.ctrlKey || e.altKey || e.metaKey || e.target.matches("select,#addr")) return;
+  if (state === "idle" || e.ctrlKey || e.altKey || e.metaKey || e.target.matches("select,input:not([type=range])")) return;
   const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - 5), ArrowRight: () => seekTo(pos + 5), ArrowUp: () => volume(+$("vol").value + 5), ArrowDown: () => volume(+$("vol").value - 5), f: full, F: full, ㄹ: full, PageUp: () => step(-1), PageDown: () => step(1), l: panel, L: panel, ㅣ: panel, Escape: () => host.fullscreen(false) };
   if (keys[e.key]) { e.preventDefault(); show(); keys[e.key](); }
 });
+servers();
 await host.onPlayer((u) => { on[u.type]?.(u.value); draw(); });
 recent();
 caps = (await call("player_ready"))?.capabilities ?? {};

@@ -4,8 +4,22 @@ use std::path::PathBuf;
 #[derive(Clone, PartialEq, Eq)]
 pub struct Media {
     pub location: Location,
-    /// 요청 헤더(WebDAV 인증 등). 주소에 비밀번호를 넣지 않기 위한 것
-    pub headers: Vec<(String, String)>,
+    /// http(s) 서버의 계정. 메모리에만 둔다
+    pub credentials: Option<Credentials>,
+    /// 등록한 서버에서 고른 것이면 그 자리 — 기록에는 주소 대신 이것을 남긴다
+    pub origin: Option<Origin>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Credentials {
+    pub user: String,
+    pub password: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Origin {
+    pub library: String,
+    /// [`crate::Entry::path`]
+    pub path: String,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -19,7 +33,11 @@ pub enum Location {
 
 impl Media {
     pub fn file(p: impl Into<PathBuf>) -> Self {
-        Self { location: Location::File(p.into()), headers: vec![] }
+        Self::at(Location::File(p.into()))
+    }
+
+    pub fn at(location: Location) -> Self {
+        Self { location, credentials: None, origin: None }
     }
 
     /// 사용자가 넣은 글자(경로나 주소)를 해석한다. 모르는 방식은 거절한다 —
@@ -40,7 +58,7 @@ impl Media {
             },
             Some(_) => return bad("서버 주소가 없음"),
         };
-        Ok(Self { location, headers: vec![] })
+        Ok(Self::at(location))
     }
 
     /// 엔진(C 라이브러리)에 넘길 주소. 파일은 절대 경로로 —
@@ -49,7 +67,12 @@ impl Media {
     pub fn address(&self) -> Result<Vec<u8>, PlayError> {
         match &self.location {
             Location::File(p) => native(&std::path::absolute(p).map_err(|e| PlayError::new(ErrorKind::Open, e.to_string()))?),
-            Location::Http(u) | Location::Rtsp(u) => Ok(u.clone().into_bytes()),
+            Location::Http(u) | Location::Rtsp(u) => Ok(match (&self.credentials, u.split_once("://")) {
+                // 헤더로 주면 서버가 다른 곳으로 보낼 때 따라간다. 주소에 넣으면 엔진이 그 서버에만 보내고 Digest 도 된다
+                (Some(c), Some((scheme, rest))) => format!("{scheme}://{}:{}@{rest}", encode(c.user.as_bytes(), false), encode(c.password.as_bytes(), false)),
+                _ => u.clone(),
+            }
+            .into_bytes()),
         }
     }
 
@@ -58,7 +81,7 @@ impl Media {
         match &self.location {
             Location::File(_) => false,
             Location::Http(u) | Location::Rtsp(u) => {
-                !self.headers.is_empty() || u.split_once("://").is_some_and(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or("").contains('@'))
+                self.credentials.is_some() || u.split_once("://").is_some_and(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or("").contains('@'))
             }
         }
     }
@@ -69,8 +92,11 @@ impl Media {
 
     /// 화면과 로그에 쓰는 이름 — 주소 안의 계정과 질의(토큰)는 뺀다
     pub fn display_name(&self) -> String {
+        if let Some(o) = &self.origin {
+            return readable(&decode(o.path.trim_end_matches('/').rsplit('/').next().unwrap_or("")));
+        }
         match &self.location {
-            Location::File(p) => readable(p.file_name().unwrap_or(p.as_os_str())),
+            Location::File(p) => file_name(p),
             Location::Http(u) | Location::Rtsp(u) => {
                 let (scheme, rest) = u.split_once("://").unwrap_or(("", u));
                 let rest = rest.split(['?', '#']).next().unwrap_or("");
@@ -86,15 +112,48 @@ impl Media {
 }
 
 /// 보여 주기 위한 이름. UTF-8 이 아니면 EUC-KR(CP949)로 읽어 본다
-fn readable(n: &std::ffi::OsStr) -> String {
+pub fn readable(n: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(n) {
+        return s.into();
+    }
+    let (s, _, bad) = encoding_rs::EUC_KR.decode(n);
+    if bad { String::from_utf8_lossy(n).into_owned() } else { s.into_owned() }
+}
+fn file_name(p: &std::path::Path) -> String {
+    let n = p.file_name().unwrap_or(p.as_os_str());
     #[cfg(unix)]
-    if n.to_str().is_none() {
-        let (s, _, bad) = encoding_rs::EUC_KR.decode(std::os::unix::ffi::OsStrExt::as_bytes(n));
-        if !bad {
-            return s.into_owned();
+    return readable(std::os::unix::ffi::OsStrExt::as_bytes(n));
+    #[cfg(not(unix))]
+    n.to_string_lossy().into_owned()
+}
+
+/// 퍼센트 인코딩. `slash` 면 / 는 남긴다
+pub fn encode(b: &[u8], slash: bool) -> String {
+    b.iter().fold(String::new(), |mut s, &c| {
+        if c.is_ascii_alphanumeric() || b"-_.~".contains(&c) || (slash && c == b'/') {
+            s.push(c as char);
+        } else {
+            s.push_str(&format!("%{c:02X}"));
+        }
+        s
+    })
+}
+pub fn decode(s: &str) -> Vec<u8> {
+    let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);
+    while i < b.len() {
+        let hex = |k: usize| b.get(k).and_then(|c| (*c as char).to_digit(16));
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
         }
     }
-    n.to_string_lossy().into_owned()
+    out
 }
 
 #[cfg(unix)]
@@ -108,10 +167,10 @@ fn native(p: &std::path::Path) -> Result<Vec<u8>, PlayError> {
     p.to_str().map(|s| s.as_bytes().to_vec()).ok_or_else(|| PlayError::new(ErrorKind::BadAddress, "읽을 수 없는 파일 이름"))
 }
 
-// 비밀번호와 헤더가 로그로 새지 않게
+// 비밀번호가 로그로 새지 않게
 impl std::fmt::Debug for Media {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Media({}, 헤더 {}개)", self.display_name(), self.headers.len())
+        write!(f, "Media({})", self.display_name())
     }
 }
 
@@ -125,6 +184,8 @@ pub struct PlayError {
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
     BadAddress,
+    /// 계정이나 비밀번호가 맞지 않음
+    Auth,
     /// 열 수 없음(없는 파일·연결 실패)
     Open,
     /// 형식이나 코덱을 모름
@@ -163,13 +224,29 @@ mod tests {
 
     #[test]
     fn hides_secrets() {
-        let mut m = Media::parse("rtsp://admin:p@ss@cam:554/live?token=abc").unwrap();
-        m.headers.push(("Authorization".into(), "Basic zzz".into()));
+        let m = Media::parse("rtsp://admin:p@ss@cam:554/live?token=abc").unwrap();
         assert_eq!(m.display_name(), "rtsp://cam:554/live");
         let d = format!("{m:?}");
-        assert!(!d.contains("p@ss") && !d.contains("abc") && !d.contains("zzz"), "{d}");
+        assert!(!d.contains("p@ss") && !d.contains("abc"), "{d}");
         assert_eq!(m.address().unwrap(), b"rtsp://admin:p@ss@cam:554/live?token=abc");
         assert!(m.has_credentials() && !Media::parse("https://h/a@b.mp4").unwrap().has_credentials());
+    }
+
+    #[test]
+    fn puts_credentials_in_the_engine_address_only() {
+        let mut m = Media::parse("https://h/dav/a%20b.mp4").unwrap();
+        m.credentials = Some(Credentials { user: "가@b".into(), password: "p:/?#%".into() });
+        m.origin = Some(Origin { library: "1".into(), path: "a%20b.mp4".into() });
+        assert_eq!(m.address().unwrap(), b"https://%EA%B0%80%40b:p%3A%2F%3F%23%25@h/dav/a%20b.mp4");
+        assert_eq!((m.display_name().as_str(), m.has_credentials()), ("a b.mp4", true));
+        assert_eq!(format!("{m:?}"), "Media(a b.mp4)");
+    }
+
+    #[test]
+    fn percent_coding() {
+        assert_eq!(decode("a%2Fb%zz%4"), b"a/b%zz%4");
+        let odd = b"/\xbf\xb5 1.mkv";
+        assert_eq!((encode(odd, true).as_str(), decode(&encode(odd, true))), ("/%BF%B5%201.mkv", odd.to_vec()));
     }
 
     #[cfg(unix)]

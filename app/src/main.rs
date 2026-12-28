@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! 엔진을 고르고, 플랫폼을 붙이고, 화면의 명령을 Player 로 넘긴다. 동작은 lp-session 에 있다.
 mod platform;
+mod secrets;
 
 use lp_core::*;
 use lp_session::*;
@@ -62,8 +63,7 @@ fn player_open_address(p: P, input: String) -> Done {
 }
 #[tauri::command(async)]
 fn player_pick(app: AppHandle, p: P, add: bool) -> Done {
-    const MEDIA: &[&str] = &["mp4", "mkv", "webm", "mov", "avi", "ts", "m2ts", "mts", "mpg", "mpeg", "m4v", "wmv", "flv", "ogv", "3gp", "mp3", "flac", "m4a", "ogg", "opus", "wav"];
-    let picked = app.dialog().file().add_filter("영상·음악", MEDIA).add_filter("모든 파일", &["*"]).blocking_pick_files().unwrap_or_default();
+    let picked = app.dialog().file().add_filter("영상·음악", MEDIA_EXTENSIONS).add_filter("모든 파일", &["*"]).blocking_pick_files().unwrap_or_default();
     let list = picked.into_iter().filter_map(|f| f.into_path().ok()).map(Media::file).collect();
     if add { p.enqueue(list) } else { p.open(list) }
 }
@@ -112,12 +112,44 @@ fn recent_clear(p: P) {
     p.clear_recent()
 }
 
+type S<'a> = Tauri<'a, Arc<Servers>>;
+#[derive(serde::Serialize)]
+struct Added {
+    server: Server,
+    warning: Option<String>,
+}
+#[tauri::command(async)]
+fn server_list(s: S) -> Vec<Server> {
+    s.list()
+}
+#[tauri::command(async)]
+fn server_add(s: S, name: String, url: String, user: String, password: String) -> Result<Added, PlayError> {
+    s.add(&name, &url, &user, &password).map(|(server, warning)| Added { server, warning })
+}
+#[tauri::command(async)]
+fn server_remove(s: S, id: String) -> Done {
+    s.remove(&id)
+}
+#[tauri::command(async)]
+fn server_browse(s: S, id: String, folder: String) -> Result<Vec<Entry>, PlayError> {
+    s.browse(&id, &folder)
+}
+/// 고른 영상부터, 같은 폴더의 영상을 재생 목록으로
+#[tauri::command(async)]
+fn server_play(s: S, p: P, id: String, path: String) -> Done {
+    let (list, first) = s.playlist(&id, &path)?;
+    p.open_at(list, first)
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let h = app.handle().clone();
     let paths = AppPaths { config: app.path().app_config_dir()?, data: app.path().app_data_dir()? };
+    let servers = Arc::new(Servers::new(paths.clone(), Box::new(secrets::Keyring), |s, who| Ok(Box::new(lp_webdav::WebDav::new(&s.id, &s.url, who)?))));
+    let resolver = servers.clone();
     let player = Player::new(
         paths,
         make_engine,
+        Box::new(move |o| resolver.media(o)),
         Arc::new(move |u| {
             if !matches!(u, Update::Engine(Event::Position(_))) {
                 log(|| format!("{u:?}"));
@@ -147,6 +179,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if let Err(e) = player.info() {
         eprintln!("재생 엔진: {e}");
     }
+    app.manage(servers);
     app.manage(player);
     Ok(())
 }
@@ -155,7 +188,8 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            player_ready, player_open_address, player_pick, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_track, recent_list, recent_open, recent_clear
+            player_ready, player_open_address, player_pick, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_track, recent_list, recent_open, recent_clear,
+            server_list, server_add, server_remove, server_browse, server_play
         ])
         .setup(setup)
         // 끌어다 놓은 파일은 여기서 받는다 — 화면(JS)을 거치면 글자로 바뀐다
