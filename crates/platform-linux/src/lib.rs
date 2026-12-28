@@ -2,7 +2,7 @@
 //! 창 번호를 넘기는 방식(wid)은 Wayland 에서 안 되므로 쓰지 않는다.
 #![cfg(target_os = "linux")]
 use glib::translate::ToGlibPtr;
-use gtk::prelude::*;
+use gtk::{gio, prelude::*};
 use lp_core::{FrameRenderer, Graphics, NativeDisplay, RenderTarget, VideoSurface};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
@@ -63,6 +63,56 @@ pub fn prepare() {
 const EGL_DRIVERS: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
 /// 사용자가 이 가운데 하나라도 정했으면 건드리지 않는다
 const WEBVIEW_CHOICES: [&str; 6] = [EGL_DRIVERS, "__EGL_VENDOR_LIBRARY_DIRS", "WEBKIT_FORCE_DMABUF_RENDERER", "WEBKIT_DMABUF_RENDERER_FORCE_SHM", "WEBKIT_DISABLE_DMABUF_RENDERER", "WEBKIT_DISABLE_COMPOSITING_MODE"];
+
+/// 보는 동안 화면이 꺼지거나 잠기지 않게 한다. 돌려준 것을 true 로 부르면 막고 false 로 부르면 푼다.
+/// 데스크톱이 답하지 않아도 재생이 기다리지 않게 따로 도는 스레드에서 부탁한다. 앱이 꺼지면 데스크톱이 스스로 푼다
+pub fn keep_awake() -> impl Fn(bool) + Send + Sync {
+    let (tx, rx) = std::sync::mpsc::channel::<bool>();
+    let r = std::thread::Builder::new().name("awake".into()).spawn(move || {
+        let (mut bus, mut held) = (None, None::<(usize, u32)>);
+        while let Ok(mut on) = rx.recv() {
+            on = rx.try_iter().last().unwrap_or(on); // 밀렸으면 마지막 것만
+            if on == held.is_some() {
+                continue;
+            }
+            if bus.is_none() {
+                bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok();
+            }
+            let Some(b) = &bus else { continue };
+            held = match held.take() {
+                Some((i, cookie)) => {
+                    let _ = ask(b, &AWAKE[i], AWAKE[i].release, &(cookie,).to_variant());
+                    None
+                }
+                None => AWAKE.iter().enumerate().find_map(|(i, w)| Some((i, ask(b, w, w.hold, &(w.args)())?.child_value(0).get::<u32>()?))),
+            };
+        }
+    });
+    if let Err(e) = r {
+        eprintln!("화면 꺼짐을 막지 못함: {e}");
+    }
+    let tx = Mutex::new(tx);
+    move |on| {
+        let _ = tx.lock().unwrap().send(on);
+    }
+}
+struct Awake {
+    name: &'static str,
+    path: &'static str,
+    hold: &'static str,
+    release: &'static str,
+    args: fn() -> glib::Variant,
+}
+const WHY_AWAKE: &str = "영상 재생 중";
+/// 앞의 것부터 해 본다. 첫째는 KDE·GNOME·Xfce·Cinnamon 이 함께 쓰는 것
+const AWAKE: [Awake; 2] = [
+    Awake { name: "org.freedesktop.ScreenSaver", path: "/org/freedesktop/ScreenSaver", hold: "Inhibit", release: "UnInhibit", args: || ("LetsPlay", WHY_AWAKE).to_variant() },
+    // 8 = 화면을 쉬게 하지 않는다
+    Awake { name: "org.gnome.SessionManager", path: "/org/gnome/SessionManager", hold: "Inhibit", release: "Uninhibit", args: || ("LetsPlay", 0u32, WHY_AWAKE, 8u32).to_variant() },
+];
+fn ask(bus: &gio::DBusConnection, w: &Awake, method: &str, args: &glib::Variant) -> Option<glib::Variant> {
+    bus.call_sync(Some(w.name), w.path, w.name, method, Some(args), None, gio::DBusCallFlags::NONE, 3000, gio::Cancellable::NONE).ok()
+}
 
 fn mesa_in(dir: &Path) -> Option<PathBuf> {
     std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "json") && p.file_name().is_some_and(|n| n.to_string_lossy().contains("mesa")))

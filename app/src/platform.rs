@@ -29,6 +29,16 @@ pub fn fonts(_: &tauri::WebviewWindow) -> Vec<String> {
     vec![]
 }
 
+/// 화면이 꺼지지 않게 막고(true) 푸는(false) 것
+#[cfg(target_os = "linux")]
+pub fn keep_awake() -> impl Fn(bool) + Send + Sync {
+    lp_platform_linux::keep_awake()
+}
+#[cfg(not(target_os = "linux"))]
+pub fn keep_awake() -> impl Fn(bool) + Send + Sync {
+    |_| {}
+}
+
 /// 끌어다 놓은 것의 원래 경로
 #[cfg(target_os = "linux")]
 pub fn dropped_paths(seen: &[PathBuf]) -> Vec<PathBuf> {

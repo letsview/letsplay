@@ -7,7 +7,7 @@ use lp_core::*;
 use lp_session::*;
 use std::ffi::OsString;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State as Tauri, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
@@ -232,6 +232,30 @@ fn camera_play(c: C, p: P, id: String) -> Done {
     p.open_at(list, first)
 }
 
+/// 영상을 보고 있나 — 그동안만 화면이 꺼지지 않게 한다. 소리만 있는 것은 화면을 꺼도 된다
+#[derive(Default)]
+struct Watching {
+    picture: bool,
+    playing: bool,
+    told: bool,
+}
+impl Watching {
+    /// 바뀌었으면 바뀐 값
+    fn see(&mut self, u: &Update) -> Option<bool> {
+        match u {
+            Update::Engine(Event::Video(_)) => self.picture = true,
+            Update::Engine(Event::State(State::Opening)) => {
+                self.picture = false; // 다음 영상으로 넘어가는 사이에는 그대로
+                return None;
+            }
+            Update::Engine(Event::State(s)) => self.playing = matches!(s, State::Playing | State::Buffering),
+            _ => return None,
+        }
+        let on = self.playing && self.picture;
+        (std::mem::replace(&mut self.told, on) != on).then_some(on)
+    }
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // 오른쪽 버튼 메뉴의 붙여넣기에 필요하다. 설정 파일로는 켤 수 없어 창을 여기서 만든다
     tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?.enable_clipboard_access().build()?;
@@ -240,6 +264,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let keyring: Arc<dyn Secrets> = Arc::new(secrets::Keyring);
     app.manage(Cameras::new(paths.clone(), keyring.clone()));
     let servers = Arc::new(Servers::new(paths.clone(), keyring, |s, who| Ok(Box::new(lp_webdav::WebDav::new(&s.id, &s.url, who)?.show_hidden(s.hidden)))));
+    let (awake, watching) = (platform::keep_awake(), Mutex::new(Watching::default()));
     let player = Player::new(
         paths,
         make_engine,
@@ -247,6 +272,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(move |u| {
             if !matches!(u, Update::Engine(Event::Position(_))) {
                 log(|| format!("{u:?}"));
+            }
+            if let Some(on) = watching.lock().unwrap().see(&u) {
+                awake(on);
             }
             let _ = h.emit("player", &u);
         }),
