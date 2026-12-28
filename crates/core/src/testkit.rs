@@ -88,6 +88,9 @@ pub fn conformance(make: impl Fn(EventSink) -> Box<dyn MediaEngine>, good: &Medi
     }
     assert_eq!(e.set_volume(0.5).is_ok(), caps.audio);
     assert_eq!(e.set_speed(2.0).is_ok(), caps.speed);
+    for f in [Fit::Ratio(4.0 / 3.0), Fit::Crop, Fit::Stretch, Fit::Original] {
+        assert_eq!(e.set_fit(f).is_ok(), caps.fit);
+    }
     let odd = SubtitleStyle { scale: 1.5, font: "없는 글꼴, x".into(), bold: true, color: "#FFEE00".into(), outline: 0.0, background: 0.5, force: true, ..Default::default() };
     for subtitle in [odd, SubtitleStyle::default()] {
         let subtitle_by_app = subtitle.force;

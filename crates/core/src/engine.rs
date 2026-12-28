@@ -23,6 +23,10 @@ pub trait MediaEngine: Send {
     fn set_speed(&mut self, _speed: f64) -> Result<(), PlayError> {
         Err(unsupported("배속"))
     }
+    /// 영상을 화면에 맞추는 법. 재생 중에도 바로 바뀌고, 다음에 여는 것에도 남는다
+    fn set_fit(&mut self, _fit: Fit) -> Result<(), PlayError> {
+        Err(unsupported("화면 비율"))
+    }
     /// None = 끄기
     fn select_track(&mut self, _kind: TrackKind, _id: Option<i64>) -> Result<(), PlayError> {
         Err(unsupported("트랙 고르기"))
@@ -43,6 +47,20 @@ pub trait MediaEngine: Send {
     fn set_delay(&mut self, _kind: TrackKind, _seconds: f64) -> Result<(), PlayError> {
         Err(unsupported("싱크 조절"))
     }
+}
+
+/// 영상을 화면에 맞추는 법
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    /// 영상의 비율대로. 남는 곳은 검게
+    Original,
+    /// 비율이 잘못 적힌 영상을 이 비율(가로/세로)로
+    Ratio(f64),
+    /// 비율은 두고 화면이 찰 때까지 키운다. 넘치는 곳은 잘린다
+    Crop,
+    /// 비율을 버리고 화면에 꽉 채운다
+    Stretch,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +105,7 @@ pub struct Capabilities {
     pub audio: bool,
     pub seek: bool,
     pub speed: bool,
+    pub fit: bool,
     pub tracks: bool,
     pub external_subtitles: bool,
     pub delay: bool,

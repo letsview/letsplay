@@ -102,6 +102,10 @@ fn player_volume(p: P, volume: f64) -> Done {
     p.volume(volume)
 }
 #[tauri::command(async)]
+fn player_fit(p: P, fit: lp_core::Fit) -> Done {
+    p.fit(fit)
+}
+#[tauri::command(async)]
 fn player_speed(p: P, speed: f64) -> Done {
     p.speed(speed)
 }
@@ -311,7 +315,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, recent_list, recent_open, recent_clear,
+            player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_fit, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, recent_list, recent_open, recent_clear,
             server_list, server_save, server_remove, server_browse, server_play,
             subtitle_browse, subtitle_add, camera_list, camera_add, camera_remove, camera_play
         ])

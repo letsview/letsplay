@@ -3,7 +3,7 @@ import { h, dialog, typing, editMenu, unhint } from "./kit/kit.js";
 const $ = (id) => document.getElementById(id);
 const when = (id, type, f) => $(id).addEventListener(type, f);
 
-let caps = {}, state = "idle", pos = 0, dur = null, list = [], current = null, at = null, live = false, speed = 1, loud = 100, hideAt, prefs = { skip_seconds: 5 };
+let caps = {}, state = "idle", pos = 0, dur = null, list = [], current = null, at = null, live = false, speed = 1, fit = 0, seen = false, loud = 100, hideAt, prefs = { skip_seconds: 5 };
 let own = { audio: [], subtitle: [] }, lastSubtitle = null;
 
 const call = (cmd, args) => host.call(cmd, args).catch((e) => toast(e?.kind === "subtitle" ? why(e) : e?.message ?? String(e)));
@@ -142,6 +142,15 @@ async function subtitles(folder) {
 }
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2], pace = (v) => v === 1 ? "보통" : `${v}배`;
 const speedPage = () => ({ title: "재생 속도", items: SPEEDS.map((v) => ({ label: pace(v), checked: v === speed, press: () => { speed = v; call("player_speed", { speed: v }); } })) });
+/// 화면 비율. 앱을 끌 때까지 남는다
+const FITS = [["원본", "original"], ["16:9", { ratio: 16 / 9 }], ["4:3", { ratio: 4 / 3 }], ["1.85:1", { ratio: 1.85 }], ["2.35:1", { ratio: 2.35 }], ["잘라서 채우기", "crop"], ["늘려서 채우기", "stretch"]];
+function reshape(i) {
+  if (!caps.fit || !seen) return;
+  fit = i % FITS.length;
+  call("player_fit", { fit: FITS[fit][1] });
+  if ($("options").hidden) note1(`화면 비율 ${FITS[fit][0]}`);
+}
+const fitPage = () => ({ title: "화면 비율", items: FITS.map(([label], i) => ({ label, checked: i === fit, press: () => reshape(i) })) });
 const syncPage = () => ({ title: "싱크", items: [
   ...["subtitle", "audio"].filter(has).map((k) => ({ label: NAME[k], value: late(k), words: ["빨리", "늦게"], less: () => shift(k, delay[k] - STEP[k]), more: () => shift(k, delay[k] + STEP[k]) })),
   { label: "모두 처음으로", press: () => { shift("subtitle", 0); shift("audio", 0); } },
@@ -151,6 +160,7 @@ const options = () => ({ items: [
   (caps.external_subtitles || (caps.tracks && has("subtitle"))) && { icon: "captions", label: "자막", value: picked("subtitle") ? called(picked("subtitle")) : "끔", page: trackPage("subtitle") },
   caps.tracks && own.audio.length > 1 && { icon: "sound", label: "소리", value: picked("audio") ? called(picked("audio")) : "끔", page: trackPage("audio") }, // 고를 것이 있을 때만
   caps.speed && dur && { icon: "speed", label: "재생 속도", value: pace(speed), page: speedPage },
+  caps.fit && seen && { icon: "fit", label: "화면 비율", value: FITS[fit][0], page: fitPage },
   caps.delay && (has("subtitle") || has("audio")) && { icon: "sync", label: "자막·소리 싱크", value: delay.subtitle || delay.audio ? "맞춤" : "그대로", page: syncPage },
 ].filter(Boolean) });
 /// 오른쪽 버튼 메뉴
@@ -298,7 +308,7 @@ const on = {
     if (v === "playing" || v === "paused" || v === "idle") retry(null);
     show(); // 재생을 시작하면 숨기는 시계도 다시 돈다
     if (v === "opening" || v === "idle") on.subtitle("");
-    if (v === "opening") { pos = 0; dur = null; $("info").textContent = ""; tracks([]); }
+    if (v === "opening") { seen = false; pos = 0; dur = null; $("info").textContent = ""; tracks([]); }
     if (v === "idle") { recent(); $("title").textContent = "LetsPlay"; host.title("LetsPlay"); $("list").hidden = true; $("options").close(); $("sub-dlg").close(); }
     $("options").refresh();
   },
@@ -308,7 +318,7 @@ const on = {
   tracks,
   playlist,
   retry,
-  video(v) { $("info").textContent = `${v.width}×${v.height}${v.hardware ? ` · ${v.hardware}` : ""}`; },
+  video(v) { seen = true; $("info").textContent = `${v.width}×${v.height}${v.hardware ? ` · ${v.hardware}` : ""}`; },
   error(e) { toast(why(e)); },
 };
 
@@ -473,7 +483,7 @@ addEventListener("keydown", (e) => {
   if (e.key === "Tab") show(); // 숨은 단추로 옮겨 가지 않게
   if (e.key === ",") return settings();
   if (dialog() || state === "idle" || e.ctrlKey || e.altKey || e.metaKey) return;
-  const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - prefs.skip_seconds), ArrowRight: () => seekTo(pos + prefs.skip_seconds), ArrowUp: () => volume($("vol").value + 5, true), ArrowDown: () => volume($("vol").value - 5, true), f: full, F: full, ㄹ: full, m: mute, M: mute, ㅡ: mute, c: captions, C: captions, ㅊ: captions, PageUp: () => step(-1), PageDown: () => step(1), z: () => shift("subtitle", delay.subtitle - 0.1), x: () => shift("subtitle", delay.subtitle + 0.1), ㅋ: () => keys.z(), ㅌ: () => keys.x(), Z: () => keys.z(), X: () => keys.x(), l: panel, L: panel, ㅣ: panel, Escape: () => host.fullscreen(false) };
+  const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - prefs.skip_seconds), ArrowRight: () => seekTo(pos + prefs.skip_seconds), ArrowUp: () => volume($("vol").value + 5, true), ArrowDown: () => volume($("vol").value - 5, true), f: full, F: full, ㄹ: full, m: mute, M: mute, ㅡ: mute, a: () => reshape(fit + 1), A: () => keys.a(), ㅁ: () => keys.a(), c: captions, C: captions, ㅊ: captions, PageUp: () => step(-1), PageDown: () => step(1), z: () => shift("subtitle", delay.subtitle - 0.1), x: () => shift("subtitle", delay.subtitle + 0.1), ㅋ: () => keys.z(), ㅌ: () => keys.x(), Z: () => keys.z(), X: () => keys.x(), l: panel, L: panel, ㅣ: panel, Escape: () => host.fullscreen(false) };
   if (keys[e.key]) { e.preventDefault(); show(); keys[e.key](); }
 });
 servers();

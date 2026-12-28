@@ -313,6 +313,9 @@ impl Player {
         }
         g.engine()?.seek(seconds)
     }
+    pub fn fit(&self, fit: Fit) -> Result<(), PlayError> {
+        self.lock().engine()?.set_fit(fit)
+    }
     pub fn speed(&self, speed: f64) -> Result<(), PlayError> {
         self.lock().engine()?.set_speed(speed)
     }

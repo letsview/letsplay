@@ -115,6 +115,8 @@ pub struct MpvEngine {
     speed: f64,
     /// 모양이 정해진 자막을 다루는 이 mpv 의 원래 방식
     ass_override: String,
+    /// 영상에 적힌 비율을 따르게 하는 이 mpv 의 값
+    own_ratio: String,
     /// LIVE 의 원래 값
     normal: Vec<(&'static str, String)>,
     video: Option<VideoOutput>,
@@ -190,9 +192,10 @@ impl MpvEngine {
         mpv.check(unsafe { (mpv.api.request_log)(h, c"warn".as_ptr()) })?;
         let normal = LIVE.iter().filter_map(|(k, _)| Some((*k, mpv.get(k)?))).collect();
         let ass_override = mpv.get("sub-ass-override").unwrap_or("yes".into());
+        let own_ratio = mpv.get("video-aspect-override").unwrap_or("-1".into());
         let m = mpv.clone();
         let events = std::thread::Builder::new().name("mpv-events".into()).spawn(move || Pump::new(m, sink).run()).map_err(|e| engine(e.to_string()))?;
-        Ok(Self { address: None, speed: 1.0, ass_override, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
+        Ok(Self { address: None, speed: 1.0, ass_override, own_ratio, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
     }
 }
 
@@ -220,7 +223,7 @@ impl MediaEngine for MpvEngine {
         "mpv"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { audio: true, seek: true, speed: true, tracks: true, external_subtitles: true, delay: true, hardware_decoding: true }
+        Capabilities { audio: true, seek: true, speed: true, fit: true, tracks: true, external_subtitles: true, delay: true, hardware_decoding: true }
     }
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
@@ -266,6 +269,12 @@ impl MediaEngine for MpvEngine {
             return Ok(());
         }
         self.mpv.set("speed", &format!("{:.3}", self.speed))
+    }
+    fn set_fit(&mut self, fit: Fit) -> Result<(), PlayError> {
+        let m = &self.mpv;
+        m.set("video-aspect-override", &if let Fit::Ratio(r) = fit { format!("{:.4}", r.clamp(0.1, 10.0)) } else { self.own_ratio.clone() })?;
+        m.set("panscan", if fit == Fit::Crop { "1" } else { "0" })?;
+        m.set("keepaspect", if fit == Fit::Stretch { "no" } else { "yes" })
     }
     fn select_track(&mut self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayError> {
         let k = match kind {
@@ -446,8 +455,14 @@ impl Pump {
                 }
             }
             b"dwidth" | b"dheight" | b"hwdec-current" => {
-                let n = |k| self.mpv.get(k).and_then(|s| s.parse().ok());
-                if let (Some(width), Some(height)) = (n("dwidth"), n("dheight")) {
+                let n = |k| self.mpv.get(k).and_then(|s| s.parse::<u32>().ok());
+                // 사용자가 비율을 바꿔도 영상의 크기는 그대로다
+                let own = match (n("video-dec-params/dw"), n("video-dec-params/dh"), n("video-dec-params/rotate")) {
+                    (Some(w), Some(h), Some(90 | 270)) => (Some(h), Some(w)),
+                    (Some(w), Some(h), _) => (Some(w), Some(h)),
+                    _ => (n("dwidth"), n("dheight")),
+                };
+                if let (Some(width), Some(height)) = own {
                     let v = VideoInfo { width, height, hardware: self.mpv.get("hwdec-current").filter(|h| !h.is_empty() && h != "no") };
                     if self.video.as_ref() != Some(&v) {
                         self.video = Some(v.clone());
