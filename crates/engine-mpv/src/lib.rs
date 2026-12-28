@@ -228,9 +228,9 @@ impl MediaEngine for MpvEngine {
         } else {
             self.normal.iter().try_for_each(|(k, v)| m.set(k, v))?;
         }
-        // 끊긴 카메라에 다시 붙을 때는 마지막 그림을 그대로 둔다
+        // 끊긴 것에 다시 붙을 때는 마지막 그림을 그대로 둔다
         let here = media.address()?;
-        if !(media.is_live() && self.address.as_ref() == Some(&here)) {
+        if !((media.is_live() || start > 0.0) && self.address.as_ref() == Some(&here)) {
             m.cover(WAITING_FILE);
         }
         self.address = Some(here);

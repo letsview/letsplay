@@ -11,6 +11,7 @@ struct Shared {
     open: bool,
     freeze: bool,
     paused: bool,
+    end: f64,
     pos: f64,
     frame: Option<Arc<VideoFrame>>,
     redraw: Option<RedrawFn>,
@@ -26,7 +27,8 @@ impl FrameStream for Frames {
     }
 }
 
-/// 이름에 "없는" 이 든 것은 열지 못하고, "암호" 는 계정이 틀리고, "멈춤" 은 0.5 초에서 멎는다
+/// 이름에 "없는" 이 든 것은 열지 못하고, "암호" 는 계정이 틀리고, "멈춤" 은 0.5 초에서 멎는다.
+/// "끊김" 은 1 초 앞에서 열면 1 초에서, "짧음" 은 언제나 1 초에서 끝난다(길이는 2 초라고 한다)
 pub struct FakeEngine {
     s: Arc<Mutex<Shared>>,
     sink: EventSink,
@@ -47,14 +49,14 @@ impl FakeEngine {
                 if !g.open || g.paused || (g.freeze && g.pos > 0.5) {
                     continue;
                 }
-                g.pos = (g.pos + TICK).min(LENGTH);
+                g.pos = (g.pos + TICK).min(g.end);
                 let c = (g.pos / LENGTH * 255.0) as u8;
                 g.frame = Some(Arc::new(VideoFrame { width: 16, height: 9, rgba: [c, 128, 255 - c, 255].repeat(16 * 9), serial }));
-                let (pos, redraw) = (g.pos, g.redraw.clone());
-                g.open = pos < LENGTH;
+                let (pos, end, redraw) = (g.pos, g.end, g.redraw.clone());
+                g.open = pos < end;
                 drop(g);
                 sink2(Event::Position(pos));
-                if pos >= LENGTH {
+                if pos >= end {
                     sink2(Event::State(State::Ended));
                 }
                 if let Some(f) = redraw {
@@ -95,6 +97,7 @@ impl MediaEngine for FakeEngine {
         (self.sink)(Event::Video(VideoInfo { width: 16, height: 9, hardware: None }));
         (self.sink)(Event::State(State::Playing));
         let mut g = self.s.lock().unwrap();
+        g.end = if name.contains("짧음") || (name.contains("끊김") && start < 0.99) { 1.0 } else { LENGTH };
         g.freeze = name.contains("멈춤");
         (g.open, g.paused, g.pos) = (true, false, start);
         Ok(())

@@ -16,7 +16,7 @@ pub enum Update {
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum PlaylistUpdate {
     Playlist { items: Vec<Item>, current: Option<usize>, volume: f64, live: bool, subtitle_delay: f64, audio_delay: f64 },
-    /// 실시간이 끊겨 다시 연결하려고 기다린다
+    /// 끊겨서 다시 연결하려고 기다린다
     Retry { attempt: u32, seconds: f64 },
 }
 /// 화면에는 이름만 준다. 경로는 여기서만 갖는다(글자로 바꾸면 깨지는 이름이 있다)
@@ -74,6 +74,7 @@ struct Inner {
     pace: Pace,
     /// 지금 것이 실시간일 때만
     live: Option<Live>,
+    lost: Option<Lost>,
 }
 
 const SAVE_EVERY: Duration = Duration::from_secs(10);
@@ -87,10 +88,24 @@ struct Pace {
     frozen: Duration,
     /// 열기가 이만큼 걸리면 실패로 본다
     opening: Duration,
+    /// 서버의 영상이 이만큼(초) 남기고 끝나면 끊긴 것으로 본다
+    left: f64,
 }
-const PACE: Pace = Pace { first: Duration::from_secs(1), frozen: Duration::from_secs(8), opening: Duration::from_secs(20) };
+const PACE: Pace = Pace { first: Duration::from_secs(1), frozen: Duration::from_secs(8), opening: Duration::from_secs(20), left: 5.0 };
 /// 한 번도 연결되지 않은 것은 이만큼만 해 본다 — 주소가 틀렸을 때 끝없이 두드리지 않게
 const TRIES_AT_FIRST: u32 = 3;
+
+/// 보던 서버의 영상이 끊겼을 때 다시 해 보는 횟수. 30 초 간격까지 벌어지므로 10 분쯤이다
+const TRIES_WHEN_LOST: u32 = 22;
+
+/// 서버의 영상을 보다가 끊겼다. 보던 자리부터 다시 연다
+struct Lost {
+    at: f64,
+    attempt: u32,
+    /// 다시 열렸는데도 나아가지 못한 횟수 — 끊긴 것이 아니라 원래 거기까지인 파일이다
+    stuck: u32,
+    retry_at: Option<Instant>,
+}
 
 /// 실시간 하나의 상태
 struct Live {
@@ -153,6 +168,7 @@ impl Player {
             dirty: false,
             pace: PACE,
             live: None,
+            lost: None,
         }));
         let weak = Arc::downgrade(&inner);
         std::thread::Builder::new().name("player".into()).spawn(move || pump(rx, weak)).expect("스레드를 만들지 못함");
@@ -263,6 +279,7 @@ impl Player {
         g.remember();
         g.list.clear();
         g.current = None;
+        g.lost = None;
         g.turn += 1;
         g.live = None;
         g.tell_list();
@@ -277,10 +294,24 @@ impl Player {
                 return g.reopen(); // 멈춘 때가 아니라 지금을 보여 준다
             }
         }
+        if g.switching && g.lost.is_some() {
+            if !paused {
+                return g.resume_lost();
+            }
+            g.lost.iter_mut().for_each(|l| l.retry_at = None);
+            (g.notify)(Update::Engine(Event::State(State::Paused)));
+        }
         g.engine()?.set_paused(paused)
     }
     pub fn seek(&self, seconds: f64) -> Result<(), PlayError> {
-        self.lock().engine()?.seek(seconds)
+        let mut g = self.lock();
+        if g.switching {
+            if let Some(l) = &mut g.lost {
+                l.at = seconds.max(0.0); // 끊긴 동안이면 다시 열 자리만 옮긴다
+                return Ok(());
+            }
+        }
+        g.engine()?.seek(seconds)
     }
     pub fn speed(&self, speed: f64) -> Result<(), PlayError> {
         self.lock().engine()?.set_speed(speed)
@@ -370,6 +401,7 @@ impl Inner {
         let start = if self.settings.preferences.resume { self.history.resume(&m) } else { 0.0 };
         self.current = Some(index);
         (self.switching, self.played, self.position, self.duration) = (true, false, start, None);
+        self.lost = None;
         self.live = m.is_live().then(|| Live::new(self.pace));
         self.subtitle_delay = self.history.subtitle_delay(&m);
         self.subtitles = self.history.subtitle(&m).into_iter().collect();
@@ -460,8 +492,51 @@ impl Inner {
         (self.notify)(Update::Playlist(u));
         true
     }
-    /// 실시간: 다시 열 때가 됐는지, 화면이 멎었는지
+    /// 서버의 영상이 끝나거나 오류가 났다. 연결이 끊긴 것이면 다시 열 때를 정하고 true
+    fn lose(&mut self, e: &Event) -> bool {
+        let remote = self.current.and_then(|i| self.list.get(i)).is_some_and(|m| matches!(m.location, Location::Http(_)));
+        let short = self.duration.is_some_and(|d| d - self.position > self.pace.left);
+        let cut = match e {
+            Event::State(State::Ended) => short,
+            // 처음부터 못 여는 것은 끊긴 것이 아니다
+            Event::Error(e) => (self.played || self.lost.is_some()) && matches!(e.kind, ErrorKind::Open | ErrorKind::Format),
+            _ => false,
+        };
+        if !remote || !cut {
+            return false;
+        }
+        self.remember();
+        let opened = !matches!(e, Event::Error(e) if e.kind == ErrorKind::Open);
+        let mut l = self.lost.take().unwrap_or(Lost { at: self.position, attempt: 0, stuck: 0, retry_at: None });
+        if l.attempt > 0 && opened {
+            l.stuck = if self.position > l.at + 1.0 { 0 } else { l.stuck + 1 };
+        }
+        if l.stuck >= 2 || l.attempt >= TRIES_WHEN_LOST {
+            return false;
+        }
+        l.at = self.position;
+        let wait = self.pace.first * (1 << l.attempt.min(5)).min(30);
+        (l.attempt, l.retry_at) = (l.attempt + 1, Some(Instant::now() + wait));
+        let u = PlaylistUpdate::Retry { attempt: l.attempt, seconds: wait.as_secs_f64() };
+        (self.lost, self.switching) = (Some(l), true);
+        (self.notify)(Update::Playlist(u));
+        true
+    }
+    fn resume_lost(&mut self) -> Result<(), PlayError> {
+        let (Some(l), Some(m)) = (&mut self.lost, self.current.and_then(|i| self.list.get(i)).cloned()) else { return Ok(()) };
+        l.retry_at = None;
+        let at = l.at;
+        // 새로 연 것이라 자막도 다시 붙인다
+        (self.switching, self.played, self.position, self.chose, self.turn) = (true, false, at, false, self.turn + 1);
+        self.engine()?.open(&m, at)
+    }
+    /// 다시 열 때가 됐는지. 실시간이면 화면이 멎었는지도
     fn tick(&mut self) {
+        if self.lost.as_ref().and_then(|l| l.retry_at).is_some_and(|t| Instant::now() >= t) {
+            if let Err(e) = self.resume_lost() {
+                (self.notify)(Update::Engine(Event::Error(e)));
+            }
+        }
         let Some(l) = &self.live else { return };
         if l.paused {
             return;
@@ -546,9 +621,17 @@ impl Inner {
                 _ => {}
             }
         }
+        if self.lose(&e) {
+            return;
+        }
         let mut attach = false;
         match &e {
-            Event::Position(p) => self.position = *p,
+            Event::Position(p) => {
+                self.position = *p;
+                if self.lost.as_ref().is_some_and(|l| *p > l.at + 10.0) {
+                    self.lost = None; // 다시 잘 나온다
+                }
+            }
             Event::Duration(d) => self.duration = *d,
             Event::State(State::Playing) if !std::mem::replace(&mut self.played, true) => attach = true,
             _ => {}
@@ -595,7 +678,7 @@ fn pump(rx: Receiver<Event>, inner: std::sync::Weak<Mutex<Inner>>) {
             Err(RecvTimeoutError::Disconnected) => return,
         }
         g.tick();
-        wait = if g.live.is_some() { (g.pace.first / 4).max(Duration::from_millis(5)) } else { SAVE_EVERY };
+        wait = if g.live.is_some() || g.lost.is_some() { (g.pace.first / 4).max(Duration::from_millis(5)) } else { SAVE_EVERY };
         if (g.current.is_some() || g.dirty) && g.saved_at.elapsed() >= SAVE_EVERY {
             g.remember();
             g.save();
@@ -614,6 +697,52 @@ mod tests {
         let p = Player::new(paths.clone(), |s| Ok(Box::new(fake::FakeEngine::new(s))), Arc::new(Nas), Arc::new(move |u| drop(tx.lock().unwrap().send(u))));
         (p, rx)
     }
+    /// 서버의 영상이 끝까지 가지 않고 끊기면 보던 자리부터 다시 열고, 다음 것으로 넘기지 않는다
+    #[test]
+    fn resumes_a_server_video_after_a_cut() {
+        let quick = Pace { first: Duration::from_millis(40), frozen: Duration::from_secs(9), opening: Duration::from_secs(9), left: 0.5 };
+        let run = |name: &str| {
+            let (p, rx) = player(&temp_paths("cut"));
+            p.lock().pace = quick;
+            p.open(vec![Media::parse(&format!("http://h/{name}.mp4")).unwrap(), Media::file("다음.mp4")]).unwrap();
+            let (mut retries, mut ended, mut back) = (0, 0.0, false);
+            let end = Instant::now() + Duration::from_secs(8);
+            let mut pos = 0.0;
+            while let Ok(u) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                match u {
+                    Update::Playlist(PlaylistUpdate::Retry { .. }) => retries += 1,
+                    Update::Engine(Event::Position(p)) => {
+                        back |= p < pos - 0.2;
+                        pos = p;
+                    }
+                    Update::Engine(Event::State(State::Ended)) => {
+                        ended = pos;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            (retries, ended, back)
+        };
+        assert_eq!(run("끊김"), (1, 2.0, false));
+        // 길이가 틀렸을 뿐 원래 거기까지인 것은 두 번 만에 끝으로 본다
+        assert_eq!(run("짧음"), (2, 1.0, false));
+        assert_eq!(run("가").0, 0);
+        // 기다리는 동안 멈추면 다시 열지 않고, 다시 틀면 이어 간다
+        let (p, rx) = player(&temp_paths("cut2"));
+        p.lock().pace = quick;
+        p.open(vec![Media::parse("http://h/끊김.mp4").unwrap()]).unwrap();
+        wait(&rx, "다시 연결", |u| matches!(u, Update::Playlist(PlaylistUpdate::Retry { .. })));
+        p.pause(true).unwrap();
+        wait(&rx, "멈춤", state(State::Paused));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!rx.try_iter().any(|u| state(State::Opening)(&u)), "멈췄는데 다시 엶");
+        p.pause(false).unwrap();
+        wait(&rx, "이어서", state(State::Playing));
+        wait(&rx, "끝", state(State::Ended));
+        assert_eq!(p.lock().position, 2.0);
+    }
+
     struct Nas;
     impl Source for Nas {
         fn media(&self, o: &Origin) -> Result<Media, PlayError> {
@@ -747,7 +876,7 @@ mod tests {
 
     fn live(name: &str) -> (Player, Receiver<Update>) {
         let (p, rx) = player(&temp_paths(&format!("live-{name}")));
-        p.lock().pace = Pace { first: Duration::from_millis(40), frozen: Duration::from_millis(400), opening: Duration::from_millis(600) };
+        p.lock().pace = Pace { first: Duration::from_millis(40), frozen: Duration::from_millis(400), opening: Duration::from_millis(600), left: 0.5 };
         let mut m = Media::parse("rtsp://u:p@cam/1").unwrap();
         m.title = Some(name.into());
         p.open(vec![m]).unwrap();

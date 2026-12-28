@@ -294,7 +294,7 @@ when("srv-form", "send", async (e) => {
 const on = {
   state(v) {
     state = v;
-    if (v === "playing" || v === "idle") retry(null);
+    if (v === "playing" || v === "paused" || v === "idle") retry(null);
     show(); // 재생을 시작하면 숨기는 시계도 다시 돈다
     if (v === "opening") { pos = 0; dur = null; $("info").textContent = ""; tracks([]); }
     if (v === "idle") { recent(); $("title").textContent = "LetsPlay"; host.title("LetsPlay"); $("list").hidden = true; $("options").close(); $("sub-dlg").close(); }
