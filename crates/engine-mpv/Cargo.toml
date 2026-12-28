@@ -1,0 +1,10 @@
+[package]
+name = "lp-engine-mpv"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+lp-core.workspace = true
+libloading = "0.8"
+serde_json.workspace = true
+libc = "0.2"

@@ -1,0 +1,100 @@
+use crate::{ffi, Mpv};
+use lp_core::{FrameRenderer, Graphics, NativeDisplay, RedrawFn, RenderTarget};
+use std::ffi::{c_char, c_int, c_void, CStr};
+use std::sync::{Arc, Mutex};
+
+pub(crate) struct MpvRenderer {
+    mpv: Arc<Mpv>,
+    ctx: ffi::render_ctx,
+    /// mpv 가 아무 스레드에서나 부른다. 상자에 담아 주소를 고정한다
+    redraw: Box<Mutex<Option<RedrawFn>>>,
+}
+unsafe impl Send for MpvRenderer {}
+
+impl MpvRenderer {
+    pub fn new(mpv: Arc<Mpv>) -> Self {
+        Self { mpv, ctx: std::ptr::null_mut(), redraw: Box::default() }
+    }
+}
+
+type Loader<'a> = &'a dyn Fn(&str) -> *const c_void;
+
+extern "C" fn load(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
+    let f = unsafe { &*(ctx as *const Loader) };
+    unsafe { CStr::from_ptr(name) }.to_str().map_or(std::ptr::null_mut(), |n| f(n) as *mut c_void)
+}
+extern "C" fn updated(ctx: *mut c_void) {
+    let f = unsafe { &*(ctx as *const Mutex<Option<RedrawFn>>) }.lock().unwrap().clone();
+    if let Some(f) = f {
+        f();
+    }
+}
+
+impl FrameRenderer for MpvRenderer {
+    fn init(&mut self, gfx: &Graphics<'_>) -> Result<(), String> {
+        let Graphics::OpenGl { load: loader, display } = gfx else { return Err("OpenGL 이 아님".into()) };
+        self.release();
+        // 함수 주소는 만드는 동안에만 찾는다
+        let mut init = ffi::opengl_init { get_proc_address: load, ctx: loader as *const Loader as *mut c_void, extra_exts: std::ptr::null() };
+        let mut params = vec![
+            ffi::render_param { kind: ffi::PARAM_API_TYPE, data: c"opengl".as_ptr() as *mut c_void },
+            ffi::render_param { kind: ffi::PARAM_OPENGL_INIT, data: (&raw mut init).cast() },
+        ];
+        match *display {
+            NativeDisplay::X11(d) => params.push(ffi::render_param { kind: ffi::PARAM_X11_DISPLAY, data: d }),
+            NativeDisplay::Wayland(d) => params.push(ffi::render_param { kind: ffi::PARAM_WL_DISPLAY, data: d }),
+            _ => {}
+        }
+        params.push(ffi::render_param { kind: 0, data: std::ptr::null_mut() });
+        let api = &self.mpv.api;
+        unsafe {
+            let r = (api.render_create)(&mut self.ctx, self.mpv.h, params.as_mut_ptr());
+            if r < 0 {
+                self.ctx = std::ptr::null_mut();
+                return Err(self.mpv.err(r));
+            }
+            (api.render_on_update)(self.ctx, Some(updated), &*self.redraw as *const _ as *mut c_void);
+        }
+        Ok(())
+    }
+
+    fn on_redraw(&mut self, f: RedrawFn) {
+        *self.redraw.lock().unwrap() = Some(f);
+    }
+
+    fn render(&mut self, target: RenderTarget) {
+        let RenderTarget::OpenGlFramebuffer { id, width, height } = target else { return };
+        if self.ctx.is_null() {
+            return;
+        }
+        let mut fbo = ffi::opengl_fbo { fbo: id as c_int, w: width, h: height, internal_format: 0 };
+        // 화면 스레드를 다음 프레임 때까지 붙잡지 않는다(웹 화면도 같은 스레드다)
+        let (mut flip, mut block): (c_int, c_int) = (1, 0);
+        let mut params = [
+            ffi::render_param { kind: ffi::PARAM_OPENGL_FBO, data: (&raw mut fbo).cast() },
+            ffi::render_param { kind: ffi::PARAM_FLIP_Y, data: (&raw mut flip).cast() },
+            ffi::render_param { kind: ffi::PARAM_BLOCK_FOR_TARGET_TIME, data: (&raw mut block).cast() },
+            ffi::render_param { kind: 0, data: std::ptr::null_mut() },
+        ];
+        unsafe {
+            (self.mpv.api.render_update)(self.ctx);
+            (self.mpv.api.render)(self.ctx, params.as_mut_ptr());
+        }
+    }
+
+    fn release(&mut self) {
+        if !self.ctx.is_null() {
+            unsafe {
+                (self.mpv.api.render_on_update)(self.ctx, None, std::ptr::null_mut());
+                (self.mpv.api.render_free)(self.ctx);
+            }
+            self.ctx = std::ptr::null_mut();
+        }
+    }
+}
+
+impl Drop for MpvRenderer {
+    fn drop(&mut self) {
+        self.release();
+    }
+}

@@ -1,0 +1,8 @@
+[package]
+name = "lp-render-gl"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+lp-core.workspace = true
+glow = "0.16"

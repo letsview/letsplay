@@ -1,0 +1,354 @@
+//! libmpv 재생 엔진. mpv 의 속성 이름과 옵션은 이 크레이트 밖으로 나가지 않는다.
+mod ffi;
+mod render;
+
+use lp_core::*;
+use std::ffi::{c_char, c_int, CStr, CString};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// mpv 핸들. 엔진·알림 스레드·렌더러가 나눠 갖고 마지막이 닫는다
+/// (렌더 컨텍스트보다 먼저 닫으면 안 된다).
+pub(crate) struct Mpv {
+    api: ffi::Api,
+    h: ffi::handle,
+    quit: AtomicBool,
+}
+// mpv 의 클라이언트 API 는 여러 스레드에서 불러도 된다
+unsafe impl Send for Mpv {}
+unsafe impl Sync for Mpv {}
+
+impl Drop for Mpv {
+    fn drop(&mut self) {
+        unsafe { (self.api.terminate)(self.h) }
+    }
+}
+
+fn c(s: &str) -> Result<CString, PlayError> {
+    CString::new(s).map_err(|_| PlayError::new(ErrorKind::BadAddress, "쓸 수 없는 글자가 있음"))
+}
+
+impl Mpv {
+    fn err(&self, code: c_int) -> String {
+        unsafe { CStr::from_ptr((self.api.error_string)(code)) }.to_string_lossy().into_owned()
+    }
+    fn check(&self, code: c_int) -> Result<(), PlayError> {
+        if code < 0 { Err(PlayError::new(ErrorKind::Engine, self.err(code))) } else { Ok(()) }
+    }
+    fn option(&self, k: &str, v: &str) -> Result<(), PlayError> {
+        self.check(unsafe { (self.api.set_option_string)(self.h, c(k)?.as_ptr(), c(v)?.as_ptr()) })
+            .map_err(|e| PlayError::new(e.kind, format!("{k}: {}", e.message)))
+    }
+    fn set(&self, k: &str, v: &str) -> Result<(), PlayError> {
+        self.check(unsafe { (self.api.set_property_string)(self.h, c(k)?.as_ptr(), c(v)?.as_ptr()) })
+    }
+    fn get(&self, k: &str) -> Option<String> {
+        unsafe {
+            let p = (self.api.get_property_string)(self.h, c(k).ok()?.as_ptr());
+            if p.is_null() {
+                return None;
+            }
+            let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+            (self.api.free)(p.cast());
+            Some(s)
+        }
+    }
+    fn command(&self, args: &[&str]) -> Result<(), PlayError> {
+        let args = args.iter().map(|a| c(a)).collect::<Result<Vec<_>, _>>()?;
+        let mut p: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).chain([std::ptr::null()]).collect();
+        self.check(unsafe { (self.api.command)(self.h, p.as_mut_ptr()) })
+    }
+}
+
+pub struct MpvEngine {
+    mpv: Arc<Mpv>,
+    video: Option<VideoOutput>,
+    events: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MpvEngine {
+    pub fn new(sink: EventSink) -> Result<Self, PlayError> {
+        Self::with_options(sink, &[])
+    }
+
+    fn with_options(sink: EventSink, extra: &[(&str, &str)]) -> Result<Self, PlayError> {
+        let engine = |m: String| PlayError::new(ErrorKind::Engine, format!("libmpv 를 쓸 수 없음: {m}"));
+        let api = ffi::load().map_err(engine)?;
+        // GTK 가 바꿔 놓은 숫자 형식(소수점 쉼표)이면 mpv 가 켜지지 않는다
+        #[cfg(unix)]
+        unsafe {
+            libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
+        }
+        let h = unsafe { (api.create)() };
+        if h.is_null() {
+            return Err(engine("만들지 못함".into()));
+        }
+        let mpv = Arc::new(Mpv { api, h, quit: AtomicBool::new(false) });
+        for (k, v) in [
+            ("vo", "libmpv"),
+            ("hwdec", "auto-safe"),
+            ("idle", "yes"),
+            ("keep-open", "yes"), // 끝나면 마지막 그림을 남긴다
+            ("keep-open-pause", "no"),
+            ("terminal", "no"),
+            // 사용자의 mpv 설정·스크립트·외부 프로그램이 끼어들지 않게
+            ("config", "no"),
+            ("load-scripts", "no"),
+            ("ytdl", "no"),
+            ("osd-level", "0"),
+            ("audio-client-name", "LetsPlay"),
+            ("rtsp-transport", "tcp"),
+            ("network-timeout", "10"),
+        ]
+        .iter()
+        .chain(extra)
+        {
+            mpv.option(k, v)?;
+        }
+        // 개발용: mpv 의 자세한 기록. 연 주소가 비밀번호까지 그대로 남으므로 평소에는 쓰지 않는다
+        if let Ok(f) = std::env::var("LETSPLAY_MPV_LOG") {
+            mpv.option("log-file", &f)?;
+        }
+        mpv.check(unsafe { (mpv.api.initialize)(h) })?;
+        for (k, f) in [
+            ("pause", ffi::FORMAT_FLAG),
+            ("paused-for-cache", ffi::FORMAT_FLAG),
+            ("eof-reached", ffi::FORMAT_FLAG),
+            ("idle-active", ffi::FORMAT_FLAG),
+            ("time-pos", ffi::FORMAT_DOUBLE),
+            ("duration", ffi::FORMAT_DOUBLE),
+            // 바뀐 것만 알면 된다. 값은 그때 읽는다
+            ("track-list", ffi::FORMAT_NONE),
+            ("dwidth", ffi::FORMAT_NONE),
+            ("dheight", ffi::FORMAT_NONE),
+            ("hwdec-current", ffi::FORMAT_NONE),
+        ] {
+            mpv.check(unsafe { (mpv.api.observe)(h, 0, c(k)?.as_ptr(), f) })?;
+        }
+        let m = mpv.clone();
+        let events = std::thread::Builder::new().name("mpv-events".into()).spawn(move || Pump::new(m, sink).run()).map_err(|e| engine(e.to_string()))?;
+        Ok(Self { video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
+    }
+}
+
+impl Drop for MpvEngine {
+    fn drop(&mut self) {
+        let _ = self.mpv.command(&["stop"]);
+        self.mpv.quit.store(true, Ordering::SeqCst);
+        unsafe { (self.mpv.api.wakeup)(self.mpv.h) };
+        if let Some(t) = self.events.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl MediaEngine for MpvEngine {
+    fn name(&self) -> &'static str {
+        "mpv"
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities { audio: true, seek: true, speed: true, tracks: true, hardware_decoding: true }
+    }
+    fn take_video(&mut self) -> Option<VideoOutput> {
+        self.video.take()
+    }
+    fn open(&mut self, media: &Media) -> Result<(), PlayError> {
+        let m = &self.mpv;
+        m.set("pause", "no")?;
+        m.set("http-header-fields", "")?; // 앞 서버의 인증을 다음 서버로 보내지 않는다
+        for (k, v) in &media.headers {
+            if k.contains(['\r', '\n', ':']) || v.contains(['\r', '\n']) {
+                return Err(PlayError::new(ErrorKind::BadAddress, "헤더에 쓸 수 없는 글자가 있음"));
+            }
+            m.command(&["change-list", "http-header-fields", "append", &format!("{k}: {v}")])?;
+        }
+        m.set("cache", if media.is_live() { "no" } else { "auto" })?;
+        let uri = match &media.location {
+            // 절대 경로로: "-"(표준 입력)나 "이름://" 꼴 파일 이름을 mpv 가 달리 읽지 않게
+            Location::File(p) => std::path::absolute(p).map_err(|e| PlayError::new(ErrorKind::Open, e.to_string()))?.to_string_lossy().into_owned(),
+            _ => media.uri(),
+        };
+        m.command(&["loadfile", &uri, "replace"])
+    }
+    fn stop(&mut self) -> Result<(), PlayError> {
+        self.mpv.command(&["stop"])
+    }
+    fn set_paused(&mut self, paused: bool) -> Result<(), PlayError> {
+        self.mpv.set("pause", if paused { "yes" } else { "no" })
+    }
+    fn seek(&mut self, seconds: f64) -> Result<(), PlayError> {
+        self.mpv.command(&["seek", &format!("{:.3}", seconds.max(0.0)), "absolute"])
+    }
+    fn set_volume(&mut self, volume: f64) -> Result<(), PlayError> {
+        self.mpv.set("volume", &format!("{:.1}", volume.clamp(0.0, 1.0) * 100.0))
+    }
+    fn set_speed(&mut self, speed: f64) -> Result<(), PlayError> {
+        self.mpv.set("speed", &format!("{:.3}", speed.clamp(0.1, 8.0)))
+    }
+    fn select_track(&mut self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayError> {
+        let k = match kind {
+            TrackKind::Video => "vid",
+            TrackKind::Audio => "aid",
+            TrackKind::Subtitle => "sid",
+        };
+        self.mpv.set(k, &id.map_or("no".into(), |i| i.to_string()))
+    }
+}
+
+/// mpv 의 알림을 중립 알림으로 바꾼다
+struct Pump {
+    mpv: Arc<Mpv>,
+    sink: EventSink,
+    last: State,
+    loaded: bool,
+    pause: bool,
+    cache: bool,
+    eof: bool,
+    pos: f64,
+    video: Option<VideoInfo>,
+}
+
+impl Pump {
+    fn new(mpv: Arc<Mpv>, sink: EventSink) -> Self {
+        Self { mpv, sink, last: State::Idle, loaded: false, pause: false, cache: false, eof: false, pos: -1.0, video: None }
+    }
+    fn state(&mut self, s: State) {
+        if self.last != s {
+            self.last = s;
+            (self.sink)(Event::State(s));
+        }
+    }
+    fn refresh(&mut self) {
+        if self.loaded {
+            self.state(match () {
+                _ if self.eof => State::Ended,
+                _ if self.pause => State::Paused,
+                _ if self.cache => State::Buffering,
+                _ => State::Playing,
+            });
+        }
+    }
+    fn run(mut self) {
+        while !self.mpv.quit.load(Ordering::SeqCst) {
+            let e = unsafe { &*(self.mpv.api.wait_event)(self.mpv.h, 1.0) };
+            match e.id {
+                ffi::EVENT_NONE => {}
+                ffi::EVENT_SHUTDOWN => return,
+                ffi::EVENT_START_FILE => {
+                    (self.loaded, self.eof, self.cache, self.pos, self.video) = (false, false, false, -1.0, None);
+                    self.last = State::Idle; // 재생 중에 다른 것을 열어도 Opening 을 알린다
+                    self.state(State::Opening);
+                }
+                ffi::EVENT_FILE_LOADED => {
+                    self.loaded = true;
+                    let d = self.mpv.get("duration").and_then(|s| s.parse().ok());
+                    (self.sink)(Event::Duration(d));
+                    self.tracks();
+                    self.refresh();
+                }
+                ffi::EVENT_END_FILE => {
+                    self.loaded = false;
+                    let end = unsafe { &*(e.data as *const ffi::event_end_file) };
+                    if end.reason == ffi::END_FILE_ERROR {
+                        let kind = if matches!(end.error, ffi::ERR_UNKNOWN_FORMAT | ffi::ERR_NOTHING_TO_PLAY) { ErrorKind::Format } else { ErrorKind::Open };
+                        (self.sink)(Event::Error(PlayError::new(kind, self.mpv.err(end.error))));
+                    }
+                }
+                ffi::EVENT_PROPERTY_CHANGE => self.property(unsafe { &*(e.data as *const ffi::event_property) }),
+                _ => {}
+            }
+        }
+    }
+    fn property(&mut self, p: &ffi::event_property) {
+        let flag = || p.format == ffi::FORMAT_FLAG && unsafe { *(p.data as *const c_int) } != 0;
+        let num = || (p.format == ffi::FORMAT_DOUBLE).then(|| unsafe { *(p.data as *const f64) });
+        match unsafe { CStr::from_ptr(p.name) }.to_bytes() {
+            b"pause" => self.pause = flag(),
+            b"paused-for-cache" => self.cache = flag(),
+            b"eof-reached" => self.eof = flag(),
+            b"idle-active" => {
+                if flag() {
+                    self.state(State::Idle);
+                }
+            }
+            b"time-pos" => {
+                // 프레임마다 온다 — 화면에는 0.1 초 단위면 충분하다
+                if let Some(t) = num().filter(|t| self.loaded && (t - self.pos).abs() >= 0.1) {
+                    self.pos = t;
+                    (self.sink)(Event::Position(t.max(0.0)));
+                }
+            }
+            b"duration" if self.loaded => (self.sink)(Event::Duration(num())),
+            b"track-list" if self.loaded => self.tracks(),
+            b"dwidth" | b"dheight" | b"hwdec-current" => {
+                let n = |k| self.mpv.get(k).and_then(|s| s.parse().ok());
+                if let (Some(width), Some(height)) = (n("dwidth"), n("dheight")) {
+                    let v = VideoInfo { width, height, hardware: self.mpv.get("hwdec-current").filter(|h| !h.is_empty() && h != "no") };
+                    if self.video.as_ref() != Some(&v) {
+                        self.video = Some(v.clone());
+                        (self.sink)(Event::Video(v));
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.refresh();
+    }
+    fn tracks(&self) {
+        let list = self.mpv.get("track-list").map(|j| parse_tracks(&j)).unwrap_or_default();
+        (self.sink)(Event::Tracks(list));
+    }
+}
+
+fn parse_tracks(json: &str) -> Vec<Track> {
+    let v: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
+    v.iter()
+        .filter_map(|t| {
+            let s = |k: &str| t[k].as_str().map(String::from);
+            let kind = match t["type"].as_str()? {
+                "video" => TrackKind::Video,
+                "audio" => TrackKind::Audio,
+                "sub" => TrackKind::Subtitle,
+                _ => return None,
+            };
+            Some(Track { kind, id: t["id"].as_i64()?, title: s("title"), language: s("lang"), codec: s("codec"), selected: t["selected"].as_bool().unwrap_or(false) })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_track_list() {
+        let t = parse_tracks(r#"[{"id":1,"type":"video","codec":"h264","selected":true},{"id":2,"type":"sub","lang":"ko","title":"한글","selected":false},{"id":9,"type":"?"}]"#);
+        assert_eq!(t.len(), 2);
+        assert!(t[0].selected && t[1].kind == TrackKind::Subtitle && t[1].language.as_deref() == Some("ko"));
+        assert!(parse_tracks("깨짐").is_empty());
+    }
+
+    /// 그리는 쪽이 없으면 mpv 는 소리만 재생한다 — 영상 출력은 앱 시험에서 본다
+    #[test]
+    fn mpv_conforms() {
+        let dir = std::env::temp_dir().join(format!("lp-mpv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("소리 1.wav");
+        std::fs::write(&wav, silent_wav(3)).unwrap();
+        testkit::conformance(|s| Box::new(MpvEngine::with_options(s, &[("ao", "null")]).unwrap()), &Media::file(&wav), &Media::file(dir.join("없는.mp4")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn silent_wav(secs: u32) -> Vec<u8> {
+        let (rate, n) = (8000u32, 8000 * secs * 2);
+        let mut b = b"RIFF".to_vec();
+        b.extend((36 + n).to_le_bytes());
+        b.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        b.extend(rate.to_le_bytes());
+        b.extend((rate * 2).to_le_bytes());
+        b.extend(b"\x02\0\x10\0data");
+        b.extend(n.to_le_bytes());
+        b.resize(b.len() + n as usize, 0);
+        b
+    }
+}

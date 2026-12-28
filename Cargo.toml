@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+lp-core = { path = "crates/core" }
+lp-render-gl = { path = "crates/render-gl" }
+lp-engine-mpv = { path = "crates/engine-mpv" }
+lp-engine-ffmpeg = { path = "crates/engine-ffmpeg" }
+lp-platform-linux = { path = "crates/platform-linux" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+strip = true

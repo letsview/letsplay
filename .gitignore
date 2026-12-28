@@ -1,0 +1,4 @@
+/target/
+/.sysroot/
+/app/gen/
+node_modules/

@@ -1,0 +1,11 @@
+[package]
+name = "lp-platform-linux"
+version.workspace = true
+edition.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+lp-core.workspace = true
+gtk = "0.18"
+gdk = "0.18"
+glib = "0.18"
+libloading = "0.8"

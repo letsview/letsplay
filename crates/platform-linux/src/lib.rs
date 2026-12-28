@@ -1,0 +1,185 @@
+//! 리눅스(X11·Wayland): 웹 화면 아래에 GtkGLArea 를 깔고 거기에 영상을 그린다.
+//! 창 번호를 넘기는 방식(wid)은 Wayland 에서 안 되므로 쓰지 않는다.
+#![cfg(target_os = "linux")]
+use glib::translate::ToGlibPtr;
+use gtk::prelude::*;
+use lp_core::{FrameRenderer, Graphics, NativeDisplay, RenderTarget, VideoSurface};
+use std::cell::RefCell;
+use std::ffi::{c_char, c_int, c_uint, c_void, CString};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+
+pub struct GtkVideoSurface {
+    area: gtk::GLArea,
+    slot: Rc<RefCell<Slot>>,
+    drawn: Arc<AtomicU64>,
+}
+#[derive(Default)]
+struct Slot {
+    renderer: Option<Box<dyn FrameRenderer>>,
+    gl: Option<GlLoader>,
+}
+
+impl GtkVideoSurface {
+    /// `ui`(투명한 웹 화면)를 영상 위에 얹는다. ui 가 있던 자리에 [영상 + ui] 가 들어간다
+    pub fn install(ui: &gtk::Widget) -> Result<Self, String> {
+        let parent = ui.parent().and_then(|p| p.downcast::<gtk::Box>().ok()).ok_or("웹 화면이 놓인 상자를 찾지 못함")?;
+        let area = gtk::GLArea::new();
+        area.set_auto_render(false); // 새 그림이 있을 때만
+        area.set_has_alpha(false);
+        let slot = Rc::new(RefCell::new(Slot::default()));
+        let drawn = Arc::new(AtomicU64::new(0));
+
+        area.connect_realize({
+            let slot = slot.clone();
+            move |a| {
+                if let Err(e) = init(a, &mut slot.borrow_mut()) {
+                    eprintln!("영상 화면: {e}");
+                }
+            }
+        });
+        area.connect_unrealize({
+            let slot = slot.clone();
+            move |a| {
+                a.make_current();
+                let mut s = slot.borrow_mut();
+                if let Some(r) = &mut s.renderer {
+                    r.release();
+                }
+                s.gl = None;
+            }
+        });
+        area.connect_render({
+            let (slot, drawn) = (slot.clone(), drawn.clone());
+            move |a, _| {
+                let s = &mut *slot.borrow_mut();
+                let Some(gl) = &s.gl else { return glib::Propagation::Stop };
+                let k = a.scale_factor();
+                let (width, height) = (a.allocated_width() * k, a.allocated_height() * k);
+                match &mut s.renderer {
+                    Some(r) => r.render(RenderTarget::OpenGlFramebuffer { id: gl.framebuffer(), width, height }),
+                    None => gl.clear_black(),
+                }
+                drawn.fetch_add(1, Ordering::Relaxed);
+                glib::Propagation::Stop
+            }
+        });
+        area.connect_resize(|a, _, _| a.queue_render());
+
+        let overlay = gtk::Overlay::new();
+        parent.remove(ui);
+        overlay.add(&area);
+        overlay.add_overlay(ui);
+        parent.pack_start(&overlay, true, true, 0);
+        overlay.show_all();
+        ui.grab_focus();
+        Ok(Self { area, slot, drawn })
+    }
+
+    /// 지금까지 그린 횟수(측정용)
+    pub fn draw_counter(&self) -> Arc<AtomicU64> {
+        self.drawn.clone()
+    }
+}
+
+impl VideoSurface for GtkVideoSurface {
+    fn attach(&self, mut renderer: Box<dyn FrameRenderer>) -> Result<(), String> {
+        self.detach();
+        let (weak, asked) = (glib::SendWeakRef::from(self.area.downgrade()), Arc::new(AtomicBool::new(false)));
+        renderer.on_redraw(Arc::new(move || {
+            // 여러 번 불려도 화면 스레드에는 한 번만 부탁한다
+            if !asked.swap(true, Ordering::AcqRel) {
+                let (weak, asked) = (weak.clone(), asked.clone());
+                glib::idle_add_full(glib::Priority::HIGH_IDLE, move || {
+                    asked.store(false, Ordering::Release);
+                    if let Some(a) = weak.upgrade() {
+                        a.queue_render();
+                    }
+                    glib::ControlFlow::Break
+                });
+            }
+        }));
+        let mut s = self.slot.borrow_mut();
+        s.renderer = Some(renderer);
+        let r = if self.area.is_realized() { init(&self.area, &mut s) } else { Ok(()) };
+        drop(s);
+        self.area.queue_render();
+        r
+    }
+
+    fn detach(&self) {
+        if let Some(mut r) = self.slot.borrow_mut().renderer.take() {
+            if self.area.is_realized() {
+                self.area.make_current();
+            }
+            r.release();
+        }
+        self.area.queue_render();
+    }
+}
+
+fn init(area: &gtk::GLArea, slot: &mut Slot) -> Result<(), String> {
+    area.make_current();
+    if let Some(e) = area.error() {
+        return Err(format!("OpenGL 을 쓸 수 없음: {e}"));
+    }
+    if slot.gl.is_none() {
+        slot.gl = Some(GlLoader::new(&area.display())?);
+    }
+    let gl = slot.gl.as_ref().unwrap();
+    match &mut slot.renderer {
+        Some(r) => r.init(&Graphics::OpenGl { load: &|n| gl.get(n), display: gl.display }),
+        None => Ok(()),
+    }
+}
+
+/// GTK3 는 X11 에서 GLX, Wayland 에서 EGL 을 쓴다. 함수 주소도 같은 쪽에서 찾아야 한다
+struct GlLoader {
+    find: unsafe extern "C" fn(*const c_char) -> *const c_void,
+    display: NativeDisplay,
+    _lib: libloading::Library,
+}
+
+impl GlLoader {
+    fn new(display: &gdk::Display) -> Result<Self, String> {
+        let raw: *mut gdk::ffi::GdkDisplay = display.to_glib_none().0;
+        let wayland = display.type_().name().contains("Wayland");
+        let (gl, find, get) = if wayland {
+            ("libEGL.so.1", &b"eglGetProcAddress\0"[..], &b"gdk_wayland_display_get_wl_display\0"[..])
+        } else {
+            ("libGL.so.1", &b"glXGetProcAddressARB\0"[..], &b"gdk_x11_display_get_xdisplay\0"[..])
+        };
+        unsafe {
+            let lib = libloading::Library::new(gl).map_err(|e| e.to_string())?;
+            let find = *lib.get(find).map_err(|e| e.to_string())?;
+            // gdk 는 이미 올라와 있다. 한쪽만 넣고 빌드한 gdk 도 있어 링크하지 않고 찾는다
+            let gdk = libloading::Library::new("libgdk-3.so.0").map_err(|e| e.to_string())?;
+            let get: libloading::Symbol<unsafe extern "C" fn(*mut gdk::ffi::GdkDisplay) -> *mut c_void> = gdk.get(get).map_err(|e| e.to_string())?;
+            let native = get(raw);
+            Ok(Self { find, display: if wayland { NativeDisplay::Wayland(native) } else { NativeDisplay::X11(native) }, _lib: lib })
+        }
+    }
+    fn get(&self, name: &str) -> *const c_void {
+        CString::new(name).map_or(std::ptr::null(), |n| unsafe { (self.find)(n.as_ptr()) })
+    }
+    /// GtkGLArea 는 자기 프레임버퍼에 그리게 한다(0 번이 아니다)
+    fn framebuffer(&self) -> u32 {
+        const FRAMEBUFFER_BINDING: c_uint = 0x8CA6;
+        let mut id: c_int = 0;
+        let p = self.get("glGetIntegerv");
+        if !p.is_null() {
+            unsafe { std::mem::transmute::<*const c_void, unsafe extern "C" fn(c_uint, *mut c_int)>(p)(FRAMEBUFFER_BINDING, &mut id) };
+        }
+        id as u32
+    }
+    fn clear_black(&self) {
+        let (color, clear) = (self.get("glClearColor"), self.get("glClear"));
+        if !color.is_null() && !clear.is_null() {
+            unsafe {
+                std::mem::transmute::<*const c_void, unsafe extern "C" fn(f32, f32, f32, f32)>(color)(0.0, 0.0, 0.0, 1.0);
+                std::mem::transmute::<*const c_void, unsafe extern "C" fn(c_uint)>(clear)(0x4000);
+            }
+        }
+    }
+}

@@ -1,0 +1,26 @@
+[package]
+name = "letsplay"
+version.workspace = true
+edition.workspace = true
+description = "Play videos from local files, WebDAV and RTSP"
+
+[features]
+# 아직 소리·탐색이 없는 시험용 엔진. LETSPLAY_ENGINE=ffmpeg 로 고른다
+ffmpeg = ["dep:lp-engine-ffmpeg"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+lp-core.workspace = true
+lp-render-gl.workspace = true
+lp-engine-mpv.workspace = true
+lp-engine-ffmpeg = { workspace = true, optional = true }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+lp-platform-linux.workspace = true
+gtk = "0.18"

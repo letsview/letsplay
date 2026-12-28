@@ -1,0 +1,41 @@
+# LetsPlay
+
+로컬 파일·WebDAV·RTSP 영상을 재생하는 플레이어. Tauri v2 + Rust. 리눅스부터 만들고 있다.
+
+## 구조
+
+```
+ui/                    조작 화면(JS, 번들러 없음). 바탕이 투명하고 영상 위에 얹힌다
+app/                   Tauri 앱. 엔진과 플랫폼을 고르는 유일한 곳
+crates/core            중립 계층: MediaEngine · VideoSurface · FrameRenderer · FrameStream · Media
+crates/engine-mpv      libmpv 엔진(기본). 실행 중에 불러온다
+crates/engine-ffmpeg   FFmpeg 엔진(시험용: 소리·탐색 없음)
+crates/render-gl       프레임만 주는 엔진을 OpenGL 로 그리는 공용 렌더러
+crates/platform-linux  웹 화면 아래의 GtkGLArea (X11·Wayland 공용)
+```
+
+규칙
+- `core` 는 Tauri·mpv·FFmpeg·GTK 를 모른다. 엔진과 플랫폼도 서로 모른다(`scripts/test.sh` 가 검사).
+- 엔진마다 다른 것은 `capabilities()` 로 알리고, 화면은 없는 기능을 숨긴다.
+- 새 엔진은 `lp_core::testkit::conformance` 를 통과해야 한다.
+
+## 빌드 (Ubuntu 22.04 이상)
+
+```sh
+sudo apt install libwebkit2gtk-4.1-dev libmpv-dev libavformat-dev libavcodec-dev libswscale-dev
+# 또는 시스템에 설치하지 않고: scripts/sysroot.sh && . scripts/env.sh
+
+cargo run -p letsplay -- 영상.mkv                    # libmpv
+LETSPLAY_ENGINE=ffmpeg cargo run -p letsplay --features ffmpeg -- 영상.mkv
+scripts/test.sh
+```
+
+| 환경 변수 | |
+|---|---|
+| `LETSPLAY_ENGINE` | `mpv`(기본) · `ffmpeg` · `fake`(라이브러리 없이 화면만) |
+| `LETSPLAY_LOG=1` | 상태 변화와 초당 그린 횟수를 stderr 로 |
+| `LETSPLAY_MPV_LOG=파일` | mpv 의 자세한 기록. **연 주소의 비밀번호가 그대로 남는다** |
+
+## 남은 일
+
+이어보기·재생 목록 → WebDAV → RTSP(저지연·재연결) → 배포(LGPL libmpv 포함) → Windows → 모바일
