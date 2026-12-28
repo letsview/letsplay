@@ -350,7 +350,7 @@ addEventListener("mouseover", (e) => {
   if (on) hint.at = setTimeout(() => on.isConnected && on.getClientRects().length && hint.show(on, on.getAttribute("hint")), 400);
 });
 document.documentElement.addEventListener("mouseleave", () => { hint.on = null; hint.hide(); });
-addEventListener("pointerdown", () => hint.hide(), true);
-addEventListener("keydown", () => hint.hide(), true);
+addEventListener("pointerdown", () => { hint.hide(); delete document.documentElement.dataset.keys; }, true);
+addEventListener("keydown", (e) => { hint.hide(); if (e.key === "Tab") document.documentElement.dataset.keys = ""; }, true);
 
 for (const [name, part] of Object.entries({ button: Button, item: Item, card: Card, slider: Slider, switch: Switch, select: Select, field: Field, form: Form, row: Row, dialog: Dialog, menu: Menu, toast: Toast, spinner: Spinner })) customElements.define(`ui-${name}`, part);

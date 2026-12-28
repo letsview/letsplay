@@ -1,7 +1,8 @@
 /* 부품의 뼈대. 색·글꼴·모서리는 theme 의 값만 쓴다 */
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+/* 초점 테두리는 Tab 으로 옮겨 다닐 때만(kit.js 의 data-keys) */
+:focus{outline:0}[data-keys] :focus{outline:2px solid var(--focus);outline-offset:2px}
 ui-button,ui-item,ui-card,ui-select,ui-switch,ui-slider,ui-field,ui-toast,ui-spinner{display:block;flex:none}
 ui-button button,ui-item button,ui-card button,ui-select button,ui-switch button,ui-menu button{border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:0;margin:0}
 svg{width:24px;height:24px;flex:none;display:block;fill:currentColor}
@@ -49,8 +50,8 @@ ui-option{display:none}
 
 ui-field{display:grid;grid-template-columns:76px 1fr;align-items:center;gap:8px}ui-field[bare]{display:block}
 ui-field span{color:var(--dim)}
-ui-field input{width:100%;min-width:0;height:40px;padding:0 14px;border:1px solid var(--line);border-radius:var(--round-note);background:var(--bg);color:inherit;font:inherit;outline:0;user-select:text;-webkit-user-select:text}
-ui-field input:focus{border-color:var(--focus)}ui-field[invalid] input{border-color:var(--warn)}
+ui-field input{width:100%;min-width:0;height:40px;padding:0 14px;border:1px solid var(--line);border-radius:var(--round-note);background:var(--bg);color:inherit;font:inherit;user-select:text;-webkit-user-select:text}
+ui-field[invalid] input{border-color:var(--warn)}
 ui-field input::placeholder{color:var(--dim);opacity:.8}
 
 ui-form{display:flex;flex-direction:column;gap:12px}
@@ -66,7 +67,7 @@ ui-menu span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-spa
 ui-menu>button>svg:last-child{width:18px;height:18px;margin-left:-8px}ui-menu>button>i{width:24px}
 ui-menu .head{border-bottom:1px solid var(--line);margin-bottom:8px;padding-bottom:4px!important;font-weight:500}
 ui-menu>div{gap:4px}ui-menu output{width:88px;text-align:center;font-variant-numeric:tabular-nums}ui-menu p{margin:6px 14px;color:var(--dim);font-size:12px}
-ui-menu:focus{outline:0}
+[data-keys] ui-menu:focus{outline:0}
 
 ui-toast{position:fixed;left:50%;transform:translateX(-50%);z-index:12;max-width:80vw;padding:9px 16px;border-radius:var(--round-note);background:var(--note)}
 ui-toast[variant=error]{background:var(--danger)}
