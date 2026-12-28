@@ -70,15 +70,23 @@ function draw() {
   $("menu").setAttribute("aria-expanded", String(!$("list").hidden));
   lift();
 }
+/// 조작줄은 이만큼 가만히 두거나 영상을 누르면 숨는다. 마우스를 움직이거나 다시 누르면 나온다
+const QUIET = 2500;
+const hidden = () => document.body.classList.contains("hide");
 function show() {
   document.body.classList.remove("hide");
   lift();
   clearTimeout(hideAt);
-  if (state === "playing") hideAt = setTimeout(() => {
-    if ($("seek").held || $("vol").held || !$("list").hidden || !$("options").hidden || dialog()) return;
-    document.body.classList.add("hide");
-    lift();
-  }, 2500);
+  if (["playing", "paused", "buffering"].includes(state)) hideAt = setTimeout(rest, QUIET);
+}
+/// 쓰는 중이면 다 쓸 때까지 기다린다
+const rest = () => ($("seek").held || $("vol").held || !$("list").hidden || !$("options").hidden || dialog() ? show() : hide());
+let still = null, mouse = [0, 0]; // 숨길 때의 마우스 자리
+function hide() {
+  clearTimeout(hideAt);
+  still = mouse;
+  document.body.classList.add("hide");
+  lift();
 }
 /// 조작줄이 보이는 동안 자막을 그 위로 올린다
 let lifted = 0;
@@ -335,12 +343,27 @@ when("vol", "slide", (e) => volume(e.detail));
 $("seek").words = (v) => clock(v * (dur ?? 0));
 when("seek", "slide", (e) => { pos = e.detail * dur; draw(); });
 when("seek", "commit", (e) => seekTo(e.detail * dur));
-addEventListener("mousemove", show);
-addEventListener("dblclick", (e) => { if (state !== "idle" && !e.target.closest("header,footer,#list,ui-menu,ui-dialog,ui-toast")) full(); });
+addEventListener("pointermove", (e) => {
+  if (e.pointerType === "touch") return; // 손가락은 누르기로만
+  mouse = [e.screenX, e.screenY];
+  // 누르면서 생긴 흔들림이나, 움직이지 않았는데 오는 알림에 다시 나오지 않게
+  if (!hidden() || Math.hypot(mouse[0] - still[0], mouse[1] - still[1]) > 8) show();
+});
+/// 누른 단추가 그사이 다시 그려져 화면에서 빠졌을 수 있어 target 대신 누른 순간의 길을 본다
+const onVideo = (e) => state !== "idle" && !dialog() && !e.composedPath().some((n) => n.matches?.("header,footer,#list,ui-menu,ui-dialog,ui-toast"));
+let dismissed = false;
+addEventListener("pointerdown", (e) => { dismissed = !!e.dismissed; }, true);
+addEventListener("click", (e) => {
+  if (!onVideo(e) || dismissed) return; // 메뉴를 닫으려고 누른 것
+  if (!$("list").hidden) return panel();
+  hidden() ? show() : hide();
+});
+addEventListener("dblclick", (e) => { if (onVideo(e)) full(); });
 addEventListener("keydown", (e) => {
   if (e.defaultPrevented) return;
   if (e.key === "Escape" && dialog()) return dialog().close();
   if (typing(e)) return;
+  if (e.key === "Tab") show(); // 숨은 단추로 옮겨 가지 않게
   if (e.key === ",") return settings();
   if (dialog() || state === "idle" || e.ctrlKey || e.altKey || e.metaKey) return;
   const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - prefs.skip_seconds), ArrowRight: () => seekTo(pos + prefs.skip_seconds), ArrowUp: () => volume($("vol").value + 5, true), ArrowDown: () => volume($("vol").value - 5, true), f: full, F: full, ㄹ: full, m: mute, M: mute, ㅡ: mute, c: captions, C: captions, ㅊ: captions, PageUp: () => step(-1), PageDown: () => step(1), z: () => shift("subtitle", delay.subtitle - 0.1), x: () => shift("subtitle", delay.subtitle + 0.1), ㅋ: () => keys.z(), ㅌ: () => keys.x(), Z: () => keys.z(), X: () => keys.x(), l: panel, L: panel, ㅣ: panel, Escape: () => host.fullscreen(false) };

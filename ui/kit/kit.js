@@ -306,7 +306,7 @@ class Menu extends Part {
       e.preventDefault();
       e.stopPropagation();
     });
-    outside(this, (e) => { if (!this.from?.contains(e.target)) this.close(); });
+    outside(this, (e) => !this.from?.contains(e.target) && this.close());
   }
   toggle(from, page) {
     if (!this.hidden) return this.close();
@@ -317,7 +317,13 @@ class Menu extends Part {
     this.draw();
     this.focus();
   }
-  close() { if (!this.hidden) { this.hidden = true; this.from?.setAttribute("aria-expanded", "false"); } }
+  /// 열려 있던 것을 닫았으면 true
+  close() {
+    if (this.hidden) return false;
+    this.hidden = true;
+    this.from?.setAttribute("aria-expanded", "false");
+    return true;
+  }
   back() { this.path.pop(); this.draw(); this.focus(); }
   /// 값이 바뀌었을 때. 초점은 있던 줄에 둔다
   refresh() {
@@ -361,7 +367,8 @@ function walk(box, e) {
   all[i < 0 ? (by > 0 ? 0 : all.length - 1) : (i + by + all.length) % all.length]?.focus();
   return true;
 }
-const outside = (el, f) => addEventListener("pointerdown", (e) => { if (!el.contains(e.target)) f(e); }, true);
+/// 바깥을 누르면 닫는다. 닫느라 쓴 누르기에는 dismissed 를 달아 앱이 다른 일까지 하지 않게 한다
+const outside = (el, f) => addEventListener("pointerdown", (e) => { if (!el.contains(e.target) && f(e)) e.dismissed = true; }, true);
 /// 글자를 쓰는 중인지 — 앱의 단축키를 멈춘다
 export const typing = (e) => !!e.target.closest?.("ui-field,ui-color input");
 
