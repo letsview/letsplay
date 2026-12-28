@@ -103,6 +103,26 @@ fn player_delay(p: P, kind: TrackKind, seconds: f64) -> Result<f64, PlayError> {
 fn player_track(p: P, kind: TrackKind, id: Option<i64>) -> Done {
     p.track(kind, id)
 }
+/// 설정 창의 "정보"
+#[derive(serde::Serialize)]
+struct About {
+    version: &'static str,
+    engine: String,
+    config: String,
+}
+#[tauri::command(async)]
+fn about(app: AppHandle, p: P) -> About {
+    let config = app.path().app_config_dir().map(|d| d.display().to_string()).unwrap_or_default();
+    About { version: env!("CARGO_PKG_VERSION"), engine: p.info().map_or_else(|e| e.message, |(n, _)| n.to_string()), config }
+}
+#[tauri::command(async)]
+fn preferences_get(p: P) -> Preferences {
+    p.preferences()
+}
+#[tauri::command(async)]
+fn preferences_set(p: P, value: Preferences) -> Result<Preferences, PlayError> {
+    p.set_preferences(value)
+}
 #[tauri::command(async)]
 fn recent_list(p: P) -> Vec<Recent> {
     p.recent(8)
@@ -214,7 +234,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            player_ready, player_open_address, player_pick, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_track, player_delay, recent_list, recent_open, recent_clear,
+            player_ready, player_open_address, player_pick, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_track, player_delay, about, preferences_get, preferences_set, recent_list, recent_open, recent_clear,
             server_list, server_add, server_remove, server_browse, server_play,
             camera_list, camera_add, camera_remove, camera_play
         ])

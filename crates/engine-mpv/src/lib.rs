@@ -236,6 +236,10 @@ impl MediaEngine for MpvEngine {
         };
         self.mpv.set(k, &id.map_or("no".into(), |i| i.to_string()))
     }
+    fn configure(&mut self, o: &EngineOptions) -> Result<(), PlayError> {
+        self.mpv.set("hwdec", if o.hardware { "auto-safe" } else { "no" })?;
+        self.mpv.set("sub-scale", &format!("{:.3}", o.subtitle_scale))
+    }
     fn set_delay(&mut self, kind: TrackKind, seconds: f64) -> Result<(), PlayError> {
         let k = match kind {
             TrackKind::Audio => "audio-delay",

@@ -1,7 +1,7 @@
 import { host } from "./host.js";
 const $ = (id) => document.getElementById(id);
 
-let caps = {}, state = "idle", pos = 0, dur = null, dragging = false, list = [], current = null, at = null, live = false, hideAt, noteAt, toastAt;
+let caps = {}, state = "idle", pos = 0, dur = null, dragging = false, list = [], current = null, at = null, live = false, hideAt, noteAt, toastAt, prefs = { skip_seconds: 5 };
 
 const call = (cmd, args) => host.call(cmd, args).catch((e) => toast(e?.message ?? String(e)));
 function toast(m) {
@@ -9,6 +9,18 @@ function toast(m) {
   $("toast").hidden = false;
   clearTimeout(toastAt);
   toastAt = setTimeout(() => ($("toast").hidden = true), 5000);
+}
+/// 대화 상자. showModal 은 제목 줄까지 막아 창을 옮기거나 닫을 수 없어 쓰지 않는다
+function modal(id) {
+  shut();
+  for (const e of ["start", "browse", "bar", "list", "sync"]) $(e).inert = true;
+  $(id).show();
+}
+function shut() {
+  const d = document.querySelector("dialog[open]");
+  for (const e of ["start", "browse", "bar", "list", "sync"]) $(e).inert = false;
+  d?.close();
+  return !!d;
 }
 const clock = (s) => {
   s = Math.max(0, Math.floor(s));
@@ -22,7 +34,7 @@ function playlist(v) {
   retry(null);
   if (document.activeElement !== $("vol")) $("vol").value = v.volume * 100;
   const name = list[current]?.name;
-  $("title").textContent = name ?? "";
+  $("title").textContent = name ?? "LetsPlay";
   host.title(name ? `${name} — LetsPlay` : "LetsPlay");
   $("count").textContent = list.length > 1 ? `${current + 1}/${list.length}` : "";
   $("prev").disabled = !(current > 0);
@@ -75,7 +87,7 @@ function draw() {
 function show() {
   document.body.classList.remove("hide");
   clearTimeout(hideAt);
-  if (state === "playing") hideAt = setTimeout(() => !dragging && $("list").hidden && $("sync").hidden && document.body.classList.add("hide"), 2500);
+  if (state === "playing") hideAt = setTimeout(() => !dragging && $("list").hidden && $("sync").hidden && !document.querySelector("dialog[open]") && document.body.classList.add("hide"), 2500);
 }
 
 function tracks(list) {
@@ -115,14 +127,14 @@ async function registered(kind, box, note, onclick) {
 }
 const servers = () => registered("server", "srv-list", (s) => s.user, (s) => browse(s, "", []));
 const cameras = () => registered("camera", "cam-list", (c) => c.transport === "udp" ? "UDP" : "", (c) => call("camera_play", { id: c.id }));
-$("cam-new").onclick = () => { $("cam-form").reset(); $("cam-msg").textContent = ""; $("cam-dlg").showModal(); };
-$("cam-cancel").onclick = () => $("cam-dlg").close();
+$("cam-new").onclick = () => { $("cam-form").reset(); $("cam-msg").textContent = ""; modal("cam-dlg"); };
+$("cam-cancel").onclick = () => shut();
 $("cam-form").onsubmit = async (e) => {
   e.preventDefault();
   try {
     const warn = await host.call("camera_add", { name: $("cam-name").value, url: $("cam-url").value, user: $("cam-user").value, password: $("cam-pass").value, transport: $("cam-net").value });
     $("cam-form").reset();
-    $("cam-dlg").close();
+    shut();
     if (warn) toast(warn);
     cameras();
   } catch (x) {
@@ -155,8 +167,8 @@ async function browse(s, folder, trail) {
   draw();
 }
 $("br-back").onclick = () => { asked++; at = null; $("browse").hidden = true; $("busy").hidden = true; draw(); };
-$("srv-new").onclick = () => { $("srv-form").reset(); note(); $("srv-dlg").showModal(); };
-$("srv-cancel").onclick = () => $("srv-dlg").close();
+$("srv-new").onclick = () => { $("srv-form").reset(); note(); modal("srv-dlg"); };
+$("srv-cancel").onclick = () => shut();
 const note = (m) => { $("srv-msg").textContent = m ?? (/^http:/i.test($("srv-url").value.trim()) ? "http:// 는 비밀번호가 암호화되지 않은 채 오갑니다. 집 안 서버가 아니면 https:// 를 쓰세요." : ""); };
 $("srv-url").oninput = () => note();
 $("srv-form").onsubmit = async (e) => {
@@ -166,7 +178,7 @@ $("srv-form").onsubmit = async (e) => {
   try {
     const r = await host.call("server_add", { name: $("srv-name").value, url: $("srv-url").value, user: $("srv-user").value, password: $("srv-pass").value });
     $("srv-pass").value = "";
-    $("srv-dlg").close();
+    shut();
     if (r.warning) toast(r.warning);
     servers();
     browse(r.server, "", []);
@@ -214,6 +226,58 @@ function note1(m) {
   clearTimeout(noteAt);
   noteAt = setTimeout(() => { $("note").hidden = true; }, 1500);
 }
+// ── 설정: 바꾸면 바로 적용한다
+const field = (k) => $("set").querySelector(`[name=${k}]`);
+function fill() {
+  for (const [k, v] of Object.entries(prefs)) {
+    const el = field(k);
+    if (el.type === "checkbox") { el.checked = v; continue; }
+    // 파일을 손으로 고쳐 목록에 없는 값이면 그 값을 넣어 보인다
+    if (![...el.options].some((o) => Number(o.value) === v)) el.append(new Option(k === "skip_seconds" ? `${v}초` : `${v}배`, v));
+    el.value = String(v);
+  }
+}
+async function settings() {
+  if ($("set").open) return shut();
+  fill();
+  $("set-hw").hidden = !caps.hardware_decoding;
+  $("set-sub").hidden = !caps.tracks;
+  modal("set");
+  show();
+  const a = await call("about");
+  if (a) $("about").replaceChildren(...[["버전", a.version], ["재생 엔진", a.engine], ["설정 위치", a.config], ["라이선스", "MIT 또는 Apache-2.0"]].flatMap(([k, v]) => {
+    const t = document.createElement("dt"), d = document.createElement("dd");
+    t.textContent = k;
+    d.textContent = v;
+    return [t, d];
+  }));
+}
+$("set").onchange = async (e) => {
+  const el = e.target, k = el.name;
+  prefs = (await call("preferences_set", { value: { ...prefs, [k]: el.type === "checkbox" ? el.checked : Number(el.value) } })) ?? prefs;
+  fill();
+};
+$("set-b").onclick = settings;
+$("set-x").onclick = shut;
+$("set-clear").onclick = async () => { await call("recent_clear"); recent(); note1("기록을 지웠습니다"); };
+
+// 제목 줄 끌기. 누르자마자 시작하면 창 관리자가 마우스를 가져가 두 번 누르기를 알 수 없다 — 움직인 뒤에 시작한다
+let grab = null;
+$("top").onmousedown = (e) => { grab = e.button === 0 && !e.target.closest("button") ? [e.screenX, e.screenY] : null; };
+addEventListener("mouseup", () => { grab = null; });
+addEventListener("mousemove", (e) => { if (grab && Math.hypot(e.screenX - grab[0], e.screenY - grab[1]) > 3) { grab = null; host.drag(); } });
+$("top").ondblclick = (e) => { if (!e.target.closest("button")) host.maximize(); };
+$("w-min").onclick = host.minimize;
+$("w-max").onclick = host.maximize;
+$("w-close").onclick = host.close;
+host.onWindow(({ maximized, fullscreen }) => {
+  document.body.classList.toggle("max", maximized || fullscreen);
+  $("win").hidden = fullscreen;
+  $("w-max").title = maximized ? "이전 크기로" : "최대화";
+  $("w-max").ariaLabel = $("w-max").title;
+  $("w-max-i").setAttribute("d", maximized ? "M6.5 9.5h8v8h-8zM9.5 9.5v-3h8v8h-3" : "M6.5 6.5h11v11h-11z");
+});
+
 const full = () => host.fullscreen();
 const step = (by) => call("player_step", { by });
 const panel = () => { $("list").hidden = !$("list").hidden; };
@@ -241,15 +305,19 @@ $("vol").oninput = () => volume($("vol").value);
 $("speed").onchange = () => call("player_speed", { speed: Number($("speed").value) });
 for (const kind of ["audio", "subtitle"]) $(kind).onchange = () => call("player_track", { kind, id: $(kind).value ? Number($(kind).value) : null });
 addEventListener("mousemove", show);
-addEventListener("dblclick", (e) => { if (state !== "idle" && !e.target.closest("footer,#list,#sync")) full(); });
+addEventListener("dblclick", (e) => { if (state !== "idle" && !e.target.closest("header,footer,#list,#sync,dialog")) full(); });
 addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && shut()) return;
+  if (e.key === "," && !e.target.matches("input:not([type=range]):not([type=checkbox])")) return settings();
+  if (document.querySelector("dialog[open]")) return;
   if (state === "idle" || e.ctrlKey || e.altKey || e.metaKey || e.target.matches("select,input:not([type=range])")) return;
-  const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - 5), ArrowRight: () => seekTo(pos + 5), ArrowUp: () => volume(+$("vol").value + 5), ArrowDown: () => volume(+$("vol").value - 5), f: full, F: full, ㄹ: full, PageUp: () => step(-1), PageDown: () => step(1), z: () => shift("subtitle", delay.subtitle - 0.1), x: () => shift("subtitle", delay.subtitle + 0.1), ㅋ: () => keys.z(), ㅌ: () => keys.x(), Z: () => keys.z(), X: () => keys.x(), l: panel, L: panel, ㅣ: panel, Escape: () => host.fullscreen(false) };
+  const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - prefs.skip_seconds), ArrowRight: () => seekTo(pos + prefs.skip_seconds), ArrowUp: () => volume(+$("vol").value + 5), ArrowDown: () => volume(+$("vol").value - 5), f: full, F: full, ㄹ: full, PageUp: () => step(-1), PageDown: () => step(1), z: () => shift("subtitle", delay.subtitle - 0.1), x: () => shift("subtitle", delay.subtitle + 0.1), ㅋ: () => keys.z(), ㅌ: () => keys.x(), Z: () => keys.z(), X: () => keys.x(), l: panel, L: panel, ㅣ: panel, Escape: () => host.fullscreen(false) };
   if (keys[e.key]) { e.preventDefault(); show(); keys[e.key](); }
 });
 servers();
 cameras();
 await host.onPlayer((u) => { on[u.type]?.(u.value); draw(); });
 recent();
+prefs = (await call("preferences_get")) ?? prefs;
 caps = (await call("player_ready"))?.capabilities ?? {};
 draw();

@@ -5,4 +5,14 @@ export const host = {
   onPlayer: (f) => T.event.listen("player", (e) => f(e.payload)),
   title: (s) => win.setTitle(s).catch(() => {}),
   fullscreen: async (on) => win.setFullscreen(on ?? !(await win.isFullscreen())),
+  drag: () => win.startDragging(),
+  minimize: () => win.minimize(),
+  maximize: () => win.toggleMaximize(),
+  close: () => win.close(),
+  /// 창이 최대화·전체 화면이 되거나 풀릴 때
+  onWindow: async (f) => {
+    const tell = async () => f({ maximized: await win.isMaximized(), fullscreen: await win.isFullscreen() });
+    await win.onResized(tell);
+    tell();
+  },
 };

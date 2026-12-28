@@ -1,5 +1,5 @@
 use crate::store::{delay, MAX_AUDIO_DELAY, MAX_SUBTITLE_DELAY};
-use crate::{AppPaths, History, Recent, Settings};
+use crate::{AppPaths, History, Preferences, Recent, Settings};
 use lp_core::*;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -108,6 +108,9 @@ impl Player {
         if let Ok(e) = &mut engine {
             if e.capabilities().audio {
                 let _ = e.set_volume(settings.volume);
+            }
+            if let Err(e) = e.configure(&settings.preferences.engine()) {
+                eprintln!("설정을 적용하지 못함: {e}");
             }
         }
         let inner = Arc::new(Mutex::new(Inner {
@@ -219,6 +222,19 @@ impl Player {
     pub fn track(&self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayError> {
         self.lock().engine()?.select_track(kind, id)
     }
+    pub fn preferences(&self) -> Preferences {
+        self.lock().settings.preferences.clone()
+    }
+    /// 바로 적용하고 저장한다. 실제로 쓴 값을 돌려준다
+    pub fn set_preferences(&self, p: Preferences) -> Result<Preferences, PlayError> {
+        let (mut g, p) = (self.lock(), p.sane());
+        g.settings.preferences = p.clone();
+        g.save();
+        if let Ok(e) = g.engine() {
+            e.configure(&p.engine())?;
+        }
+        Ok(p)
+    }
     /// 소리(모든 영상)나 자막(이 영상)을 늦추는 초. 음수 = 앞당김. 실제로 쓴 값을 돌려준다
     pub fn delay(&self, kind: TrackKind, seconds: f64) -> Result<f64, PlayError> {
         let mut g = self.lock();
@@ -277,7 +293,7 @@ impl Inner {
     }
     fn play(&mut self, index: usize) -> Result<(), PlayError> {
         let m = self.list.get(index).cloned().ok_or(PlayError::new(ErrorKind::Open, "목록에 없음"))?;
-        let start = self.history.resume(&m);
+        let start = if self.settings.preferences.resume { self.history.resume(&m) } else { 0.0 };
         self.current = Some(index);
         (self.switching, self.played, self.position, self.duration) = (true, false, start, None);
         self.live = m.is_live().then(|| Live::new(self.pace));
@@ -353,6 +369,9 @@ impl Inner {
     }
     /// 보던 자리를 적는다. 아직 열리지 않은 것은 적지 않는다
     fn remember(&mut self) {
+        if !self.settings.preferences.keep_history {
+            return;
+        }
         if let (Some(i), true) = (self.current, self.played) {
             let m = self.list[i].clone();
             self.history.record(&m, self.position, self.duration, self.subtitle_delay);
@@ -414,7 +433,7 @@ impl Inner {
             if ended {
                 self.remember(); // 끝까지 봤으므로 다음에는 처음부터
             }
-            if let Some(i) = self.neighbor(1) {
+            if let Some(i) = self.neighbor(1).filter(|_| self.settings.preferences.autoplay_next) {
                 if let Err(e) = self.play(i) {
                     (self.notify)(Update::Engine(Event::Error(e)));
                 }
@@ -617,6 +636,23 @@ mod tests {
         p.stop().unwrap();
         std::thread::sleep(Duration::from_millis(700));
         assert!(!rx.try_iter().any(|u| retry(1)(&u)), "그만뒀는데 다시 연결함");
+    }
+
+    #[test]
+    fn preferences_take_effect_and_last() {
+        let paths = temp_paths("prefs");
+        {
+            let (p, rx) = player(&paths);
+            let set = p.set_preferences(Preferences { autoplay_next: false, keep_history: false, skip_seconds: -3.0, subtitle_scale: 1.5, ..Default::default() }).unwrap();
+            assert_eq!((set.skip_seconds, set.subtitle_scale), (1.0, 1.5));
+            p.open(vec![Media::file("/가.mp4"), Media::file("/나.mp4")]).unwrap();
+            wait(&rx, "끝", state(State::Ended));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!rx.try_iter().any(|u| state(State::Opening)(&u)), "꺼 뒀는데 다음 것을 재생함");
+            assert!(p.recent(9).is_empty(), "꺼 뒀는데 기록함");
+        }
+        let (p, _rx) = player(&paths);
+        assert!(!p.preferences().autoplay_next && p.preferences().resume);
     }
 
     /// 자막은 영상마다, 소리는 모든 영상에. 다시 켜도 남는다

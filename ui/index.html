@@ -4,7 +4,12 @@
 <title>LetsPlay</title>
 <link rel="stylesheet" href="app.css">
 <body class="empty">
-<header id="top"><span id="title"></span><span id="count"></span><span id="info"></span></header>
+<header id="top">
+  <span id="title">LetsPlay</span><span id="count"></span><span id="info"></span>
+  <span class="gap"></span>
+  <button id="set-b" aria-label="설정" title="설정 (,)"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
+  <span id="win"><button id="w-min" aria-label="최소화" title="최소화"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button><button id="w-max" aria-label="최대화" title="최대화"><svg viewBox="0 0 24 24"><path id="w-max-i" d="M6.5 6.5h11v11h-11z"/></svg></button><button id="w-close" aria-label="닫기" title="닫기"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span>
+</header>
 <main id="start">
   <h1>LetsPlay</h1>
   <button id="pick" class="pri">파일 열기</button>
@@ -36,6 +41,23 @@
   <p id="cam-msg" role="status"></p>
   <div class="row"><span class="gap"></span><button type="button" id="cam-cancel">취소</button><button class="pri">추가</button></div>
 </form></dialog>
+<dialog id="set">
+  <div class="row"><h1>설정</h1><span class="gap"></span><button id="set-x" class="txt">닫기</button></div>
+  <fieldset><legend>재생</legend>
+    <label><span>보던 자리부터 이어보기</span><input type="checkbox" name="resume"></label>
+    <label><span>끝나면 목록의 다음 영상 재생</span><input type="checkbox" name="autoplay_next"></label>
+    <label><span>← → 로 이동하는 간격</span><select name="skip_seconds"><option value="5">5초</option><option value="10">10초</option><option value="30">30초</option></select></label>
+    <label id="set-hw"><span>그래픽 카드로 디코딩<small>영상이 깨지거나 색이 이상하면 끄세요</small></span><input type="checkbox" name="hardware"></label>
+  </fieldset>
+  <fieldset id="set-sub"><legend>자막</legend>
+    <label><span>글자 크기</span><select name="subtitle_scale"><option value="0.75">작게</option><option value="1">보통</option><option value="1.25">크게</option><option value="1.5">아주 크게</option></select></label>
+  </fieldset>
+  <fieldset><legend>기록</legend>
+    <label><span>본 영상과 보던 자리 남기기<small>끄면 이어보기와 자막 싱크도 기억하지 않습니다</small></span><input type="checkbox" name="keep_history"></label>
+    <div class="row"><span>지금까지의 기록</span><span class="gap"></span><button id="set-clear" class="txt">모두 지우기</button></div>
+  </fieldset>
+  <fieldset><legend>정보</legend><dl id="about"></dl></fieldset>
+</dialog>
 <div id="busy" hidden></div>
 <div id="retry" role="status" hidden></div>
 <div id="toast" role="alert" hidden></div>

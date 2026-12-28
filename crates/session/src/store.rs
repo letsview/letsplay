@@ -1,4 +1,4 @@
-use lp_core::{Location, Media, Origin};
+use lp_core::{EngineOptions, Location, Media, Origin};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -31,21 +31,56 @@ pub struct Settings {
     pub volume: f64,
     /// 소리를 늦추는 초(음수 = 앞당김). 스피커 탓이므로 모든 영상에 쓴다
     pub audio_delay: f64,
+    pub preferences: Preferences,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: 1.0, audio_delay: 0.0 }
+        Self { volume: 1.0, audio_delay: 0.0, preferences: Preferences::default() }
     }
 }
 impl Settings {
     pub fn load(p: &AppPaths) -> Self {
         let mut s: Self = read(&p.settings());
         s.volume = if s.volume.is_finite() { s.volume.clamp(0.0, 1.0) } else { 1.0 };
+        s.preferences = s.preferences.sane();
         s.audio_delay = delay(s.audio_delay, MAX_AUDIO_DELAY);
         s
     }
     pub fn save(&self, p: &AppPaths) -> std::io::Result<()> {
         write(&p.settings(), self)
+    }
+}
+
+/// 설정 창에서 고르는 것
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    /// 보던 자리부터
+    pub resume: bool,
+    /// 끝나면 목록의 다음 것
+    pub autoplay_next: bool,
+    /// ← → 로 옮기는 초
+    pub skip_seconds: f64,
+    pub hardware: bool,
+    pub subtitle_scale: f64,
+    /// 본 것과 보던 자리를 남긴다
+    pub keep_history: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self { resume: true, autoplay_next: true, skip_seconds: 5.0, hardware: true, subtitle_scale: 1.0, keep_history: true }
+    }
+}
+impl Preferences {
+    /// 파일을 손으로 고쳤어도 쓸 수 있는 값으로
+    pub(crate) fn sane(mut self) -> Self {
+        let ok = |v: f64, lo: f64, hi: f64, d: f64| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        self.skip_seconds = ok(self.skip_seconds, 1.0, 600.0, 5.0);
+        self.subtitle_scale = ok(self.subtitle_scale, 0.5, 3.0, 1.0);
+        self
+    }
+    pub(crate) fn engine(&self) -> EngineOptions {
+        EngineOptions { hardware: self.hardware, subtitle_scale: self.subtitle_scale }
     }
 }
 

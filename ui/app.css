@@ -5,15 +5,19 @@
 html,body{margin:0;height:100%;background:transparent;color:var(--fg);font:14px/1.5 system-ui,"Noto Sans KR",sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
 body.empty{background:#12161d}
 header,footer{position:fixed;left:0;right:0;padding:12px 16px;transition:opacity .2s}
-#top{top:0;display:flex;gap:12px;background:linear-gradient(#000b,#0000)}
+#top{top:0;height:40px;padding:0 4px 0 14px;display:flex;align-items:center;gap:12px;background:linear-gradient(#000c,#0006);z-index:10}
+#top button{flex:none;width:40px;height:32px;padding:0;background:none}#top button:hover{background:#ffffff26}#top #w-close:hover{background:#c42b1c}
+#top svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.5;vertical-align:middle}#win{display:flex}
+.empty #top{background:#0d1116}.empty #title{color:var(--dim);font-weight:400}
+body:not(.max)::after{content:"";position:fixed;inset:0;border:1px solid #ffffff24;pointer-events:none;z-index:11}
 #title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #info,#count{color:var(--dim);white-space:nowrap}
 #bar{bottom:0;padding-top:36px;background:linear-gradient(#0000,#000c)}
-.empty #bar,.empty #top{display:none}
+.empty #bar{display:none}
 .hide{cursor:none}.hide header,.hide footer{opacity:0;pointer-events:none}
 .row{display:flex;align-items:center;gap:10px}.gap{flex:1}
 #time{font-variant-numeric:tabular-nums}
-#start{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px}
+#start{position:fixed;inset:40px 0 0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px}
 .empty #start{display:flex}
 h1{font-size:26px;margin:0 0 6px}
 form{display:flex;gap:8px;width:min(480px,86vw)}
@@ -39,11 +43,11 @@ button:disabled{opacity:.35;cursor:default}
 #list{position:fixed;right:12px;top:52px;bottom:104px;width:min(300px,60vw);padding:10px;border-radius:10px;background:#12161de6;display:flex;flex-direction:column}
 #items{display:block}
 .srv{display:flex}.srv button:first-child{flex:1;min-width:0}.srv .link{width:auto}
-#browse{position:fixed;inset:0;display:none;flex-direction:column;padding:16px max(16px,calc(50vw - 400px))}
+#browse{position:fixed;inset:40px 0 0;display:none;flex-direction:column;padding:16px max(16px,calc(50vw - 400px))}
 .browsing #browse{display:flex}.browsing #start{display:none}
 #entries{flex:1}#crumbs{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #crumbs .link{padding:2px 4px}#crumbs .link:disabled{color:inherit;opacity:1}
-dialog{border:1px solid #39424f;border-radius:10px;background:#1a2029;color:inherit;padding:18px;width:min(440px,92vw)}dialog::backdrop{background:#000a}
+dialog{border:1px solid #39424f;border-radius:10px;background:#1a2029;color:inherit;padding:18px;width:min(440px,92vw);position:fixed;inset:40px 0 0;margin:auto;z-index:5;max-height:calc(100vh - 60px);overflow:auto;box-shadow:0 0 0 100vmax #000a}
 dialog form{flex-direction:column;width:auto}dialog label{display:grid;grid-template-columns:76px 1fr;align-items:center}
 #srv-msg,#cam-msg{margin:0;min-height:1.5em;color:#fbbf24;font-size:13px}
 dialog .row button{padding:8px 14px;line-height:1.5}
@@ -54,3 +58,9 @@ dialog .row button{padding:8px 14px;line-height:1.5}
 #sync .row{gap:8px;margin:4px 0}#sync .row span{width:34px}#sync .row button{padding:5px 12px;line-height:1.5}#sync output{flex:1;text-align:center}
 #sync p{margin:8px 0 0;font-size:12px;color:#aab3c0}#sync .link{background:none;color:var(--acc);padding:0;font-size:12px}
 #note{position:fixed;left:50%;top:60px;transform:translateX(-50%);padding:7px 14px;border-radius:8px;background:#000c}
+#set h1{font-size:18px;margin:0}
+fieldset{border:0;border-top:1px solid #ffffff1f;margin:12px 0 0;padding:8px 0 0}legend{padding:0 8px 0 0;font-size:13px;font-weight:600;color:var(--dim)}
+#set label,fieldset .row{display:flex;justify-content:space-between;align-items:center;gap:16px;min-height:36px}#set label[hidden]{display:none}
+#set small{display:block;color:var(--dim);font-size:12px}#set input{width:18px;height:18px;flex:none;accent-color:var(--acc)}
+#about{display:grid;grid-template-columns:76px 1fr;gap:2px 8px;margin:0;font-size:13px;color:var(--dim)}#about dd{margin:0;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+#toast,#note{z-index:12}

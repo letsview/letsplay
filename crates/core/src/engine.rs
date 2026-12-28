@@ -27,10 +27,22 @@ pub trait MediaEngine: Send {
     fn select_track(&mut self, _kind: TrackKind, _id: Option<i64>) -> Result<(), PlayError> {
         Err(unsupported("트랙 고르기"))
     }
+    /// 켤 때와 설정을 바꿀 때 부른다. 재생 중에도 바로 적용한다. 모르는 것은 무시한다
+    fn configure(&mut self, _options: &EngineOptions) -> Result<(), PlayError> {
+        Ok(())
+    }
     /// 소리나 자막을 영상보다 늦춘다(초). 음수면 앞당긴다. 다음에 여는 것에도 남는다
     fn set_delay(&mut self, _kind: TrackKind, _seconds: f64) -> Result<(), PlayError> {
         Err(unsupported("싱크 조절"))
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EngineOptions {
+    /// 그래픽 카드로 디코딩(되는 것만)
+    pub hardware: bool,
+    /// 1.0 = 보통
+    pub subtitle_scale: f64,
 }
 
 fn unsupported(what: &str) -> PlayError {
