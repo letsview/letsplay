@@ -1,0 +1,31 @@
+/* 유튜브 스타일. 테마는 이 값들만 정한다 — 새 테마는 이 파일을 베껴 값을 바꾸고 index.html 의 theme 링크를 바꾼다 */
+:root{
+  color-scheme:dark;
+  --font:14px/1.5 Roboto,"Noto Sans KR","Noto Sans CJK KR",system-ui,sans-serif;
+  --bg:#0f0f0f;            /* 첫 화면 */
+  --surface:#212121;       /* 대화 상자·목록 */
+  --face:#272727;          /* 카드·입력 칸 */
+  --pop:#282828f5;         /* 메뉴 */
+  --fg:#f1f1f1;
+  --dim:#aaa;
+  --line:#ffffff1f;
+  --hover:#ffffff1a;
+  --press:#ffffff33;
+  --accent:#f03;           /* 재생 막대·실시간 */
+  --link:#3ea6ff;
+  --on:#3ea6ff;            /* 켜진 스위치 */
+  --button:#ffffff1a;
+  --cta:#f1f1f1; --cta-hover:#d9d9d9; --cta-fg:#0f0f0f;
+  --danger:#cc0000f2; --close:#c42b1c;
+  --warn:#fbbf24;
+  --focus:#3ea6ff;
+  --track:#ffffff33;
+  --scrim:#0009;
+  --note:#000000b3;
+  --hint:#1c1c1ce6;
+  --edge:#ffffff24;
+  --shade-top:linear-gradient(#000c,#0006); --shade-bottom:linear-gradient(#0000,#000c);
+  --round-button:18px; --round-field:20px; --round-card:12px; --round-pop:12px; --round-note:8px;
+  --bar-icon:26px;         /* 조작줄 아이콘 */
+  --track-size:4px; --track-hover:6px; --knob:13px;
+}

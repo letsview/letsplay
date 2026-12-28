@@ -2,89 +2,83 @@
 <html lang="ko">
 <meta charset="utf-8">
 <title>LetsPlay</title>
+<link rel="stylesheet" href="theme/youtube.css">
+<link rel="stylesheet" href="kit/kit.css">
 <link rel="stylesheet" href="app.css">
 <body class="empty">
-<header id="top">
+<header id="top" data-over>
+  <ui-button id="stop" variant="icon" icon="back" label="그만 보기" hint="그만 보기"></ui-button>
   <span id="title">LetsPlay</span><span id="count"></span><span id="info"></span>
   <span class="gap"></span>
-  <button id="set-b" aria-label="설정" title="설정 (,)"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
-  <span id="win"><button id="w-min" aria-label="최소화" title="최소화"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button><button id="w-max" aria-label="최대화" title="최대화"><svg viewBox="0 0 24 24"><path id="w-max-i" d="M6.5 6.5h11v11h-11z"/></svg></button><button id="w-close" aria-label="닫기" title="닫기"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span>
+  <ui-button id="set-b" variant="icon" icon="tune" label="설정" hint="설정 (,)"></ui-button>
+  <span id="win"><ui-button id="w-min" variant="icon" icon="min" label="최소화"></ui-button><ui-button id="w-max" variant="icon" icon="max" label="최대화"></ui-button><ui-button id="w-close" variant="icon" icon="close" label="닫기"></ui-button></span>
 </header>
 <main id="start">
-  <h1>LetsPlay</h1>
-  <button id="pick" class="pri">파일 열기</button>
-  <form id="url"><input id="addr" placeholder="rtsp:// 또는 https:// 주소" spellcheck="false" autocomplete="off"><button>열기</button></form>
-  <section id="servers"><div class="row"><h2>서버 (WebDAV)</h2><span class="gap"></span><button id="srv-new" class="link">추가</button></div><div id="srv-list" class="list"></div></section>
-  <section id="cameras"><div class="row"><h2>카메라 (RTSP)</h2><span class="gap"></span><button id="cam-new" class="link">추가</button></div><div id="cam-list" class="list"></div></section>
-  <section id="recent" hidden><div class="row"><h2>최근 본 것</h2><span class="gap"></span><button id="clear" class="link">기록 지우기</button></div><div id="recents" class="list"></div></section>
+  <div class="row" id="open">
+    <ui-form id="url"><ui-field bare name="input" label="주소" placeholder="rtsp:// 또는 https:// 주소" required></ui-field><ui-button submit>열기</ui-button></ui-form>
+    <ui-button id="pick" variant="primary" icon="folder">파일 열기</ui-button>
+  </div>
+  <section id="recent" hidden><div class="row"><h2>최근 본 것</h2><span class="gap"></span><ui-button id="clear" variant="link">기록 지우기</ui-button></div><div id="recents"></div></section>
+  <section><div class="row"><h2>서버 (WebDAV)</h2><span class="gap"></span><ui-button id="srv-new" variant="link" icon="plus">추가</ui-button></div><div id="srv-list"></div></section>
+  <section><div class="row"><h2>카메라 (RTSP)</h2><span class="gap"></span><ui-button id="cam-new" variant="link" icon="plus">추가</ui-button></div><div id="cam-list"></div></section>
 </main>
-<section id="browse" hidden>
-  <div class="row"><button id="br-back" class="link">← 처음으로</button><nav id="crumbs" aria-label="폴더 위치"></nav></div>
-  <div id="entries" class="list"></div>
+<section id="browse">
+  <div class="row"><ui-button id="br-back" variant="icon" icon="back" label="처음으로" hint="처음으로"></ui-button><nav id="crumbs" aria-label="폴더 위치"></nav></div>
+  <div id="entries"></div>
 </section>
-<dialog id="srv-dlg"><form id="srv-form" method="dialog">
-  <h2>WebDAV 서버 추가</h2>
-  <label>주소 <input id="srv-url" required placeholder="https://nas.example.com/dav/영상" spellcheck="false" autocomplete="off"></label>
-  <label>이름 <input id="srv-name" placeholder="비우면 서버 주소" autocomplete="off"></label>
-  <label>계정 <input id="srv-user" spellcheck="false" autocomplete="off"></label>
-  <label>비밀번호 <input id="srv-pass" type="password" autocomplete="off"></label>
+<ui-dialog id="srv-dlg" heading="WebDAV 서버 추가"><ui-form id="srv-form">
+  <ui-field name="url" label="주소" required placeholder="https://nas.example.com/dav/영상"></ui-field>
+  <ui-field name="name" label="이름" placeholder="비우면 서버 주소"></ui-field>
+  <ui-field name="user" label="계정"></ui-field>
+  <ui-field name="password" label="비밀번호" type="password"></ui-field>
   <p id="srv-msg" role="status"></p>
-  <div class="row"><span class="gap"></span><button type="button" id="srv-cancel">취소</button><button id="srv-ok" class="pri">연결</button></div>
-</form></dialog>
-<dialog id="cam-dlg"><form id="cam-form" method="dialog">
-  <h2>카메라 추가</h2>
-  <label>주소 <input id="cam-url" required placeholder="rtsp://192.168.0.10:554/stream1" spellcheck="false" autocomplete="off"></label>
-  <label>이름 <input id="cam-name" placeholder="비우면 카메라 주소" autocomplete="off"></label>
-  <label>계정 <input id="cam-user" spellcheck="false" autocomplete="off"></label>
-  <label>비밀번호 <input id="cam-pass" type="password" autocomplete="off"></label>
-  <label>전송 <select id="cam-net"><option value="tcp">TCP — 안 깨짐(권장)</option><option value="udp">UDP — 조금 빠르지만 깨질 수 있음</option></select></label>
+  <div class="row"><span class="gap"></span><ui-button id="srv-cancel" variant="quiet">취소</ui-button><ui-button id="srv-ok" variant="primary" submit>연결</ui-button></div>
+</ui-form></ui-dialog>
+<ui-dialog id="cam-dlg" heading="카메라 추가"><ui-form id="cam-form">
+  <ui-field name="url" label="주소" required placeholder="rtsp://192.168.0.10:554/stream1"></ui-field>
+  <ui-field name="name" label="이름" placeholder="비우면 카메라 주소"></ui-field>
+  <ui-field name="user" label="계정"></ui-field>
+  <ui-field name="password" label="비밀번호" type="password"></ui-field>
+  <ui-row label="전송"><ui-select name="transport"><ui-option value="tcp">TCP — 안 깨짐(권장)</ui-option><ui-option value="udp">UDP — 조금 빠르지만 깨질 수 있음</ui-option></ui-select></ui-row>
   <p id="cam-msg" role="status"></p>
-  <div class="row"><span class="gap"></span><button type="button" id="cam-cancel">취소</button><button class="pri">추가</button></div>
-</form></dialog>
-<dialog id="set">
-  <div class="row"><h1>설정</h1><span class="gap"></span><button id="set-x" class="txt">닫기</button></div>
-  <fieldset><legend>재생</legend>
-    <label><span>보던 자리부터 이어보기</span><input type="checkbox" name="resume"></label>
-    <label><span>끝나면 목록의 다음 영상 재생</span><input type="checkbox" name="autoplay_next"></label>
-    <label><span>← → 로 이동하는 간격</span><select name="skip_seconds"><option value="5">5초</option><option value="10">10초</option><option value="30">30초</option></select></label>
-    <label id="set-hw"><span>그래픽 카드로 디코딩<small>영상이 깨지거나 색이 이상하면 끄세요</small></span><input type="checkbox" name="hardware"></label>
-  </fieldset>
-  <fieldset id="set-sub"><legend>자막</legend>
-    <label><span>글자 크기</span><select name="subtitle_scale"><option value="0.75">작게</option><option value="1">보통</option><option value="1.25">크게</option><option value="1.5">아주 크게</option></select></label>
-  </fieldset>
-  <fieldset><legend>기록</legend>
-    <label><span>본 영상과 보던 자리 남기기<small>끄면 이어보기와 자막 싱크도 기억하지 않습니다</small></span><input type="checkbox" name="keep_history"></label>
-    <div class="row"><span>지금까지의 기록</span><span class="gap"></span><button id="set-clear" class="txt">모두 지우기</button></div>
-  </fieldset>
-  <fieldset><legend>정보</legend><dl id="about"></dl></fieldset>
-</dialog>
-<div id="busy" hidden></div>
-<div id="retry" role="status" hidden></div>
-<div id="toast" role="alert" hidden></div>
-<aside id="list" hidden><div class="row"><h2>재생 목록</h2><span class="gap"></span><button id="add" class="link">추가</button></div><div id="items" class="list"></div></aside>
+  <div class="row"><span class="gap"></span><ui-button id="cam-cancel" variant="quiet">취소</ui-button><ui-button variant="primary" submit>추가</ui-button></div>
+</ui-form></ui-dialog>
+<ui-dialog id="set" heading="설정" closable>
+  <section><h3>재생</h3>
+    <ui-row label="보던 자리부터 이어보기"><ui-switch name="resume"></ui-switch></ui-row>
+    <ui-row label="끝나면 목록의 다음 영상 재생"><ui-switch name="autoplay_next"></ui-switch></ui-row>
+    <ui-row label="← → 로 이동하는 간격"><ui-select name="skip_seconds"><ui-option value="5">5초</ui-option><ui-option value="10">10초</ui-option><ui-option value="30">30초</ui-option></ui-select></ui-row>
+    <ui-row id="set-hw" label="그래픽 카드로 디코딩" note="영상이 깨지거나 색이 이상하면 끄세요"><ui-switch name="hardware"></ui-switch></ui-row>
+  </section>
+  <section id="set-sub"><h3>자막</h3>
+    <ui-row label="글자 크기"><ui-select name="subtitle_scale"><ui-option value="0.75">작게</ui-option><ui-option value="1">보통</ui-option><ui-option value="1.25">크게</ui-option><ui-option value="1.5">아주 크게</ui-option></ui-select></ui-row>
+  </section>
+  <section><h3>기록</h3>
+    <ui-row label="본 영상과 보던 자리 남기기" note="끄면 이어보기와 자막 싱크도 기억하지 않습니다"><ui-switch name="keep_history"></ui-switch></ui-row>
+    <ui-row label="지금까지의 기록"><ui-button id="set-clear">모두 지우기</ui-button></ui-row>
+  </section>
+  <section><h3>정보</h3><div id="about"></div></section>
+</ui-dialog>
+<ui-spinner id="busy" hidden></ui-spinner>
+<aside id="list" hidden><div class="row"><h2>재생 목록</h2><span class="gap"></span><ui-button id="add" variant="link" icon="plus">추가</ui-button></div><div id="items"></div></aside>
 <footer id="bar">
-  <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="재생 위치">
+  <ui-slider id="seek" max="1" label="재생 위치"></ui-slider>
   <div class="row">
-    <button id="prev" aria-label="이전" title="이전 (Page Up)"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
-    <button id="play" aria-label="재생/일시정지" title="재생/일시정지 (Space)"><svg viewBox="0 0 24 24"><path id="play-i" d="M7 4l13 8-13 8z"/></svg></button>
-    <button id="next" aria-label="다음" title="다음 (Page Down)"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5l11 7-11 7z"/></svg></button>
-    <button id="stop" aria-label="그만 보기" title="그만 보기"><svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg></button>
+    <ui-button id="prev" variant="icon" icon="prev" label="이전" hint="이전 (Page Up)"></ui-button>
+    <ui-button id="play" variant="icon" icon="play" label="재생" hint="재생/일시정지 (Space)"></ui-button>
+    <ui-button id="next" variant="icon" icon="next" label="다음" hint="다음 (Page Down)"></ui-button>
+    <span id="sound"><ui-button id="mute" variant="icon" icon="volume" label="음소거" hint="음소거 (M)"></ui-button><ui-slider id="vol" max="100" value="100" step="5" label="음량"></ui-slider></span>
     <span id="live" hidden>실시간</span>
     <span id="time">0:00</span>
     <span class="gap"></span>
-    <label class="tr" hidden>소리 <select id="audio"></select></label>
-    <label class="tr" hidden>자막 <select id="subtitle"></select></label>
-    <button id="sync-b" class="txt" title="자막·소리 싱크 맞추기" hidden>싱크</button>
-    <select id="speed" title="배속"><option>0.5</option><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option><option>2</option></select>
-    <input id="vol" type="range" min="0" max="100" value="100" aria-label="음량" title="음량 (↑ ↓)">
-    <button id="menu" aria-label="재생 목록" title="재생 목록 (L)"><svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zM4 11h16v2H4zM4 16h10v2H4z"/></svg></button>
-    <button id="full" aria-label="전체 화면" title="전체 화면 (F)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5v2H6v3zM15 4h5v5h-2V6h-3zM4 15h2v3h3v2H4zM18 15h2v5h-5v-2h3z"/></svg></button>
+    <ui-button id="cc" variant="icon" icon="captions" label="자막" hint="자막 켜기/끄기 (C)" aria-pressed="false" hidden></ui-button>
+    <ui-button id="gear" variant="icon" icon="gear" label="재생 설정" hint="재생 설정" aria-expanded="false"></ui-button>
+    <ui-button id="menu" variant="icon" icon="list" label="재생 목록" hint="재생 목록 (L)" aria-expanded="false"></ui-button>
+    <ui-button id="full" variant="icon" icon="full" label="전체 화면" hint="전체 화면 (F)"></ui-button>
   </div>
 </footer>
-<div id="sync" hidden>
-  <div class="row" id="sy-subtitle"><span>자막</span><button aria-label="자막 빨리" title="0.1초 빨리 (Z)">빨리</button><output></output><button aria-label="자막 늦게" title="0.1초 늦게 (X)">늦게</button></div>
-  <div class="row" id="sy-audio"><span>소리</span><button aria-label="소리 빨리" title="0.05초 빨리">빨리</button><output></output><button aria-label="소리 늦게" title="0.05초 늦게">늦게</button></div>
-  <p>자막은 이 영상에만, 소리는 모든 영상에 적용됩니다. <button id="sy-reset" class="link">모두 처음으로</button></p>
-</div>
-<div id="note" role="status" hidden></div>
+<ui-menu id="options"></ui-menu>
+<ui-toast id="retry" data-over></ui-toast>
+<ui-toast id="note" data-over></ui-toast>
+<ui-toast id="toast" variant="error" role="alert" data-over></ui-toast>
 <script type="module" src="app.js"></script>

@@ -1,0 +1,54 @@
+// 아이콘(24×24, 직접 그린 것). "s:" 로 시작하면 선, 아니면 면
+const gear = () => {
+  const p = [];
+  for (let i = 0; i < 8; i++) for (const [r, a] of [[7, -0.3], [9.6, -0.17], [9.6, 0.17], [7, 0.3]]) {
+    const t = (i * Math.PI) / 4 + a;
+    p.push(`${(12 + r * Math.sin(t)).toFixed(2)} ${(12 - r * Math.cos(t)).toFixed(2)}`);
+  }
+  return `M${p.join("L")}zM12 8.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4z`;
+};
+const speaker = "M3 9.5v5h3.5L11 19V5L6.5 9.5z";
+const PATHS = {
+  play: "M7 4.5l12.5 7.5L7 19.5z",
+  pause: "M6.5 5h3.8v14H6.5zM13.7 5h3.8v14h-3.8z",
+  next: "M5 5l10 7-10 7zM16.5 5H19v14h-2.5z",
+  prev: "M19 5L9 12l10 7zM5 5h2.5v14H5z",
+  volume: `${speaker}M13.5 8v8a4.4 4.4 0 0 0 0-8zM13.5 4.2v2.1a6 6 0 0 1 0 11.4v2.1a8 8 0 0 0 0-15.6z`,
+  "volume-low": `${speaker}M13.5 8v8a4.4 4.4 0 0 0 0-8z`,
+  mute: `${speaker}M14 9.4L15.4 8l2.6 2.6L20.6 8 22 9.4 19.4 12l2.6 2.6-1.4 1.4-2.6-2.6-2.6 2.6-1.4-1.4 2.6-2.6z`,
+  captions: "M4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-11A1.5 1.5 0 0 1 4.5 5zM6 11.2h4v1.8H6zM12 11.2h6v1.8h-6zM6 14.6h7v1.8H6zM15 14.6h3v1.8h-3z",
+  gear: gear(),
+  full: "M4 9.5V5h5.5v2H6v2.5zM14.5 5H20v4.5h-2V7h-3.5zM4 14.5h2V17h3.5v2H4zM18 14.5h2V19h-5.5v-2H18z",
+  "full-exit": "M7.5 5h2v4.5H4v-2h3.5zM14.5 5h2v2.5H20v2h-5.5zM4 14.5h5.5V19h-2v-2.5H4zM14.5 14.5H20v2h-3.5V19h-2z",
+  list: "M3 6h12v2H3zM3 11h12v2H3zM3 16h8v2H3zM15 14l6 3.5-6 3.5z",
+  folder: "M3 6.5A1.5 1.5 0 0 1 4.5 5h5l2 2h8A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z",
+  film: "M4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-11A1.5 1.5 0 0 1 4.5 5zM10 8.5v7l6-3.5z",
+  server: "s:M4 5h16v6H4zM4 13h16v6H4zM7 8h.01M7 16h.01",
+  camera: "s:M3.5 7h11v10h-11zM14.5 11l6-3v8l-6-3",
+  tune: "s:M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
+  back: "s:M19 12H5M11 6l-6 6 6 6",
+  close: "s:M7 7l10 10M17 7L7 17",
+  min: "s:M6 12h12",
+  max: "s:M6.5 6.5h11v11h-11z",
+  restore: "s:M6.5 9.5h8v8h-8zM9.5 9.5v-3h8v8h-3",
+  plus: "s:M12 5v14M5 12h14",
+  minus: "s:M5 12h14",
+  check: "s:M5 12.5l4.5 4.5L19 7.5",
+  right: "s:M9.5 6l6 6-6 6",
+  left: "s:M14.5 6l-6 6 6 6",
+  down: "s:M6 9.5l6 6 6-6",
+  speed: "s:M5.6 18a9 9 0 1 1 12.8 0M12 13l4-4.5",
+  sound: "s:M9 17.5V6l10-2v11.5M9 17.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 15.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z",
+  sync: "s:M12 7v5l3.5 2M20 12a8 8 0 1 1-2.5-5.8M20 4v4h-4",
+};
+export function icon(name) {
+  const ns = "http://www.w3.org/2000/svg", s = document.createElementNS(ns, "svg"), p = document.createElementNS(ns, "path");
+  const d = PATHS[name] ?? "", line = d.startsWith("s:");
+  s.setAttribute("viewBox", "0 0 24 24");
+  s.setAttribute("aria-hidden", "true");
+  s.classList.toggle("line", line);
+  p.setAttribute("d", line ? d.slice(2) : d);
+  p.setAttribute("fill-rule", "evenodd");
+  s.append(p);
+  return s;
+}

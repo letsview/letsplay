@@ -6,6 +6,8 @@
 
 ```
 ui/                    조작 화면(JS, 번들러 없음). 바탕이 투명하고 영상 위에 얹힌다. 앱·창 호출은 host.js 에만
+ui/kit/                화면 부품(ui-button·ui-slider·ui-menu …). 브라우저 기본 요소는 여기서만 쓴다
+ui/theme/              모양 값(색·글꼴·모서리). 기본은 youtube.css
 app/                   Tauri 앱. 엔진은 main.rs, 플랫폼은 platform.rs 에서 고른다
 crates/core            중립 계층: MediaEngine · VideoSurface · FrameRenderer · FrameStream · Media
 crates/webdav          WebDAV 폴더 훑기(core 의 Library). 재생은 엔진이 http 로 직접
@@ -20,6 +22,7 @@ crates/platform-linux  웹 화면 아래의 GtkGLArea (X11·Wayland 공용)
 - `core` 는 Tauri·mpv·FFmpeg·GTK 를 모른다. 엔진과 플랫폼도 서로 모른다(`scripts/test.sh` 가 검사).
 - 파일 경로는 글자로 바꾸지 않는다(UTF-8 이 아닌 이름이 있다). 화면에는 이름만 보낸다.
 - 비밀번호는 OS 키링과 메모리에만 둔다. 설정·기록 파일에는 서버 id 와 경로만 남긴다.
+- 앱 화면은 `ui-*` 부품과 테마 값만 쓴다. 새 테마는 `ui/theme/youtube.css` 를 베껴 값을 바꾸고 `index.html` 의 링크를 바꾼다.
 - 엔진마다 다른 것은 `capabilities()` 로 알리고, 화면은 없는 기능을 숨긴다.
 - 새 엔진은 `lp_core::testkit::conformance` 를 통과해야 한다.
 
