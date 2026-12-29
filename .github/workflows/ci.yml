@@ -159,10 +159,16 @@ jobs:
       - run: cargo test --locked -p lp-core -p lp-session -p lp-webdav
       - name: 함께 넣는 libmpv 로 엔진 시험
         shell: bash
-        run: mkdir -p target/debug/deps && cp .libmpv-windows/app/*.dll target/debug/deps/ && cargo test --locked -p lp-engine-mpv && cargo check --locked --all-targets -p lp-platform-windows
+        run: |
+          mkdir -p target/debug/deps && cp .libmpv-windows/app/*.dll target/debug/deps/
+          # 실패한 까닭을 실행 결과의 첫 화면에도 남긴다
+          cargo test --locked -p lp-engine-mpv 2>&1 | tee test.txt || { echo "::error::$(grep -A4 panicked test.txt | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
+          cargo check --locked --all-targets -p lp-platform-windows
       - name: 믿을 수 없는 인증서를 거절하는지
         shell: bash
-        run: cargo build --locked -p lp-engine-mpv --example open && cp .libmpv-windows/app/*.dll target/debug/examples/ && scripts/certs.sh target/debug/examples/open.exe
+        run: |
+          cargo build --locked -p lp-engine-mpv --example open && cp .libmpv-windows/app/*.dll target/debug/examples/
+          scripts/certs.sh target/debug/examples/open.exe 2>&1 | tee certs.txt || { echo "::error::$(head -60 certs.txt | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
       - name: 설치 파일 만들기
         working-directory: app
         run: npx --yes @tauri-apps/cli@2 build --bundles nsis -- --locked

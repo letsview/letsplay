@@ -684,6 +684,7 @@ mod tests {
         wait("");
         e.configure(&EngineOptions { hardware: false, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
         assert_eq!(e.mpv.get("sub-visibility").as_deref(), Some("yes"));
+        drop(e); // Windows 는 열려 있는 파일을 지우지 못한다
         std::fs::remove_dir_all(dir).unwrap();
     }
 
