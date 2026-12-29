@@ -450,7 +450,19 @@ $("top").onmousedown = (e) => { grab = e.button === 0 && !whole() && !e.target.c
 addEventListener("mouseup", () => { grab = null; });
 addEventListener("mousemove", (e) => { if (grab && Math.hypot(e.screenX - grab[0], e.screenY - grab[1]) > 3) { grab = null; host.drag(); } });
 /// 최대화하거나 되돌린다. 전체 화면이면 끝낸다
-const whole = () => $("full").icon !== "full", grow = () => whole() ? host.fullscreen(false) : host.maximize();
+const whole = () => $("full").icon !== "full", grow = () => turn(() => whole() ? host.fullscreen(false) : host.maximize());
+/// 창 크기가 크게 바뀌면 웹 화면은 몇 장 늦게 따라온다. 그 사이 조작줄이 옛 자리에 보이지 않게 감췄다가, 크기가 가라앉으면 보인다
+let turning;
+async function turn(change) {
+  if (state === "idle") return change(); // 영상이 없으면 감출 때 더 깜박인다
+  const settle = (ms) => { clearTimeout(turning); turning = setTimeout(() => { removeEventListener("resize", again); document.body.classList.remove("turn"); }, ms); };
+  const again = () => settle(120);
+  document.body.classList.add("turn");
+  settle(1000); // 크기가 바뀌지 않아도 돌아온다
+  await new Promise((f) => { requestAnimationFrame(() => requestAnimationFrame(f)); setTimeout(f, 100); }); // 감춘 것이 화면에 나간 뒤에
+  addEventListener("resize", again);
+  await change();
+}
 $("top").ondblclick = (e) => { if (!e.target.closest("ui-button")) grow(); };
 when("w-min", "press", host.minimize);
 when("w-max", "press", grow);
@@ -462,7 +474,7 @@ host.onWindow(({ maximized, fullscreen }) => {
   $("full").icon = fullscreen ? "full-exit" : "full";
 });
 
-const full = () => host.fullscreen();
+const full = () => turn(() => host.fullscreen());
 const step = (by) => call("player_step", { by });
 const panel = () => { $("list").hidden = !$("list").hidden; draw(); };
 
@@ -530,13 +542,22 @@ addEventListener("keydown", (e) => {
   if (e.key === "Tab") show(); // 숨은 단추로 옮겨 가지 않게
   if (e.key === ",") return settings();
   if (dialog() || state === "idle" || e.ctrlKey || e.altKey || e.metaKey) return;
-  const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - prefs.skip_seconds), ArrowRight: () => seekTo(pos + prefs.skip_seconds), ArrowUp: () => volume($("vol").value + 5, true), ArrowDown: () => volume($("vol").value - 5, true), f: full, F: full, ㄹ: full, m: mute, M: mute, ㅡ: mute, a: () => reshape(fit + 1), A: () => keys.a(), ㅁ: () => keys.a(), c: captions, C: captions, ㅊ: captions, PageUp: () => step(-1), PageDown: () => step(1), z: () => shift("subtitle", delay.subtitle - 0.1), x: () => shift("subtitle", delay.subtitle + 0.1), ㅋ: () => keys.z(), ㅌ: () => keys.x(), Z: () => keys.z(), X: () => keys.x(), l: panel, L: panel, ㅣ: panel, Escape: () => host.fullscreen(false) };
+  const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - prefs.skip_seconds), ArrowRight: () => seekTo(pos + prefs.skip_seconds), ArrowUp: () => volume($("vol").value + 5, true), ArrowDown: () => volume($("vol").value - 5, true), f: full, F: full, ㄹ: full, m: mute, M: mute, ㅡ: mute, a: () => reshape(fit + 1), A: () => keys.a(), ㅁ: () => keys.a(), c: captions, C: captions, ㅊ: captions, PageUp: () => step(-1), PageDown: () => step(1), z: () => shift("subtitle", delay.subtitle - 0.1), x: () => shift("subtitle", delay.subtitle + 0.1), ㅋ: () => keys.z(), ㅌ: () => keys.x(), Z: () => keys.z(), X: () => keys.x(), l: panel, L: panel, ㅣ: panel, Escape: () => whole() && turn(() => host.fullscreen(false)) };
   if (keys[e.key]) { e.preventDefault(); show(); keys[e.key](); }
 });
-servers();
-cameras();
-await host.onPlayer((u) => { on[u.type]?.(u.value); draw(); });
-recent();
+/// 처음 보일 것이 다 놓이면 화면을 연다. 늦어지면 기다리지 않는다
+const wait = (ms) => new Promise((f) => { setTimeout(f, ms); });
+let started;
+const first = new Promise((f) => { started = f; });
+const lists = Promise.all([servers(), cameras(), recent()]);
+await host.onPlayer((u) => {
+  on[u.type]?.(u.value);
+  if (u.type === "error" || (u.type === "state" && ["playing", "paused"].includes(u.value))) started();
+  draw();
+});
 prefs = (await call("preferences_get")) ?? prefs;
-caps = (await call("player_ready"))?.capabilities ?? {};
+const info = await call("player_ready");
+caps = info?.capabilities ?? {};
 draw();
+await Promise.race([info?.opening ? first : lists, wait(700)]);
+document.body.classList.remove("boot");

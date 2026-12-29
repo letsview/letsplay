@@ -51,6 +51,8 @@ type Done = Result<(), PlayError>;
 struct Info {
     engine: &'static str,
     capabilities: Capabilities,
+    /// 명령줄로 받은 것을 여는 중 — 시작 화면을 보이지 않고 기다린다
+    opening: bool,
 }
 /// 화면이 준비되면 한 번 부른다. 명령줄로 받은 것은 그때 연다
 #[tauri::command(async)]
@@ -59,8 +61,13 @@ fn player_ready(p: P) -> Result<Info, PlayError> {
     let (engine, capabilities) = p.info()?;
     p.refresh();
     let mut r = Ok(());
-    FIRST.call_once(|| r = p.open(from_os(std::env::args_os().skip(1))));
-    r.map(|_| Info { engine, capabilities })
+    let mut opening = false;
+    FIRST.call_once(|| {
+        let list = from_os(std::env::args_os().skip(1));
+        opening = !list.is_empty();
+        r = p.open(list);
+    });
+    r.map(|_| Info { engine, capabilities, opening })
 }
 #[tauri::command(async)]
 fn player_open_address(p: P, input: String) -> Done {
@@ -177,7 +184,7 @@ fn engine_set(w: tauri::WebviewWindow, p: P, name: String) -> Result<Info, PlayE
         rx.recv().map_err(|e| bad(e.to_string()))?.map(drop).map_err(bad)
     })?;
     let (engine, capabilities) = p.info()?;
-    Ok(Info { engine, capabilities })
+    Ok(Info { engine, capabilities, opening: false })
 }
 #[tauri::command(async)]
 fn recent_list(p: P) -> Vec<Recent> {
@@ -336,6 +343,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     app.manage(servers);
     app.manage(player);
+    // 장식을 떼고 영상 자리까지 만든 뒤에 띄운다 — 만드는 과정이 보이지 않게
+    app.get_webview_window("main").ok_or("창이 없음")?.show()?;
     Ok(())
 }
 

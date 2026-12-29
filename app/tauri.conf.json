@@ -6,7 +6,7 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "create": false, "title": "LetsPlay", "width": 1100, "height": 680, "minWidth": 480, "minHeight": 300, "transparent": true, "decorations": false }
+      { "create": false, "visible": false, "title": "LetsPlay", "width": 1100, "height": 680, "minWidth": 480, "minHeight": 300, "transparent": true, "decorations": false }
     ],
     "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost" }
   },

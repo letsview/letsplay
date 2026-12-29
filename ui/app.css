@@ -33,7 +33,10 @@ h1{margin:0;font-size:26px;text-align:center}#start #pick{width:auto;align-self:
 #options{right:14px;bottom:72px;max-height:calc(100vh - 130px)}
 #list{position:fixed;right:14px;top:52px;bottom:72px;z-index:4;width:min(360px,70vw);padding:12px;border-radius:var(--round-pop);background:var(--pop);display:flex;flex-direction:column}#items{overflow:auto;margin-top:6px}
 
-#busy{position:fixed;left:50%;top:50%;margin:-28px}
+/* 준비가 끝나기 전(boot)과 창 크기가 크게 바뀌는 동안(turn)은 어긋난 배치를 보이지 않는다 */
+.boot>*,.turn>*,.turn::after{visibility:hidden}
+/* 금방 열리는 것에는 나오지 않게 조금 늦게 */
+#busy{position:fixed;left:50%;top:50%;margin:-28px;animation:ui-turn 1s linear infinite,late .2s .4s backwards}@keyframes late{from{opacity:0}}
 #retry{top:44%}#note,#fast{top:64px}#toast{bottom:100px}
 #sub-at{margin:0 0 6px;color:var(--dim);font-size:13px;overflow-wrap:anywhere}#sub-msg{margin:6px 0 0;min-height:1.5em;color:var(--dim);font-size:13px}
 #srv-msg,#cam-msg{margin:0;min-height:1.5em;color:var(--warn);font-size:13px}
