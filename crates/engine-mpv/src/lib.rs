@@ -646,7 +646,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lp-mpv-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join(odd_name(".wav"));
-        std::fs::write(&wav, silent_wav(3)).unwrap();
+        // 짧으면 설정을 바꿀 때 이미 다 풀려 있어 mpv 가 끝났다고 일찍 알리기도 한다
+        std::fs::write(&wav, silent_wav(8)).unwrap();
         testkit::conformance(|s| Box::new(MpvEngine::with_options(s, &[("ao", "null")]).unwrap()), &Media::file(&wav), &Media::file(dir.join("없는.mp4")));
         std::fs::remove_dir_all(dir).unwrap();
     }
