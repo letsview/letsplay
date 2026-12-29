@@ -24,11 +24,10 @@ function playlist(v) {
   $("title").textContent = name ?? "LetsPlay";
   host.title(name ? `${name} — LetsPlay` : "LetsPlay");
   $("count").textContent = list.length > 1 ? `${current + 1}/${list.length}` : "";
-  $("prev").disabled = !(current > 0);
-  $("next").disabled = !(current != null && current < list.length - 1);
-  $("prev").hidden = $("next").hidden = list.length < 2;
-  for (const [id, name, key, to] of [["prev", "이전", "Page Up", current - 1], ["next", "다음", "Page Down", current + 1]]) {
-    $(id).setAttribute("hint", `${name}${list[to] ? `: ${list[to].name}` : ""} (${key})`);
+  // 목록의 끝에서는 반대쪽으로 돈다. 하나뿐이면 처음부터
+  for (const [by, id, name, key] of [[-1, "prev", "이전", "Page Up"], [1, "next", "다음", "Page Down"]]) {
+    $(id).hidden = live && list.length < 2;
+    $(id).setAttribute("hint", `${list.length > 1 ? `${name}: ${list.at((current + by) % list.length).name}` : "처음부터"} (${key})`);
   }
   $("items").replaceChildren(...list.map((it, i) => h("ui-item", { icon: i === current ? "play" : "film", name: it.name, current: i === current, onpress: () => call("player_play", { index: i }) })));
 }
@@ -170,11 +169,11 @@ const options = () => ({ items: [
 /// 오른쪽 버튼 메뉴
 const quick = () => {
   const act = (icon, label, key, f, more) => ({ icon, label, key, press: () => { $("options").close(); f(); }, ...more });
-  const on = state !== "idle", going = state === "playing" || state === "buffering", many = on && list.length > 1, own = on ? options().items : [];
+  const on = state !== "idle", going = state === "playing" || state === "buffering", many = on && !$("next").hidden, own = on ? options().items : [];
   return { items: [
     on && act(going ? "pause" : "play", going ? "일시정지" : "재생", "Space", toggle),
-    many && act("prev", "이전 영상", "Page Up", () => step(-1), { disabled: !(current > 0) }),
-    many && act("next", "다음 영상", "Page Down", () => step(1), { disabled: !(current < list.length - 1) }),
+    many && act("prev", "이전 영상", "Page Up", () => step(-1)),
+    many && act("next", "다음 영상", "Page Down", () => step(1)),
     on && caps.audio && act($("vol").value ? "mute" : "volume", $("vol").value ? "음소거" : "소리 켜기", "M", mute),
     own.length && { line: true }, ...own,
     on && { line: true },

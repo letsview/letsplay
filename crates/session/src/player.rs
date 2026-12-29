@@ -58,32 +58,13 @@ fn languages(source: &dyn Source, m: &Media) -> Vec<Media> {
     parts.into_iter().map(of).collect()
 }
 
-/// PC 의 폴더에 있는 파일과 그 목록. 목록에는 자리 대신 번호를 넣는다 — 경로는 글자로 바꾸면 깨질 수 있다
-fn files_beside(file: &std::path::Path) -> (Vec<Media>, Vec<Entry>) {
-    let dir = file.parent().and_then(|d| std::fs::read_dir(d).ok());
-    let files: Vec<_> = dir.into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_dir())).map(|e| Media::file(e.path())).collect();
-    let all = files.iter().enumerate().map(|(i, m)| Entry { name: m.display_name(), path: i.to_string(), folder: false, size: None }).collect();
-    (files, all)
-}
-/// 같은 폴더의 영상을 이름 순서로, 그 가운데 `video` 의 자리와 함께
-fn folder_of(video: &Media) -> Option<(Vec<Media>, usize)> {
-    let Location::File(p) = &video.location else { return None };
-    let me = Location::File(std::path::absolute(p).ok()?);
-    let Location::File(p) = &me else { return None };
-    let (files, mut all) = files_beside(p);
-    let mine = |e: &Entry| files[e.path.parse::<usize>().unwrap()].location == me;
-    // 연 것은 확장자가 낯설거나 숨긴 파일이라도 넣는다
-    all.retain(|e| mine(e) || is_media_name(&e.name) && !e.name.starts_with('.'));
-    sort_entries(&mut all);
-    let at = all.iter().position(mine)?;
-    let mut list: Vec<_> = all.iter().map(|e| files[e.path.parse::<usize>().unwrap()].clone()).collect();
-    list[at] = video.clone();
-    Some((list, at))
-}
 /// PC 의 영상 옆에 있는 자막. 먼저 고를 것부터
 fn beside_file(video: &std::path::Path) -> Vec<Media> {
     let Ok(video) = std::path::absolute(video) else { return vec![] };
-    let (files, all) = files_beside(&video);
+    let Some(dir) = video.parent().and_then(|d| std::fs::read_dir(d).ok()) else { return vec![] };
+    let files: Vec<_> = dir.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_dir())).map(|e| Media::file(e.path())).collect();
+    // 자리 대신 번호를 넣는다 — 경로는 글자로 바꾸면 깨질 수 있다
+    let all: Vec<_> = files.iter().enumerate().map(|(i, m)| Entry { name: m.display_name(), path: i.to_string(), folder: false, size: None }).collect();
     subtitles_of(&Media::file(video).display_name(), &all, false).into_iter().filter_map(|e| Some(files[e.path.parse::<usize>().ok()?].clone())).collect()
 }
 fn same(a: &Media, b: &Media) -> bool {
@@ -116,8 +97,6 @@ struct Inner {
     settings: Settings,
     history: History,
     list: Vec<Media>,
-    /// 하나만 열어 목록을 같은 폴더의 것으로 채웠다
-    from_folder: bool,
     current: Option<usize>,
     /// 새로 열라고 한 뒤 엔진이 시작하기 전 — 그 사이에 오는 것은 앞 영상의 알림이다
     switching: bool,
@@ -223,7 +202,6 @@ impl Player {
             paths,
             settings,
             list: vec![],
-            from_folder: false,
             current: None,
             switching: false,
             played: false,
@@ -370,7 +348,7 @@ impl Player {
         g.engine()?;
         g.remember();
         g.list = list;
-        (g.current, g.from_folder) = (None, false);
+        g.current = None;
         g.play(first)
     }
     /// 목록 뒤에 넣는다. 재생 중인 것이 없으면 바로 재생한다
@@ -380,11 +358,6 @@ impl Player {
         }
         let (subs, list): (Vec<_>, Vec<_>) = list.into_iter().partition(Media::is_subtitle);
         let mut g = self.lock();
-        // 스스로 고른 것이 생기면 저절로 채운 것은 뺀다
-        if let (true, false, Some(i)) = (g.from_folder, list.is_empty(), g.current) {
-            g.list = vec![g.list[i].clone()];
-            (g.current, g.from_folder) = (Some(0), false);
-        }
         g.list.extend(list);
         g.match_loudness(); // 다음 것이 생겼을 수 있다
         g.tell_list();
@@ -396,16 +369,17 @@ impl Player {
         g.remember();
         g.play(index)
     }
-    /// 다음(+1)·이전(-1). 끝이면 아무 일도 하지 않는다
+    /// 다음(+1)·이전(-1). 목록의 끝에서는 반대쪽으로 돈다
     pub fn step(&self, by: isize) -> Result<(), PlayError> {
         let mut g = self.lock();
-        match g.neighbor(by) {
-            Some(i) => {
-                g.remember();
-                g.play(i)
-            }
-            None => Ok(()),
+        let Some(now) = g.current else { return Ok(()) };
+        let to = (now as isize + by).rem_euclid(g.list.len() as isize) as usize;
+        // 하나뿐이면 처음부터. 이어보기 자리에서 다시 열지 않게 옮기기만 한다
+        if to == now && g.played && matches!(g.state, State::Playing | State::Paused | State::Buffering) {
+            return g.engine()?.seek(0.0);
         }
+        g.remember();
+        g.play(to)
     }
     pub fn stop(&self) -> Result<(), PlayError> {
         let mut g = self.lock();
@@ -684,28 +658,6 @@ impl Inner {
         }
         Ok(())
     }
-    /// PC 의 영상을 하나만 열었으면 같은 폴더의 것을 목록으로 — 이전·다음으로 넘길 수 있게. 재생이 시작된 뒤에 뒤에서 읽는다
-    fn fill_from_folder(&mut self) {
-        let [m] = &self.list[..] else { return };
-        if m.origin.is_some() || !matches!(m.location, Location::File(_)) {
-            return;
-        }
-        let (me, m, turn) = (self.me.clone(), m.clone(), self.turn);
-        let work = move || {
-            let Some((list, at)) = folder_of(&m).filter(|(l, _)| l.len() > 1) else { return };
-            let Some(i) = me.upgrade() else { return };
-            let mut g = i.lock().unwrap();
-            if g.turn != turn || g.list.len() != 1 {
-                return; // 그 사이 다른 것을 열었거나 목록에 넣었다
-            }
-            (g.list, g.current, g.from_folder) = (list, Some(at), true);
-            g.match_loudness(); // 다음 것이 생겼다
-            g.tell_list();
-        };
-        if let Err(e) = std::thread::Builder::new().name("folder".into()).spawn(work) {
-            eprintln!("폴더를 읽지 못함: {e}");
-        }
-    }
     /// 자막을 뒤에서 붙인다 — 서버에 있는 기억해 둔 것(`kept`)과, 영상 옆에 있는 것
     fn fetch_subtitles(&mut self, kept: Vec<Media>) {
         let video = self.current.map(|i| self.list[i].clone()).filter(|m| m.origin.is_some() || matches!(m.location, Location::File(_)));
@@ -955,9 +907,6 @@ impl Inner {
                 }
             }
             self.fetch_subtitles(far);
-        }
-        if attach {
-            self.fill_from_folder();
         }
         if failed || ended {
             if ended {
@@ -1252,36 +1201,32 @@ mod tests {
         move |u| *u == Update::Engine(Event::State(s))
     }
 
-    /// PC 의 영상을 하나만 열면 같은 폴더의 앞뒤 영상으로 넘어갈 수 있다. 여럿을 고르면 고른 것만이다
+    /// 하나뿐이면 이전·다음은 처음부터다. 폴더의 다른 영상을 스스로 찾지 않는다
     #[test]
-    fn steps_through_the_folder() {
-        let paths = temp_paths("folder");
+    fn steps_in_a_list_of_one() {
+        let paths = temp_paths("one");
         let dir = paths.data.join("영상");
-        std::fs::create_dir_all(dir.join("0화.mkv")).unwrap(); // 폴더는 영상이 아니다
-        for n in ["10화.mkv", "2화.mkv", "1화.mkv", "2화.srt", ".숨김.mkv", "글.txt"] {
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["1화.mkv", "2화.mkv", "3화.mkv"] {
             std::fs::write(dir.join(n), "").unwrap();
         }
-        let file = |n: &str| Media::file(dir.join(n));
-        let names = |p: &Player| p.lock().list.iter().map(Media::display_name).collect::<Vec<_>>();
-        let listed = |n: usize, at: usize| move |u: &Update| matches!(u, Update::Playlist(PlaylistUpdate::Playlist { items, current: Some(i), .. }) if items.len() == n && *i == at);
         let (p, rx) = player(&paths);
-        p.set_preferences(Preferences { autoplay_next: false, ..Default::default() }).unwrap();
-        p.open(vec![file("2화.mkv")]).unwrap();
-        wait(&rx, "폴더의 것", listed(3, 1));
-        assert_eq!(names(&p), ["1화.mkv", "2화.mkv", "10화.mkv"]);
+        p.step(1).unwrap(); // 튼 것이 없으면 아무 일도 없다
+        p.open(vec![Media::file(dir.join("2화.mkv"))]).unwrap();
+        let only = |p: &Player| {
+            let g = p.lock();
+            (g.list.len(), g.current, g.list[0].display_name()) == (1, Some(0), "2화.mkv".into())
+        };
+        for by in [1, -1] {
+            wait(&rx, "재생", |u| matches!(u, Update::Engine(Event::Position(p)) if *p > 0.1));
+            p.step(by).unwrap();
+            wait(&rx, "처음부터", |u| *u == Update::Engine(Event::Position(0.0)));
+            assert!(only(&p));
+        }
+        wait(&rx, "끝", state(State::Ended));
         p.step(1).unwrap();
-        wait(&rx, "다음", listed(3, 2));
-        wait(&rx, "재생", state(State::Playing));
-        p.step(1).unwrap(); // 끝이다
-        p.step(-1).unwrap();
-        wait(&rx, "이전", listed(3, 1));
-        // 스스로 넣은 것이 있으면 그것만 남는다
-        p.enqueue(vec![file("1화.mkv")]).unwrap();
-        assert_eq!((names(&p), p.lock().current), (vec!["2화.mkv".to_string(), "1화.mkv".into()], Some(0)));
-        p.open(vec![file("10화.mkv"), file("1화.mkv")]).unwrap();
-        wait(&rx, "재생", state(State::Playing));
-        std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(names(&p), ["10화.mkv", "1화.mkv"]);
+        wait(&rx, "끝난 뒤에도 다시", state(State::Playing));
+        assert!(only(&p));
     }
 
     #[test]
@@ -1293,7 +1238,10 @@ mod tests {
         wait(&rx, "끝나면 둘째", current(1));
         wait(&rx, "못 여는 것은 건너뛰고 셋째", current(2));
         wait(&rx, "재생", state(State::Playing));
-        p.step(1).unwrap(); // 끝에서는 아무 일도 없다
+        p.step(1).unwrap(); // 끝에서는 처음으로 돈다
+        wait(&rx, "처음으로", current(0));
+        p.step(-1).unwrap();
+        wait(&rx, "거꾸로도", current(2));
         p.step(-2).unwrap();
         wait(&rx, "되돌아가기", current(0));
         // 바뀌는 도중에 온 앞 영상의 '끝' 으로 한 칸 더 넘어가지 않는다
