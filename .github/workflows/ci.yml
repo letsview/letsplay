@@ -201,6 +201,8 @@ jobs:
           echo "APP=$(cygpath -w "$D")\\letsplay.exe" >> "$GITHUB_ENV"
       - name: 영상이 나오는지
         shell: pwsh
+        # 정하지 않으면 Mesa 는 Direct3D 12 로 그리는 것을 먼저 고른다
+        env: { GALLIUM_DRIVER: llvmpipe }
         run: ./scripts/smoke.ps1 -App $env:APP -Video (Resolve-Path got/libmpv-windows/red.mp4) -Shot shot.png
       - uses: actions/upload-artifact@v4
         if: always()

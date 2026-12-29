@@ -207,6 +207,10 @@ impl Screen {
             if wglMakeCurrent(self.dc, self.context) == 0 {
                 return Err(failed("OpenGL 을 시작하지 못함"));
             }
+            if std::env::var_os("LETSPLAY_LOG").is_some() {
+                let s = |n| Some(glGetString(n)).filter(|p| !p.is_null()).map_or("?".into(), |p| std::ffi::CStr::from_ptr(p.cast()).to_string_lossy());
+                eprintln!("[lp] OpenGL {} / {}", s(GL_RENDERER), s(GL_VERSION));
+            }
             // 기본 드라이버(1.1)로는 셰이더를 쓸 수 없다
             if self.find("glCreateShader").is_null() {
                 return Err("그래픽 드라이버가 OpenGL 2 이상을 지원하지 않음. 그래픽 드라이버를 설치해 보세요".into());
