@@ -65,7 +65,8 @@ pub fn conformance(make: impl Fn(EventSink) -> Box<dyn MediaEngine>, good: &Medi
     if let Some(f) = &frames {
         assert!(has(&log, |e| matches!(e, Event::Video(v) if v.width > 0 && v.height > 0)), "영상 크기를 알리지 않음");
         let v = f.current().expect("재생 중인데 프레임이 없음");
-        assert_eq!(v.rgba.len(), (v.width * v.height * 4) as usize);
+        assert_eq!(v.data.len(), v.planes.iter().map(Plane::bytes).sum::<usize>());
+        assert_eq!((v.planes[0].width, v.planes[0].height), (v.width, v.height));
     }
 
     // 멈추면 위치도 멈춘다

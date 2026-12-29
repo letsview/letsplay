@@ -1,6 +1,7 @@
-//! FFmpeg 재생 엔진. 하드웨어 가속은 아직 없다. 중립 계층이 libmpv 모양으로 굳지 않게 하는 두 번째 구현이다.
+//! FFmpeg 재생 엔진. 중립 계층이 libmpv 모양으로 굳지 않게 하는 두 번째 구현이다.
 //!
 //! 스레드 셋이 나눠 한다: 읽기(`read`) → 조각 줄 → 소리 풀기(`listen`)·영상 풀고 보이기(`show`). 영상은 [`sound::Sound`] 의 시계를 따른다.
+mod color;
 mod sound;
 mod subs;
 mod tempo;
@@ -15,7 +16,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 extern "C" {
-    fn lpff_open(url: *const c_char, live: c_int, udp: c_int, sound: c_int, stop: *const AtomicI32, out: *mut *mut c_void) -> c_int;
+    fn lpff_open(url: *const c_char, live: c_int, udp: c_int, sound: c_int, card: c_int, stop: *const AtomicI32, out: *mut *mut c_void) -> c_int;
     fn lpff_close(s: *mut c_void);
     fn lpff_duration(s: *mut c_void) -> f64;
     fn lpff_has(s: *mut c_void, audio: c_int) -> c_int;
@@ -28,13 +29,42 @@ extern "C" {
     fn lpff_seek(s: *mut c_void, t: f64) -> c_int;
     fn lpff_send(s: *mut c_void, audio: c_int, k: *mut c_void);
     fn lpff_flush(s: *mut c_void, audio: c_int);
-    fn lpff_picture(s: *mut c_void, pts: *mut f64, w: *mut c_int, h: *mut c_int, shown: *mut c_int) -> c_int;
-    fn lpff_rgba(s: *mut c_void, buf: *mut u8) -> c_int;
+    fn lpff_picture(s: *mut c_void, pts: *mut f64) -> c_int;
+    fn lpff_shape(s: *mut c_void, out: *mut Shape) -> i64;
+    fn lpff_copy(s: *mut c_void, shape: *const Shape, buf: *mut u8) -> c_int;
     fn lpff_sound_format(s: *mut c_void, rate: c_int, channels: c_int);
     fn lpff_sound(s: *mut c_void, out: *mut *mut f32, pts: *mut f64) -> c_int;
     fn lpff_error(code: c_int, buf: *mut c_char, n: c_int);
     fn lpff_is_auth_error(code: c_int) -> c_int;
     fn lpff_is_format_error(code: c_int) -> c_int;
+}
+
+/// 풀린 그림의 모양(shim.c 의 LpShape)
+#[repr(C)]
+struct Shape {
+    w: c_int,
+    h: c_int,
+    shown: [c_int; 3],
+    planes: c_int,
+    pw: [c_int; 3],
+    ph: [c_int; 3],
+    channels: [c_int; 3],
+    bytes: c_int,
+    depth: c_int,
+    shift: c_int,
+    sub: [c_int; 2],
+    matrix: c_int,
+    full: c_int,
+    curve: c_int,
+    primaries: c_int,
+    chroma: c_int,
+    peak: f64,
+    card: *const c_char,
+}
+impl Default for Shape {
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
 }
 
 /// 스레드마다 제 몫의 함수만 부른다(shim.c 의 LpFf 참고)
@@ -120,6 +150,8 @@ struct Ctl {
     overlay: Option<Arc<Overlay>>,
     screen: (i32, i32),
     fit: Option<Fit>,
+    /// 그래픽 카드로 풀지 않는다
+    by_cpu: bool,
 }
 impl Ctl {
     fn queue(&mut self, audio: bool) -> &mut VecDeque<Packet> {
@@ -239,7 +271,7 @@ impl MediaEngine for FfmpegEngine {
         "ffmpeg"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { audio: true, seek: true, speed: true, tracks: true, external_subtitles: true, delay: true, fit: true, ..Default::default() }
+        Capabilities { audio: true, seek: true, speed: true, tracks: true, external_subtitles: true, delay: true, fit: true, hardware_decoding: true, ..Default::default() }
     }
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
@@ -327,6 +359,13 @@ impl MediaEngine for FfmpegEngine {
         r
     }
     fn configure(&mut self, o: &EngineOptions) -> Result<(), PlayError> {
+        self.tell(false, |c| {
+            // 보고 있던 것은 지금 자리에서 다시 연다
+            if std::mem::replace(&mut c.by_cpu, !o.hardware) == o.hardware && !c.live && c.tracks.iter().any(|t| t.kind == TrackKind::Video) {
+                c.from = self.s.sound().now();
+                let _ = self.s.stop.compare_exchange(0, AGAIN, Ordering::SeqCst, Ordering::SeqCst);
+            }
+        });
         self.subs(|s| s.configure(&o.subtitle, o.subtitle_by_app));
         Ok(())
     }
@@ -400,8 +439,11 @@ fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media:
     }
     let uri = CString::new(uri).map_err(bad)?;
     let mut p = std::ptr::null_mut();
-    let want = s.ctl.lock().unwrap().sound;
-    let r = unsafe { lpff_open(uri.as_ptr(), live as c_int, (media.transport == Transport::Udp) as c_int, want, &s.stop, &mut p) };
+    let (want, card) = {
+        let g = s.ctl.lock().unwrap();
+        (g.sound, !g.by_cpu)
+    };
+    let r = unsafe { lpff_open(uri.as_ptr(), live as c_int, (media.transport == Transport::Udp) as c_int, want, card as c_int, &s.stop, &mut p) };
     if r < 0 {
         return if s.stopped() { Ok(false) } else { Err(error(r)) };
     }
@@ -656,14 +698,34 @@ struct Show<'a> {
     video: (u32, u32),
     shown: (u32, u32),
     quarter: u8,
+    /// 마지막으로 알린 영상 정보
+    info: Option<VideoInfo>,
+    /// 다 쓴 그림의 자리. 4K 한 장은 커서 매번 새로 잡으면 느리다
+    room: Vec<u8>,
 }
-/// 푼 그림
-struct Picture {
-    pts: f64,
-    size: (c_int, c_int),
-    /// 보일 때의 폭과 높이, 돌릴 횟수
-    shown: [c_int; 3],
-    rgba: Vec<u8>,
+/// 방금 꺼낸 그림을 `room` 에 담아 온다. None = 버릴 것
+fn take(d: &Decoder, room: &mut Vec<u8>) -> Result<Option<(VideoFrame, Option<String>)>, PlayError> {
+    static SERIAL: AtomicU64 = AtomicU64::new(1);
+    let mut p = Shape::default();
+    let n = unsafe { lpff_shape(d.0, &mut p) };
+    if n <= 0 {
+        return if n < 0 { Err(error(n as c_int)) } else { Ok(None) };
+    }
+    let mut data = std::mem::take(room);
+    data.clear();
+    data.reserve_exact(n as usize);
+    let r = unsafe { lpff_copy(d.0, &p, data.as_mut_ptr()) };
+    if r < 0 {
+        return Err(error(r));
+    }
+    unsafe { data.set_len(n as usize) }; // 위에서 빠짐없이 채웠다
+    let planes = match p.planes {
+        0 => vec![Plane { width: p.w as u32, height: p.h as u32, channels: 4, wide: false }],
+        n => (0..n as usize).map(|i| Plane { width: p.pw[i] as u32, height: p.ph[i] as u32, channels: p.channels[i] as u8, wide: p.bytes == 2 }).collect(),
+    };
+    let card = (!p.card.is_null()).then(|| unsafe { CStr::from_ptr(p.card) }.to_string_lossy().into_owned());
+    let [sw, sh, turn] = p.shown;
+    Ok(Some((VideoFrame { width: p.w as u32, height: p.h as u32, planes, data, color: color::color(&p), shown: (sw as u32, sh as u32), turn: turn as u8, serial: SERIAL.fetch_add(1, Ordering::Relaxed) }, card)))
 }
 impl Show<'_> {
     fn tell(&mut self, state: State) {
@@ -812,9 +874,8 @@ impl Show<'_> {
 }
 
 fn show(s: &Shared, sink: &EventSink, d: &Decoder, live: bool, video: bool, audio: bool) -> Result<(), PlayError> {
-    static SERIAL: AtomicU64 = AtomicU64::new(1);
-    let mut me = Show { s, sink, told: None, turn: 0, last: -1.0, clock: (-1.0, Instant::now()), at: 0.0, video: (0, 0), shown: (0, 0), quarter: 0 };
-    let (mut size, mut pts, mut shown, mut first) = ((0, 0), 0.0, Instant::now(), true);
+    let mut me = Show { s, sink, told: None, turn: 0, last: -1.0, clock: (-1.0, Instant::now()), at: 0.0, video: (0, 0), shown: (0, 0), quarter: 0, info: None, room: vec![] };
+    let (mut pts, mut shown, mut first) = (0.0, Instant::now(), true);
     let (mut from, mut asked) = (0.0, Instant::now());
     loop {
         let end = match me.next(video) {
@@ -843,23 +904,18 @@ fn show(s: &Shared, sink: &EventSink, d: &Decoder, live: bool, video: bool, audi
             }
         };
         // 옮긴 자리가 마지막 그림 뒤면 마지막 것이라도 보인다
-        let mut spare: Option<Picture> = None;
+        let mut spare = None;
         let mut moved = false;
         while video {
-            let (mut t, mut w, mut h, mut shown_as) = (0.0, 0, 0, [0; 3]);
-            if unsafe { lpff_picture(d.0, &mut t, &mut w, &mut h, shown_as.as_mut_ptr()) } == 0 {
+            let mut t = 0.0;
+            if unsafe { lpff_picture(d.0, &mut t) } == 0 {
                 break;
             }
             pts = if t >= 0.0 { t } else { pts + 0.04 };
             s.ctl.lock().unwrap().front = pts;
-            let picture = || {
-                let mut rgba = vec![0; w as usize * h as usize * 4];
-                let r = unsafe { lpff_rgba(d.0, rgba.as_mut_ptr()) };
-                if r < 0 { Err(error(r)) } else { Ok(rgba) }
-            };
             if pts < from - 0.001 && !live {
                 if end.is_some() && first {
-                    spare = Some(Picture { pts, size: (w, h), shown: shown_as, rgba: picture()? });
+                    spare = take(d, &mut me.room)?.map(|p| (pts, p));
                 }
                 if s.stopped() || s.ctl.lock().unwrap().turn != me.turn {
                     moved = true;
@@ -879,7 +935,7 @@ fn show(s: &Shared, sink: &EventSink, d: &Decoder, live: bool, video: bool, audi
             if !first && behind && shown.elapsed() < Duration::from_millis(400) {
                 continue;
             }
-            let rgba = picture()?;
+            let Some(picture) = take(d, &mut me.room)? else { continue };
             // 첫 그림부터 시계가 간다. 멈춘 채로 옮겼어도 그림은 바뀐다. 실시간의 소리는 조금 모아서 낸다
             if !going && (!(live && audio) || s.sound().stored() > 0.1) {
                 s.sound().go(pts);
@@ -895,12 +951,12 @@ fn show(s: &Shared, sink: &EventSink, d: &Decoder, live: bool, video: bool, audi
                     break;
                 }
             }
-            put(&mut me, &mut size, &SERIAL, Picture { pts, size: (w, h), shown: shown_as, rgba });
+            put(&mut me, pts, picture);
             (first, shown) = (false, Instant::now());
         }
-        if let (Some(p), true) = (spare, first) {
-            s.sound().go(p.pts.max(from));
-            put(&mut me, &mut size, &SERIAL, p);
+        if let (Some((at, p)), true) = (spare, first) {
+            s.sound().go(at.max(from));
+            put(&mut me, at, p);
         }
         let Some(r) = end.filter(|_| !moved) else { continue };
         if r < 0 {
@@ -935,9 +991,9 @@ fn show(s: &Shared, sink: &EventSink, d: &Decoder, live: bool, video: bool, audi
     }
 }
 
-fn put(me: &mut Show, size: &mut (u32, u32), serial: &AtomicU64, Picture { pts, size: (w, h), shown: [sw, sh, turn], rgba }: Picture) {
-    let shown = (sw as u32, sh as u32);
-    (me.at, me.video, me.shown, me.quarter) = (pts, (w as u32, h as u32), shown, turn as u8);
+fn put(me: &mut Show, pts: f64, (f, hardware): (VideoFrame, Option<String>)) {
+    let info = VideoInfo { width: f.shown.0, height: f.shown.1, hardware };
+    (me.at, me.video, me.shown, me.quarter) = (pts, (f.width, f.height), f.shown, f.turn);
     me.dress(pts);
     let paused;
     {
@@ -946,12 +1002,14 @@ fn put(me: &mut Show, size: &mut (u32, u32), serial: &AtomicU64, Picture { pts, 
             return; // 옮기는 중에 앞의 그림이 끼어들지 않게
         }
         paused = g.paused;
-        g.frame = Some(Arc::new(VideoFrame { width: w as u32, height: h as u32, rgba, shown, turn: turn as u8, serial: serial.fetch_add(1, Ordering::Relaxed) }));
+        if let Some(old) = g.frame.replace(Arc::new(f)).and_then(Arc::into_inner) {
+            me.room = old.data;
+        }
     }
     me.tell(if paused { State::Paused } else { State::Playing });
-    if *size != shown {
-        *size = shown;
-        (me.sink)(Event::Video(VideoInfo { width: shown.0, height: shown.1, hardware: None }));
+    if me.info.as_ref() != Some(&info) {
+        me.info = Some(info.clone());
+        (me.sink)(Event::Video(info));
     }
     me.s.redraw();
     me.position(pts);
@@ -1024,7 +1082,7 @@ mod tests {
             let (f2, l) = (f.clone(), lights.clone());
             f.on_redraw(Arc::new(move || {
                 if let Some(v) = f2.current() {
-                    l.lock().unwrap().push((Instant::now(), v.rgba[0] > 128));
+                    l.lock().unwrap().push((Instant::now(), v.data[0] > 128));
                 }
             }));
             Self { e, speaker, lights, events }
@@ -1074,6 +1132,51 @@ mod tests {
         const SOUND: &str = "aevalsrc='if(lt(mod(t,1),0.1)*gte(t,0.5),0.5*sin(6283*t),0)':s=44100:d=5";
         make(&clip, &format!("-f lavfi -i color=s=64x36:r=25:d=5,{LIGHT} -f lavfi -i {SOUND} -c:v mpeg4 -g 250 -sc_threshold 1000000000 -bf 2 -c:a pcm_s16le"));
         (dir, clip)
+    }
+
+    /// 비월 주사는 순간마다 한 장씩 풀고, 색은 풀린 모양 그대로 내보낸다
+    #[test]
+    fn gives_pictures_as_they_are() {
+        let dir = std::env::temp_dir().join(format!("lp-shapes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        const SRC: &str = "-f lavfi -i testsrc2=s=64x48:r=25:d=1";
+        let planes = |file: &str, args: &str| {
+            let clip = dir.join(file);
+            make(&clip, args);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut e = FfmpegEngine::new(Arc::new(move |v| drop(tx.send(v))), None).unwrap();
+            let Some(VideoOutput::Frames(v)) = e.take_video() else { panic!() };
+            let seen = Arc::new(Mutex::new(vec![]));
+            v.on_redraw(Arc::new({
+                let (v, seen) = (v.clone(), seen.clone());
+                move || {
+                    if let Some(f) = v.current() {
+                        assert_eq!(f.data.len(), f.planes.iter().map(Plane::bytes).sum::<usize>());
+                        let mut l: MutexGuard<Vec<(u64, Vec<(u32, u8, bool)>)>> = seen.lock().unwrap();
+                        if l.last().is_none_or(|l| l.0 != f.serial) {
+                            l.push((f.serial, f.planes.iter().map(|p| (p.width, p.channels, p.wide)).collect()));
+                        }
+                    }
+                }
+            }));
+            e.open(&Media::file(&clip), 0.0).unwrap();
+            while !matches!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), Event::State(State::Ended)) {}
+            drop(e);
+            let l = std::mem::take(&mut *seen.lock().unwrap());
+            (l.len(), l[0].1.clone())
+        };
+        std::thread::scope(|t| {
+            t.spawn(|| assert_eq!(planes("a.nut", &format!("{SRC} -c:v rawvideo -pix_fmt nv12")).1, [(64, 1, false), (32, 2, false)]));
+            t.spawn(|| assert_eq!(planes("b.nut", &format!("{SRC} -c:v rawvideo -pix_fmt yuv422p10le")).1, [(64, 1, true), (32, 1, true), (32, 1, true)]));
+            t.spawn(|| assert_eq!(planes("c.nut", &format!("{SRC} -c:v rawvideo -pix_fmt bgr0")).1, [(64, 4, false)]));
+            t.spawn(|| assert_eq!(planes("d.nut", &format!("{SRC} -c:v rawvideo -pix_fmt gray")).1, [(64, 1, false)]));
+            t.spawn(|| {
+                let (n, p) = planes("e.mpg", &format!("{SRC} -vf setfield=tff -c:v mpeg2video -flags +ilme+ildct -pix_fmt yuv420p"));
+                assert_eq!(p, [(64, 1, false), (32, 1, false), (32, 1, false)]);
+                assert!((40..=50).contains(&n), "{n}장");
+            });
+        });
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

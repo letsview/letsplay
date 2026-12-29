@@ -79,17 +79,62 @@ pub struct Overlay {
     pub serial: u64,
 }
 
-/// RGBA 8비트, 위에서 아래로, 줄 사이 빈칸 없음
+/// 풀린 그대로의 그림. 색은 그리는 쪽(그래픽 카드)이 [`Color`] 대로 바꾼다
 pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    /// 하나면 RGBA 나 밝기만, 둘이면 밝기 + 색차 묶음, 셋이면 밝기 + 색차 둘
+    pub planes: Vec<Plane>,
+    /// 판을 차례로. 위에서 아래로, 줄 사이 빈칸 없음
+    pub data: Vec<u8>,
+    pub color: Color,
     /// 보일 때의 폭과 높이. 화소가 정사각형이 아니거나 돌려서 찍은 영상은 위와 다르다
     pub shown: (u32, u32),
     /// 시계 방향으로 90도씩 몇 번 돌려 보일지
     pub turn: u8,
     /// 프레임마다 다른 번호 — 같은 것을 다시 올리지 않는다
     pub serial: u64,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Plane {
+    pub width: u32,
+    pub height: u32,
+    /// 화소마다 몇 개 — 1, 2, 4
+    pub channels: u8,
+    /// 하나가 16비트(이 기계의 순서). 아니면 8비트
+    pub wide: bool,
+}
+impl Plane {
+    pub fn bytes(&self) -> usize {
+        self.width as usize * self.height as usize * self.channels as usize * if self.wide { 2 } else { 1 }
+    }
+}
+/// 텍스처에서 읽은 0~1 값(밝기, 색차 둘 또는 RGB)을 화면의 색으로 바꾸는 법: `rgb × 값 + add` → `curve` → `gamut`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Color {
+    pub rgb: [[f32; 3]; 3],
+    pub add: [f32; 3],
+    pub curve: Curve,
+    /// 넓은 색 영역의 빛을 BT.709 의 빛으로
+    pub gamut: Option<[[f32; 3]; 3]>,
+    /// HDR 에서 가장 밝은 곳(nit)
+    pub peak: f32,
+    /// 색차를 읽을 자리를 이만큼 옮긴다(그림 크기를 1 로)
+    pub chroma: (f32, f32),
+}
+impl Color {
+    /// 이미 화면의 색이다
+    pub const RGB: Self = Self { rgb: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], add: [0.0; 3], curve: Curve::Gamma, gamut: None, peak: 1000.0, chroma: (0.0, 0.0) };
+}
+/// 값과 빛의 관계
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Curve {
+    /// 보통 영상
+    Gamma,
+    /// HDR10·돌비 비전
+    Pq,
+    /// 방송 HDR
+    Hlg,
 }
 
 /// 보일 크기가 `shown` 인 영상을 놓을 자리. 넘치면 화면 밖까지 나간다. 고른 비율은 돌리기(`turn`) 전의 것이다
