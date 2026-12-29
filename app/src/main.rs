@@ -11,13 +11,19 @@ use std::sync::{Arc, LazyLock, Mutex};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State as Tauri, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
-/// 이 빌드에 든 엔진. 첫 번째가 기본이다
-const ENGINES: &[&str] = &["mpv", #[cfg(feature = "ffmpeg")] "ffmpeg"];
+/// 이 빌드에 든 엔진. 첫 번째가 기본이다.
+/// libmpv 는 NVIDIA + Wayland 에서 최대화하면 창이 멈추는 일이 있어 뒤에 둔다
+const ENGINES: &[&str] = &[#[cfg(feature = "ffmpeg")] "ffmpeg", "mpv"];
+
+/// 설정에 적힌 것으로 실제로 쓸 엔진
+fn engine_name(name: &str) -> &str {
+    if ENGINES.contains(&name) { name } else { ENGINES[0] }
+}
 
 /// `name` 은 설정에 적힌 것. 환경 변수가 있으면 그쪽을 쓴다
 fn make_engine(name: &str, sink: EventSink) -> Result<Box<dyn MediaEngine>, PlayError> {
     let forced = std::env::var("LETSPLAY_ENGINE").ok();
-    match forced.as_deref().unwrap_or(if ENGINES.contains(&name) { name } else { ENGINES[0] }) {
+    match forced.as_deref().unwrap_or(engine_name(name)) {
         "fake" => Ok(Box::new(fake::FakeEngine::new(sink))),
         #[cfg(feature = "ffmpeg")]
         "ffmpeg" => Ok(Box::new(lp_engine_ffmpeg::FfmpegEngine::new(sink, Some(Arc::new(lp_audio_cpal::DefaultDevice)))?)),
@@ -157,13 +163,17 @@ fn fonts(w: tauri::WebviewWindow) -> Vec<String> {
     })
     .clone()
 }
+/// 설정 창에는 실제로 쓰는 엔진을 보인다
+fn shown(p: Preferences) -> Preferences {
+    Preferences { engine: engine_name(&p.engine).into(), ..p }
+}
 #[tauri::command(async)]
 fn preferences_get(p: P) -> Preferences {
-    p.preferences()
+    shown(p.preferences())
 }
 #[tauri::command(async)]
 fn preferences_set(p: P, value: Preferences) -> Result<Preferences, PlayError> {
-    p.set_preferences(value)
+    p.set_preferences(value).map(shown)
 }
 /// 고를 수 있는 엔진. 환경 변수로 정해 두었으면 고를 수 없다
 #[tauri::command(async)]

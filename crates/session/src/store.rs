@@ -31,11 +31,13 @@ pub struct Settings {
     pub volume: f64,
     /// 소리를 늦추는 초(음수 = 앞당김). 스피커 탓이므로 모든 영상에 쓴다
     pub audio_delay: f64,
+    /// 재생 엔진을 직접 골랐다
+    pub chose_engine: bool,
     pub preferences: Preferences,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: 1.0, audio_delay: 0.0, preferences: Preferences::default() }
+        Self { volume: 1.0, audio_delay: 0.0, chose_engine: false, preferences: Preferences::default() }
     }
 }
 impl Settings {
@@ -43,6 +45,10 @@ impl Settings {
         let mut s: Self = read(&p.settings());
         s.volume = if s.volume.is_finite() { s.volume.clamp(0.0, 1.0) } else { 1.0 };
         s.preferences = s.preferences.sane();
+        // 전에는 기본이던 libmpv 를 고르지 않아도 적었다. 이제 기본을 따른다
+        if !s.chose_engine && s.preferences.engine == "mpv" {
+            s.preferences.engine.clear();
+        }
         s.audio_delay = delay(s.audio_delay, MAX_AUDIO_DELAY);
         s
     }
@@ -55,7 +61,7 @@ impl Settings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
-    /// 재생 엔진의 이름. 바꾸는 것은 [`crate::Player::switch`]. 이 빌드에 없는 이름이면 기본 엔진을 쓴다
+    /// 재생 엔진의 이름. 바꾸는 것은 [`crate::Player::switch`]. 비었거나 이 빌드에 없는 이름이면 기본 엔진을 쓴다
     pub engine: String,
     /// 보던 자리부터
     pub resume: bool,
@@ -87,7 +93,7 @@ impl Default for Preferences {
     fn default() -> Self {
         let s = SubtitleStyle::default();
         Self {
-            engine: "mpv".into(),
+            engine: String::new(),
             resume: true,
             autoplay_next: true,
             skip_seconds: 5.0,

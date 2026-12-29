@@ -36,8 +36,8 @@ unsafe impl Send for Mpv {}
 unsafe impl Sync for Mpv {}
 
 impl Mpv {
-    /// NVIDIA 에서 푼 그림을 화면(OpenGL)과 메모리째 나눠 쓰면 창 크기를 바꿀 때 서로 기다리느라 멈춘다.
-    /// 거기서는 보통 메모리로 받아 다시 올린다. 푸는 일은 그대로 그래픽 카드가 한다
+    /// NVIDIA 에서 푼 그림을 화면(OpenGL)과 메모리째 나눠 쓰지 않고, 보통 메모리로 받아 다시 올린다.
+    /// 최대화할 때 창이 멈추는 일을 줄이려던 것인데 다 막지는 못한다(EGL_BAD_ALLOC). 푸는 일은 그대로 그래픽 카드가 한다
     fn choose_decoder(&self) -> Result<(), PlayError> {
         let way = match (self.hardware.load(Ordering::SeqCst), self.nvidia.load(Ordering::SeqCst)) {
             (false, _) => "no".into(),

@@ -242,7 +242,7 @@ impl Player {
         g.engine_no = no;
         (g.lost, g.turn) = (None, g.turn + 1); // 찾던 자막이 새 엔진에 끼어들지 않게
         let old = std::mem::replace(&mut g.engine, Ok(new));
-        g.settings.preferences.engine = name.into();
+        (g.settings.preferences.engine, g.settings.chose_engine) = (name.into(), true);
         g.save();
         (g.notify)(Update::Engine(Event::Tracks(vec![])));
         drop(g);
@@ -1341,6 +1341,24 @@ mod tests {
         assert!(!p.preferences().autoplay_next && p.preferences().resume);
     }
 
+    /// 전에 기본이라 적힌 libmpv 는 새 기본을 따르고, 직접 고른 것은 지킨다
+    #[test]
+    fn follows_the_new_default_engine() {
+        let paths = temp_paths("engine");
+        let write = |s: &str| {
+            std::fs::create_dir_all(&paths.config).unwrap();
+            std::fs::write(paths.config.join("settings.json"), s).unwrap();
+        };
+        write(r#"{"volume":0.5,"preferences":{"engine":"mpv","skip_seconds":10}}"#);
+        let s = Settings::load(&paths);
+        assert_eq!((s.preferences.engine.as_str(), s.volume, s.preferences.skip_seconds), ("", 0.5, 10.0));
+        write(r#"{"preferences":{"engine":"ffmpeg"}}"#);
+        assert_eq!(Settings::load(&paths).preferences.engine, "ffmpeg");
+        let (p, _rx) = player(&paths);
+        p.switch("mpv", |_| Ok(())).unwrap();
+        assert_eq!(Settings::load(&paths).preferences.engine, "mpv");
+    }
+
     /// 자막은 영상마다, 소리는 모든 영상에. 다시 켜도 남는다
     #[test]
     fn remembers_delays() {
@@ -1388,7 +1406,7 @@ mod tests {
         wait(&rx, "멈춤", state(State::Paused));
 
         assert!(p.switch("없음", |_| Ok(())).is_err());
-        assert_eq!(p.preferences().engine, "mpv", "못 바꿨는데 바꿨다고 적음");
+        assert_eq!(p.preferences().engine, "", "못 바꿨는데 바꿨다고 적음");
         p.switch("다른 것", |_| Ok(())).unwrap();
         wait(&rx, "다시 엶", state(State::Opening));
         wait(&rx, "멈춘 채로", state(State::Paused));

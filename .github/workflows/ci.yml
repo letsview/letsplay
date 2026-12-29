@@ -117,7 +117,7 @@ jobs:
         run: |
           chmod +x ./*.AppImage
           for i in 1 2 3; do scripts/smoke.sh "$PWD"/*.AppImage; done
-          LETSPLAY_ENGINE=ffmpeg scripts/smoke.sh "$PWD"/*.AppImage
+          LETSPLAY_ENGINE=mpv scripts/smoke.sh "$PWD"/*.AppImage
 
   # 함께 넣을 libmpv·FFmpeg 은 리눅스에서 만든다
   libmpv-windows:
