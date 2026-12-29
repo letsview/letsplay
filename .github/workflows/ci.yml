@@ -156,7 +156,10 @@ jobs:
         with: { name: libmpv-windows, path: .libmpv-windows }
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p lp-core -p lp-session -p lp-webdav
+      - name: 엔진 없이 하는 시험
+        shell: bash
+        run: |
+          cargo test --locked -p lp-core -p lp-session -p lp-webdav 2>&1 | tee test.txt || { echo "::error::$(grep -A4 panicked test.txt | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
       - name: 함께 넣는 libmpv 로 엔진 시험
         shell: bash
         run: |

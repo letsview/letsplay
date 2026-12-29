@@ -289,7 +289,11 @@ impl Player {
             return self.add_subtitles(subs);
         }
         self.open_at(list, 0)?;
-        self.add_subtitles(subs)
+        // 영상은 열렸으므로 자막 탓에 실패라고 하지 않는다. 재생이 시작된 뒤에 붙일 때처럼 알린다
+        if let Err(e) = self.add_subtitles(subs) {
+            (self.lock().notify)(Update::Engine(Event::Error(PlayError::new(ErrorKind::Subtitle, e.message))));
+        }
+        Ok(())
     }
     /// 지금 영상에 자막 파일을 붙이고 마지막 것을 고른다. 영상과 함께 기억한다
     pub fn add_subtitles(&self, list: Vec<Media>) -> Result<(), PlayError> {
