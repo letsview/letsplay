@@ -21,7 +21,10 @@ pub struct Sound {
     volume: f32,
     /// 영상마다 다른 소리 크기를 맞추는 배수
     even: f32,
+    /// 지금 내고 있는 크기. 음량을 바꾸면 따라간다
     ramp: f32,
+    /// 조용하다가 다시 낼 때 0 에서 1 로. 물결 한가운데서 시작하면 딱 소리가 난다
+    fade: f32,
     /// `at` 에 `pos` 를 지나 `pace` 빠르기로 간다. 멈췄으면 늘 pos
     pos: f64,
     at: Instant,
@@ -38,11 +41,13 @@ pub struct Sound {
 
 /// 장치가 이만큼 소리를 가져가지 않으면(뽑힌 장치) PC 의 시계로 간다
 const LOST: Duration = Duration::from_millis(700);
+/// 소리를 이만큼에 걸쳐 키우며 시작한다(초)
+const FADE: f64 = 0.01;
 
 impl Default for Sound {
     fn default() -> Self {
         let t = Instant::now();
-        Self { ring: VecDeque::new(), next: 0.0, rate: 48000.0, channels: 2, device: false, ended: false, last: 0.0, paused: false, go: false, volume: 1.0, even: 1.0, ramp: 1.0, pos: 0.0, at: t, pace: 1.0, coming: VecDeque::new(), running: false, filled: t, speed: 1.0, tempo: Tempo::new(48000.0, 2), delay: 0.0 }
+        Self { ring: VecDeque::new(), next: 0.0, rate: 48000.0, channels: 2, device: false, ended: false, last: 0.0, paused: false, go: false, volume: 1.0, even: 1.0, ramp: 1.0, fade: 0.0, pos: 0.0, at: t, pace: 1.0, coming: VecDeque::new(), running: false, filled: t, speed: 1.0, tempo: Tempo::new(48000.0, 2), delay: 0.0 }
     }
 }
 
@@ -90,6 +95,7 @@ impl Sound {
         self.tempo.clear();
         self.coming.clear();
         (self.next, self.pos, self.running, self.go, self.ended) = (at, at, false, false, false);
+        self.fade = 0.0;
     }
     /// 첫 그림이 `pts` 에 준비됐다
     pub fn go(&mut self, pts: f64) {
@@ -191,6 +197,7 @@ impl Sound {
         self.filled = Instant::now();
         out.fill(0.0);
         if self.paused || !self.go {
+            self.fade = 0.0;
             return;
         }
         // 만들어 두고 못 내보낸 것이 먼저 나간다
@@ -200,7 +207,7 @@ impl Sound {
         if n == 0 && !self.ended {
             // 소리가 늦는다 — 시계도 기다린다
             self.hold(self.now());
-            self.running = false;
+            (self.running, self.fade) = (false, 0.0);
             return;
         }
         let new = (self.filled + delay, start, self.speed);
@@ -214,12 +221,20 @@ impl Sound {
             self.coming.push_back(new);
         }
         // 크기가 확 바뀌면 딱 소리가 난다
-        let step = (self.volume * self.even - self.ramp) / (n * self.channels).max(1) as f32;
-        for o in &mut out[..n * self.channels] {
-            self.ramp += step;
-            *o *= self.ramp;
+        let to = self.volume * self.even;
+        if self.fade == 0.0 {
+            self.ramp = to; // 앞에 나던 소리가 없으니 처음부터 이 크기다
         }
-        self.ramp = self.volume * self.even;
+        let (step, rise) = ((to - self.ramp) / n.max(1) as f32, (1.0 / (FADE * self.rate)) as f32);
+        for frame in out[..n * self.channels].chunks_mut(self.channels) {
+            self.ramp += step;
+            self.fade = (self.fade + rise).min(1.0);
+            frame.iter_mut().for_each(|o| *o *= self.ramp * self.fade);
+        }
+        self.ramp = to;
+        if n * self.channels < out.len() {
+            self.fade = 0.0; // 모자라 끊겼다
+        }
         if self.ended {
             self.next += (out.len() / self.channels - n) as f64 / self.rate * self.speed;
         }
@@ -278,9 +293,10 @@ mod tests {
         let mut s = sound();
         s.restart(0.0);
         s.go(0.0);
-        s.push(0.0, &[1.0; 300], false);
-        s.volume(0.5);
+        s.push(0.0, &[1.0; 400], false);
         let mut out = [0.0; 100];
+        s.fill(&mut out, NOW);
+        s.volume(0.5);
         s.fill(&mut out, NOW);
         assert!((out[99] - 0.125).abs() < 1e-4 && out[0] > 0.9, "한 번에 바뀌면 딱 소리가 난다");
         s.pause(true);
@@ -291,6 +307,40 @@ mod tests {
         s.pause(false);
         s.fill(&mut out, NOW);
         assert!((out[50] - 0.125).abs() < 1e-4);
+    }
+    /// 시작하는 소리는 정한 크기를 넘지 않고, 앞에 듣던 크기가 묻어나지 않고, 0 에서 커진다
+    #[test]
+    fn starts_softly_at_the_right_volume() {
+        let mut s = sound();
+        s.volume(0.5);
+        let mut out = [0.0; 100];
+        let starts = |out: &[f32], to: f32, what: &str| {
+            assert!(out[0] <= to * 0.11, "{what}: {} 에서 시작", out[0]);
+            assert!(out.iter().all(|x| *x <= to * 1.001), "{what}: 정한 크기를 넘음");
+            assert!((out[10] - to).abs() < 1e-4 && (out[99] - to).abs() < 1e-4, "{what}: {}", out[10]);
+        };
+        s.restart(3.0);
+        s.push(3.0, &[1.0; 500], false);
+        s.go(3.0);
+        s.fill(&mut out, NOW);
+        starts(&out, 0.125, "켜고 처음");
+        s.fill(&mut out, NOW);
+        assert!((out[0] - 0.125).abs() < 1e-4, "이어지는 소리가 흔들림");
+        s.pause(true);
+        s.fill(&mut out, NOW);
+        s.pause(false);
+        s.fill(&mut out, NOW);
+        starts(&out, 0.125, "멈췄다 다시");
+        s.gain(-20.0);
+        s.restart(0.0);
+        s.push(0.0, &[1.0; 150], false);
+        s.go(0.0);
+        s.fill(&mut out, NOW);
+        starts(&out, 0.0125, "다음 영상");
+        s.fill(&mut out, NOW); // 반만 있다
+        s.push(-1.0, &[1.0; 100], false);
+        s.fill(&mut out, NOW);
+        starts(&out, 0.0125, "끊겼다 다시");
     }
     #[test]
     fn the_clock_follows_the_speed() {
