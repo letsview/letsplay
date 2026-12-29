@@ -1,6 +1,7 @@
-use crate::store::{delay, MAX_AUDIO_DELAY, MAX_SUBTITLE_DELAY};
+use crate::store::{delay, Measured, Stamp, MAX_AUDIO_DELAY, MAX_SUBTITLE_DELAY};
 use crate::{AppPaths, History, Preferences, Recent, Settings};
 use lp_core::*;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -122,6 +123,15 @@ struct Inner {
     /// 지금 것이 실시간일 때만
     live: Option<Live>,
     lost: Option<Lost>,
+    /// 켠 뒤로 잰 소리 크기. None = 잴 수 없는 것이라 다시 재지 않는다
+    loudness: Vec<(std::path::PathBuf, Stamp, Option<Loudness>)>,
+    /// 재고 있는 것과 그만두게 하는 것. 한 번에 하나만 잰다
+    measuring: Option<(std::path::PathBuf, Arc<AtomicI32>)>,
+}
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.stop_measuring();
+    }
 }
 
 const SAVE_EVERY: Duration = Duration::from_secs(10);
@@ -207,6 +217,8 @@ impl Player {
             pace: PACE,
             live: None,
             lost: None,
+            loudness: vec![],
+            measuring: None,
         }));
         let weak = Arc::downgrade(&inner);
         std::thread::Builder::new().name("player".into()).spawn(move || pump(rx, weak)).expect("스레드를 만들지 못함");
@@ -328,6 +340,7 @@ impl Player {
         let (subs, list): (Vec<_>, Vec<_>) = list.into_iter().partition(Media::is_subtitle);
         let mut g = self.lock();
         g.list.extend(list);
+        g.match_loudness(); // 다음 것이 생겼을 수 있다
         g.tell_list();
         drop(g);
         self.add_subtitles(subs)
@@ -356,6 +369,7 @@ impl Player {
         g.lost = None;
         g.turn += 1;
         g.live = None;
+        g.match_loudness();
         g.tell_list();
         g.engine()?.stop()
     }
@@ -416,6 +430,7 @@ impl Player {
         if let Ok(e) = g.engine() {
             e.configure(&p.options())?;
         }
+        g.match_loudness();
         Ok(p)
     }
     /// 소리(모든 영상)나 자막(이 영상)을 늦추는 초. 음수 = 앞당김. 실제로 쓴 값을 돌려준다
@@ -503,6 +518,7 @@ impl Inner {
         let ended = state == State::Ended;
         let at = if ended || self.live.is_some() { 0.0 } else { at };
         (self.switching, self.played, self.position, self.chose, self.state) = (true, false, at, false, State::Opening);
+        self.match_loudness();
         let e = self.engine()?;
         if e.capabilities().delay {
             e.set_delay(TrackKind::Subtitle, sub)?;
@@ -532,12 +548,80 @@ impl Inner {
         (self.chose, self.turn) = (false, self.turn + 1);
         self.tell_list();
         let (sub, audio) = (self.subtitle_delay, self.settings.audio_delay);
+        self.match_loudness();
         let e = self.engine()?;
         if e.capabilities().delay {
             e.set_delay(TrackKind::Subtitle, sub)?;
             e.set_delay(TrackKind::Audio, audio)?;
         }
         e.open(&m, start)
+    }
+    /// 지금 것의 소리 크기를 다른 영상과 맞추고, 아직 모르면 뒤에서 잰다. 다음 것도 미리 재 둔다
+    fn match_loudness(&mut self) {
+        let on = self.settings.preferences.matches();
+        let meter = match self.engine() {
+            Ok(e) if e.capabilities().match_loudness => e.meter(),
+            _ => return,
+        };
+        let now = self.current.filter(|_| on).and_then(|i| self.list.get(i)).cloned();
+        let gain = now.as_ref().and_then(|m| self.known(m, Stamp::of(m)?)?).map_or(0.0, |l| l.gain());
+        if let Ok(e) = self.engine() {
+            let _ = e.set_gain(gain);
+        }
+        let next = self.neighbor(1).filter(|_| on).and_then(|i| self.list.get(i)).cloned();
+        let want = [now, next].into_iter().flatten().find_map(|m| {
+            let (Location::File(p), s) = (m.location.clone(), Stamp::of(&m)?) else { return None };
+            self.known(&m, s).is_none().then_some((m, p, s))
+        });
+        let (Some((m, path, file)), Some(meter)) = (want, meter) else { return self.stop_measuring() };
+        if self.measuring.as_ref().is_some_and(|x| x.0 == path) {
+            return;
+        }
+        self.stop_measuring();
+        let (me, stop) = (self.me.clone(), Arc::new(AtomicI32::new(0)));
+        self.measuring = Some((path.clone(), stop.clone()));
+        let work = move || {
+            let found = meter(&m, &stop);
+            let Some(i) = me.upgrade() else { return };
+            let mut g = i.lock().unwrap();
+            if stop.load(Ordering::SeqCst) != 0 {
+                return; // 그 사이 필요 없어졌다
+            }
+            g.measuring = None;
+            g.loudness.push((path, file, found));
+            // 듣고 있던 것이면 1초에 걸쳐 바꾼다
+            let turn = g.turn;
+            let gain = found.map_or(0.0, |l| l.gain());
+            if gain != 0.0 && g.current.is_some_and(|i| g.list[i].location == m.location) {
+                for n in 1..20 {
+                    if let Ok(e) = g.engine() {
+                        let _ = e.set_gain(gain * n as f64 / 20.0);
+                    }
+                    drop(g);
+                    std::thread::sleep(Duration::from_millis(50));
+                    g = i.lock().unwrap();
+                    if g.turn != turn || !g.settings.preferences.matches() {
+                        break;
+                    }
+                }
+            }
+            g.match_loudness();
+        };
+        if let Err(e) = std::thread::Builder::new().name("loudness".into()).spawn(work) {
+            self.measuring = None;
+            eprintln!("소리 크기를 재지 못함: {e}");
+        }
+    }
+    /// 이미 잰 것. Some(None) = 잴 수 없는 것
+    fn known(&self, m: &Media, file: Stamp) -> Option<Option<Loudness>> {
+        let Location::File(p) = &m.location else { return None };
+        let here = self.loudness.iter().rev().find(|x| x.0 == *p && x.1 == file).map(|x| x.2);
+        here.or_else(|| self.history.loudness(m).filter(|x| x.file == file).map(|x| Some(x.loudness)))
+    }
+    fn stop_measuring(&mut self) {
+        if let Some((_, stop)) = self.measuring.take() {
+            stop.store(1, Ordering::SeqCst);
+        }
     }
     /// 자막 하나를 붙인다. 언어가 여럿이면 첫 번째만 고르고 나머지는 붙여만 둔다
     fn attach(&mut self, parts: &[Media], select: bool) -> Result<(), PlayError> {
@@ -715,7 +799,8 @@ impl Inner {
             let m = self.list[i].clone();
             // 늘 처음부터 재생하는 엔진이 전에 보던 자리를 지우지 않게
             let at = if self.seeks() { self.position } else { self.remembered() };
-            self.history.record(&m, at, self.duration, self.subtitle_delay, self.subtitles.last());
+            let measured = Stamp::of(&m).and_then(|file| Some(Measured { file, loudness: self.known(&m, file)?? }));
+            self.history.record(&m, at, self.duration, self.subtitle_delay, self.subtitles.last(), measured);
         }
     }
     fn save(&mut self) {
@@ -941,6 +1026,87 @@ mod tests {
         p.stop().unwrap();
         p.save();
         assert!(!std::fs::read_to_string(paths.data.join("history.json")).unwrap().contains("비밀"));
+    }
+
+    /// 영상마다 다른 크기를 맞춘다. 다음 것은 미리 재 두고, 잰 것은 다음에 켤 때도 쓴다
+    #[test]
+    fn matches_loudness_between_videos() {
+        let paths = temp_paths("loudness");
+        let dir = paths.data.join("영상");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| {
+            std::fs::write(dir.join(n), n).unwrap();
+            Media::file(dir.join(n))
+        };
+        let (a, b, odd) = (file("가 크기-13.mp4"), file("나 크기-33.mp4"), file("다.mp4"));
+        // 엔진이 받은 dB 를 꺼낼 수 있는 재생기
+        let start = || {
+            let gains = Arc::new(Mutex::new(vec![]));
+            let log = gains.clone();
+            let make = move |_: &str, s| {
+                let mut e = fake::FakeEngine::new(s);
+                e.gains = log.clone();
+                Ok(Box::new(e) as Box<dyn MediaEngine>)
+            };
+            (Player::new(paths.clone(), make, Arc::new(Nas), Arc::new(|_| {})), gains)
+        };
+        let until = |what: &str, f: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(8);
+            while !f() {
+                assert!(Instant::now() < end, "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // 지난번에 본 뒤로 받은 것
+        let seen = std::cell::Cell::new(0);
+        let take = |g: &Mutex<Vec<f64>>| {
+            let v = g.lock().unwrap()[seen.get()..].to_vec();
+            seen.set(seen.get() + v.len());
+            v
+        };
+        let idle = |p: &Player| p.lock().measuring.is_none();
+        let slowly = |v: Vec<f64>| assert!(v.len() == 20 && v.windows(2).all(|w| w[1] < w[0]) && v[19] == -10.0, "천천히 바뀌지 않음: {v:?}");
+
+        let (p, gains) = start();
+        let set = |match_loudness, level_sound| p.set_preferences(Preferences { match_loudness, level_sound, autoplay_next: false, ..p.preferences() }).unwrap();
+        set(false, false);
+        p.open(vec![a.clone(), b, odd]).unwrap();
+        until("재생", &|| p.lock().played);
+        assert!(take(&gains).is_empty() && p.lock().loudness.is_empty(), "껐는데 잼");
+        set(true, false);
+        until("다음 것을 미리 재지 않음", &|| p.lock().loudness.len() == 2 && idle(&p));
+        slowly(take(&gains));
+        p.step(1).unwrap();
+        assert_eq!(take(&gains), [10.0], "미리 잰 것은 바로 맞는다");
+        // 잴 수 없는 것은 그대로 틀고, 거듭 재지 않는다
+        until("재생", &|| p.lock().played && idle(&p));
+        p.step(1).unwrap();
+        assert!(idle(&p));
+        p.play(0).unwrap();
+        until("재생", &|| p.lock().played);
+        // 소리 고르기를 켜면 그것이 맞춘다
+        set(true, true);
+        set(true, false);
+        p.stop().unwrap();
+        assert_eq!(take(&gains), [0.0, -10.0, 0.0, -10.0, 0.0]);
+        p.save();
+        drop(p);
+
+        // 다시 켜면 재지 않고도 안다. 파일이 바뀌었으면 다시 잰다
+        let (p, gains) = start();
+        seen.set(0);
+        p.open(vec![a.clone()]).unwrap();
+        assert_eq!(take(&gains), [-10.0]);
+        assert!(p.lock().loudness.is_empty() && idle(&p));
+        p.stop().unwrap();
+        std::fs::write(dir.join("가 크기-13.mp4"), "바뀜").unwrap();
+        take(&gains);
+        p.open(vec![a]).unwrap();
+        until("다시 재지 않음", &|| gains.lock().unwrap().len() == seen.get() + 20);
+        slowly(take(&gains));
+        // 서버의 것은 재지 않는다
+        p.open(vec![Media::parse("http://h/크기-13.mp4").unwrap()]).unwrap();
+        assert!(idle(&p));
     }
 
     /// 여러 언어가 든 자막은 나눠 붙이고 한국어를 켠다. PC 의 영상 옆에 있는 것도, 서버에서 고른 것도

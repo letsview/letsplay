@@ -1,5 +1,5 @@
 use crate::{Media, PlayError, VideoOutput};
-use std::sync::Arc;
+use std::sync::{atomic::AtomicI32, Arc};
 
 /// 재생 엔진. 명령은 바로 돌아오고 결과는 [`Event`] 로 온다(open 의 실패도 포함).
 pub trait MediaEngine: Send {
@@ -19,6 +19,14 @@ pub trait MediaEngine: Send {
     /// 0.0 ~ 1.0
     fn set_volume(&mut self, _volume: f64) -> Result<(), PlayError> {
         Err(unsupported("음량"))
+    }
+    /// 음량과 따로 더 키우거나(+) 줄이는(-) dB. 다음에 여는 것에도 남는다
+    fn set_gain(&mut self, _db: f64) -> Result<(), PlayError> {
+        Err(unsupported("소리 크기 맞추기"))
+    }
+    /// 파일 전체의 소리 크기를 재는 법. 재생과 따로 돈다
+    fn meter(&self) -> Option<Meter> {
+        None
     }
     fn set_speed(&mut self, _speed: f64) -> Result<(), PlayError> {
         Err(unsupported("배속"))
@@ -69,6 +77,8 @@ pub struct EngineOptions {
     pub hardware: bool,
     /// 작은 소리는 키우고 큰 소리는 줄인다. 앞을 미리 들어야 해서 실시간에는 쓰지 않는다
     pub level_sound: bool,
+    /// set_gain 으로 영상의 소리 크기를 맞춘다. 잰 대로 들리게, 엔진은 스테레오로 섞는 일을 소리 서버에 맡기지 않는다(맡기면 더 작아진다)
+    pub match_loudness: bool,
     pub subtitle: SubtitleStyle,
     /// 글자 자막은 엔진이 그리지 않는다. 화면이 [`Event::Subtitle`] 을 받아 그린다. 그림 자막은 그대로 엔진이 그린다
     pub subtitle_by_app: bool,
@@ -101,6 +111,33 @@ impl Default for SubtitleStyle {
 /// f(토막 ms)·g(앞뒤로 보는 토막 수): 앞으로 1.3초쯤 듣고 정한다. r: 목표 크기, m: 가장 많이 키우는 배수, p: 넘지 않을 크기
 pub const LEVEL_FILTER: &str = "dynaudnorm=f=250:g=11:r=0.15:m=15:p=0.9";
 
+/// 파일 하나를 끝까지 풀어 소리 크기를 잰다. 부른 스레드에서 몇 초씩 걸린다. 두 번째 것이 0 이 아니게 되면 그만둔다.
+/// None = 소리가 없거나 재지 못했다
+pub type Meter = fn(&Media, &AtomicI32) -> Option<Loudness>;
+
+/// 스테레오로 들을 때의 크기. 모노는 양쪽에서 같이 나는 것으로 친다
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Loudness {
+    /// 처음부터 끝까지의 크기(EBU R128)
+    pub lufs: f64,
+    /// 가장 큰 순간(dBFS)
+    pub peak: f64,
+}
+impl Loudness {
+    /// 방송의 기준(EBU R128). 이보다 높이면 강약이 큰 영화를 거기까지 키우지 못해 서로 달라진다
+    const TARGET: f64 = -23.0;
+    /// 이만큼 바꾸면 다른 영상과 같은 크기가 된다(dB). 가장 큰 순간이 찢어지지 않을 만큼까지만이다
+    pub fn gain(&self) -> f64 {
+        if !self.lufs.is_finite() || !self.peak.is_finite() || self.lufs < -60.0 {
+            return 0.0; // 거의 소리가 없는 것
+        }
+        (Self::TARGET - self.lufs).min(-1.0 - self.peak).clamp(-30.0, 20.0)
+    }
+}
+
+/// 크기를 재는 FFmpeg 필터(스테레오로 바꾼 뒤에). 결과는 소리에 붙어 나온다: lavfi.r128.I, lavfi.r128.sample_peaks_ch*(배수)
+pub const METER_FILTER: &str = "ebur128=metadata=1:peak=sample";
+
 fn unsupported(what: &str) -> PlayError {
     PlayError::new(crate::ErrorKind::Unsupported, format!("이 재생 엔진은 지원하지 않음: {what}"))
 }
@@ -117,6 +154,8 @@ pub struct Capabilities {
     pub delay: bool,
     pub hardware_decoding: bool,
     pub level_sound: bool,
+    /// 영상마다 소리 크기 맞추기(set_gain 과 meter)
+    pub match_loudness: bool,
 }
 
 /// 엔진의 아무 스레드에서나 불린다. 막지 말 것
@@ -171,4 +210,18 @@ pub struct VideoInfo {
     pub height: u32,
     /// 쓰고 있는 하드웨어 가속 이름. None = CPU
     pub hardware: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Loudness;
+
+    #[test]
+    fn gain_never_clips() {
+        let gain = |lufs, peak| Loudness { lufs, peak }.gain();
+        assert_eq!([gain(-13.0, 0.0), gain(-33.0, -20.0), gain(-23.0, -5.0)], [-10.0, 10.0, 0.0]);
+        assert_eq!(gain(-30.0, -4.0), 3.0); // 큰 순간이 있으면 거기까지만
+        assert_eq!(gain(-24.0, 2.0), -3.0); // 5.1채널을 섞으면 넘칠 수 있다
+        assert_eq!([gain(-70.0, -70.0), gain(f64::NEG_INFINITY, -80.0), gain(-55.0, -50.0)], [0.0, 0.0, 20.0]);
+    }
 }

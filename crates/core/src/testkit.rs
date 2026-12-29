@@ -88,6 +88,7 @@ pub fn conformance(make: impl Fn(EventSink) -> Box<dyn MediaEngine>, good: &Medi
         assert!(p < 1.8, "엉뚱한 곳으로 탐색: {p}");
     }
     assert_eq!(e.set_volume(0.5).is_ok(), caps.audio);
+    assert_eq!((e.set_gain(-3.0).is_ok(), e.meter().is_some()), (caps.match_loudness, caps.match_loudness));
     assert_eq!(e.set_speed(2.0).is_ok(), caps.speed);
     for f in [Fit::Ratio(4.0 / 3.0), Fit::Crop, Fit::Stretch, Fit::Original] {
         assert_eq!(e.set_fit(f).is_ok(), caps.fit);
@@ -95,7 +96,7 @@ pub fn conformance(make: impl Fn(EventSink) -> Box<dyn MediaEngine>, good: &Medi
     let odd = SubtitleStyle { scale: 1.5, font: "없는 글꼴, x".into(), bold: true, color: "#FFEE00".into(), outline: 0.0, background: 0.5, force: true, ..Default::default() };
     for subtitle in [odd, SubtitleStyle::default()] {
         let subtitle_by_app = subtitle.force;
-        e.configure(&EngineOptions { hardware: false, level_sound: subtitle_by_app, subtitle, subtitle_by_app }).unwrap();
+        e.configure(&EngineOptions { hardware: false, level_sound: subtitle_by_app, match_loudness: subtitle_by_app, subtitle, subtitle_by_app }).unwrap();
     }
     for f in [0.1, 0.0] {
         e.set_subtitle_inset(f).unwrap();

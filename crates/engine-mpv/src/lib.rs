@@ -4,7 +4,7 @@ mod render;
 
 use lp_core::*;
 use std::ffi::{c_char, c_int, CStr, CString};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Mpv::cover 의 값
@@ -63,6 +63,9 @@ fn c(s: &str) -> Result<CString, PlayError> {
 }
 
 impl Mpv {
+    fn new(api: ffi::Api, h: ffi::handle) -> Self {
+        Self { api, h, quit: AtomicBool::new(false), live: AtomicBool::new(false), cover: AtomicU8::new(SHOWN), redraw: Mutex::default(), by_app: AtomicBool::new(false), hardware: AtomicBool::new(true), nvidia: AtomicBool::new(false) }
+    }
     fn cover(&self, v: u8) {
         self.cover.store(v, Ordering::SeqCst);
         let f = self.redraw.lock().unwrap().clone();
@@ -135,6 +138,12 @@ pub struct MpvEngine {
     /// 사용자가 고른 배속. 실시간에는 쓰지 않는다
     speed: f64,
     level: bool,
+    /// 사용자의 음량(0..1)과 영상마다 다른 소리 크기를 맞추는 dB
+    volume: f64,
+    gain: f64,
+    even: bool,
+    /// 소리의 채널을 고르는 이 mpv 의 원래 방식
+    channels: String,
     /// 모양이 정해진 자막을 다루는 이 mpv 의 원래 방식
     ass_override: String,
     /// 영상에 적힌 비율을 따르게 하는 이 mpv 의 값
@@ -162,7 +171,7 @@ impl MpvEngine {
         if h.is_null() {
             return Err(engine("만들지 못함".into()));
         }
-        let mpv = Arc::new(Mpv { api, h, quit: AtomicBool::new(false), live: AtomicBool::new(false), cover: AtomicU8::new(SHOWN), redraw: Mutex::default(), by_app: AtomicBool::new(false), hardware: AtomicBool::new(true), nvidia: AtomicBool::new(false) });
+        let mpv = Arc::new(Mpv::new(api, h));
         for (k, v) in [
             ("vo", "libmpv"),
             ("hwdec", "auto-safe"),
@@ -174,6 +183,7 @@ impl MpvEngine {
             ("config", "no"),
             ("load-scripts", "no"),
             ("osd-level", "0"),
+            ("volume-max", "1000"), // 작은 영상은 100 을 넘겨 키운다. 찢어지지 않을 만큼만이다
             ("audio-client-name", "LetsPlay"),
             ("sub-font-size", "46"), // 기본값이 판마다 다르다
             ("sub-margin-y", "34"),
@@ -218,10 +228,11 @@ impl MpvEngine {
         let normal = LIVE.iter().filter_map(|(k, _)| Some((*k, mpv.get(k)?))).collect();
         let ass_override = mpv.get("sub-ass-override").unwrap_or("yes".into());
         let _ = mpv.set("deinterlace", "auto"); // 비월 주사로 표시된 그림만. 옛 mpv 에는 없는 값이다
+        let channels = mpv.get("audio-channels").unwrap_or("auto-safe".into());
         let own_ratio = mpv.get("video-aspect-override").unwrap_or("-1".into());
         let m = mpv.clone();
         let events = std::thread::Builder::new().name("mpv-events".into()).spawn(move || Pump::new(m, sink).run()).map_err(|e| engine(e.to_string()))?;
-        Ok(Self { address: None, speed: 1.0, level: false, ass_override, own_ratio, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
+        Ok(Self { address: None, speed: 1.0, level: false, volume: 1.0, gain: 0.0, even: false, channels, ass_override, own_ratio, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
     }
 }
 
@@ -242,6 +253,56 @@ impl MpvEngine {
         }
         self.mpv.set("af", &if on { format!("lavfi=[{LEVEL_FILTER}]") } else { String::new() })
     }
+    /// 크기를 맞출 때는 소리 서버가 아니라 mpv 가 스테레오로 섞는다. 모노는 그대로 낸다 — 스테레오로 바꾸면 3dB 작아진다
+    fn mix(&self) -> Result<(), PlayError> {
+        let channels = if self.even { "stereo,mono" } else { &self.channels };
+        if self.mpv.get("audio-channels").as_deref() == Some(channels) {
+            return Ok(());
+        }
+        self.mpv.set("audio-channels", channels)
+    }
+    /// mpv 의 음량은 세제곱이 배수다
+    fn loudness(&self) -> Result<(), PlayError> {
+        self.mpv.set("volume", &format!("{:.3}", self.volume * 100.0 * 10f64.powf(self.gain / 60.0)))
+    }
+}
+
+/// 화면도 소리도 내지 않는 mpv 를 하나 더 두고 끝까지 빨리 틀어 본다
+fn measure(media: &Media, stop: &AtomicI32) -> Option<Loudness> {
+    let api = ffi::load().ok()?;
+    let h = unsafe { (api.create)() };
+    if h.is_null() {
+        return None;
+    }
+    let m = Mpv::new(api, h);
+    let filter = format!("@m:lavfi=[aformat=sample_fmts=flt:channel_layouts=stereo,{METER_FILTER}]");
+    for (k, v) in [("vid", "no"), ("sid", "no"), ("vo", "null"), ("ao", "null"), ("ao-null-untimed", "yes"), ("audio-display", "no"), ("idle", "yes"), ("keep-open", "yes"), ("keep-open-pause", "no"), ("terminal", "no"), ("config", "no"), ("load-scripts", "no"), ("sub-auto", "no"), ("cache", "no"), ("af", &filter)] {
+        m.option(k, v).ok()?;
+    }
+    let _ = m.option("ytdl", "no");
+    m.check(unsafe { (m.api.initialize)(h) }).ok()?;
+    m.command_raw(&[c"loadfile".into(), CString::new(media.address().ok()?).ok()?]).ok()?;
+    let mut opened = false;
+    loop {
+        if stop.load(Ordering::SeqCst) != 0 {
+            return None;
+        }
+        // 알림이 넘치지 않게 비우면서 끝을 기다린다
+        match unsafe { (*(m.api.wait_event)(h, 0.05)).id } {
+            ffi::EVENT_FILE_LOADED => opened = true,
+            ffi::EVENT_END_FILE => return None,
+            _ => {}
+        }
+        if opened && m.get("eof-reached").as_deref() == Some("yes") {
+            break;
+        }
+    }
+    let found: serde_json::Value = serde_json::from_str(&m.get("af-metadata/m")?).ok()?;
+    let read = |k: &str| found[k].as_str()?.parse::<f64>().ok();
+    let peak = (0..2).filter_map(|i| read(&format!("lavfi.r128.sample_peaks_ch{i}"))).fold(1e-6, f64::max);
+    // 모노는 양쪽에서 그대로 나는데, 스테레오로 바꾸는 필터는 3dB 줄인다
+    let mono = if m.get("audio-params/channel-count").as_deref() == Some("1") { 10.0 * 2f64.log10() } else { 0.0 };
+    Some(Loudness { lufs: read("lavfi.r128.I")? + mono, peak: 20.0 * peak.log10() + mono })
 }
 
 impl Drop for MpvEngine {
@@ -260,7 +321,7 @@ impl MediaEngine for MpvEngine {
         "mpv"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { audio: true, seek: true, speed: true, fit: true, tracks: true, external_subtitles: true, delay: true, hardware_decoding: true, level_sound: true }
+        Capabilities { audio: true, seek: true, speed: true, fit: true, tracks: true, external_subtitles: true, delay: true, hardware_decoding: true, level_sound: true, match_loudness: true }
     }
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
@@ -277,6 +338,7 @@ impl MediaEngine for MpvEngine {
             self.normal.iter().try_for_each(|(k, v)| m.set(k, v))?;
         }
         self.level_sound()?;
+        self.mix()?;
         // 끊긴 것에 다시 붙을 때는 마지막 그림을 그대로 둔다
         let here = media.address()?;
         if !((media.is_live() || start > 0.0) && self.address.as_ref() == Some(&here)) {
@@ -299,7 +361,15 @@ impl MediaEngine for MpvEngine {
         self.mpv.command(&["seek", &format!("{:.3}", seconds.max(0.0)), "absolute"])
     }
     fn set_volume(&mut self, volume: f64) -> Result<(), PlayError> {
-        self.mpv.set("volume", &format!("{:.1}", volume.clamp(0.0, 1.0) * 100.0))
+        self.volume = volume.clamp(0.0, 1.0);
+        self.loudness()
+    }
+    fn set_gain(&mut self, db: f64) -> Result<(), PlayError> {
+        self.gain = db;
+        self.loudness()
+    }
+    fn meter(&self) -> Option<Meter> {
+        Some(measure)
     }
     fn set_speed(&mut self, speed: f64) -> Result<(), PlayError> {
         self.speed = speed.clamp(0.1, 8.0);
@@ -334,6 +404,11 @@ impl MediaEngine for MpvEngine {
         self.mpv.choose_decoder()?;
         self.level = o.level_sound;
         self.level_sound()?;
+        self.even = o.match_loudness;
+        // 바꾸면 소리를 다시 여느라 잠깐 끊긴다. 섞을 것이 없으면 다음에 열 때 한다
+        if self.address.is_none() || self.mpv.get("audio-params/channel-count").and_then(|n| n.parse().ok()).is_some_and(|n: u32| n > 2) {
+            self.mix()?;
+        }
         let (m, s) = (&self.mpv, &o.subtitle);
         m.set("sub-scale", &format!("{:.3}", s.scale))?;
         m.set("sub-font", if s.font.is_empty() { "sans-serif" } else { &s.font })?;
@@ -687,7 +762,7 @@ mod tests {
         let (wav, srt) = (dir.join("a.wav"), dir.join("b.srt"));
         std::fs::write(&wav, silent_wav(4)).unwrap();
         std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:01,500\n<i>첫째</i>\n둘째 줄\n\n2\n00:00:02,000 --> 00:00:09,000\n셋째\n").unwrap();
-        e.configure(&EngineOptions { hardware: false, level_sound: false, subtitle: Default::default(), subtitle_by_app: true }).unwrap();
+        e.configure(&EngineOptions { hardware: false, level_sound: false, match_loudness: false, subtitle: Default::default(), subtitle_by_app: true }).unwrap();
         e.open(&Media::file(&wav), 0.0).unwrap();
         while !matches!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), Event::State(State::Playing)) {}
         e.add_subtitle(&Media::file(&srt), true).unwrap();
@@ -697,9 +772,39 @@ mod tests {
         wait("셋째");
         e.select_track(TrackKind::Subtitle, None).unwrap();
         wait("");
-        e.configure(&EngineOptions { hardware: false, level_sound: false, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
+        e.configure(&EngineOptions { hardware: false, level_sound: false, match_loudness: false, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
         assert_eq!(e.mpv.get("sub-visibility").as_deref(), Some("yes"));
         drop(e); // Windows 는 열려 있는 파일을 지우지 못한다
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 1kHz 의 크기는 최고점(dBFS)과 같게 정해져 있다(모노를 양쪽에서 들을 때)
+    #[test]
+    fn measures_loudness() {
+        let dir = std::env::temp_dir().join(format!("lp-meter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join(odd_name(".wav"));
+        let mut b = silent_wav(5);
+        for (i, s) in b[44..].chunks_mut(2).enumerate() {
+            s.copy_from_slice(&(((i as f64 * std::f64::consts::TAU / 8.0 + 0.4).sin() * 3276.8) as i16).to_le_bytes());
+        }
+        std::fs::write(&wav, b).unwrap();
+        let go = AtomicI32::new(0);
+        let l = measure(&Media::file(&wav), &go).unwrap();
+        // 표본 수를 바꾸면 소리가 시작되는 순간의 최고점이 조금 튄다
+        assert!((l.lufs + 20.0).abs() < 0.2 && (l.peak + 20.0).abs() < 1.0, "{l:?}");
+        assert_eq!(measure(&Media::file(dir.join("없는.wav")), &go), None);
+        assert_eq!(measure(&Media::file(&wav), &AtomicI32::new(1)), None);
+        // 음량과 겹쳐 쓴다. +20dB 는 10배
+        let mut e = MpvEngine::with_options(std::sync::Arc::new(|_| {}), &[("ao", "null")]).unwrap();
+        e.set_volume(0.5).unwrap();
+        e.set_gain(20.0).unwrap();
+        let v: f64 = e.mpv.get("volume").unwrap().parse().unwrap();
+        assert!(((v / 100.0).powi(3) - 0.125 * 10.0).abs() < 0.01, "{v}");
+        for match_loudness in [true, false] {
+            e.configure(&EngineOptions { hardware: false, level_sound: false, match_loudness, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
+            assert_eq!(e.mpv.get("audio-channels").unwrap() == "stereo,mono", match_loudness);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -721,7 +826,7 @@ mod tests {
             let tx = std::sync::Mutex::new(tx);
             let extra = [("ao", "pcm"), ("ao-pcm-waveheader", "no"), ("ao-pcm-file", out.to_str().unwrap()), ("audio-format", "s16"), ("audio-samplerate", "8000"), ("audio-channels", "mono")];
             let mut e = MpvEngine::with_options(std::sync::Arc::new(move |v| drop(tx.lock().unwrap().send(v))), &extra).unwrap();
-            e.configure(&EngineOptions { hardware: false, level_sound, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
+            e.configure(&EngineOptions { hardware: false, level_sound, match_loudness: false, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
             e.open(&Media::file(&wav), 0.0).unwrap();
             while rx.recv_timeout(std::time::Duration::from_secs(15)).unwrap() != Event::State(State::Ended) {}
             e.open(&Media::parse("rtsp://127.0.0.1:9/x").unwrap(), 0.0).unwrap();
@@ -742,7 +847,7 @@ mod tests {
         let mut e = MpvEngine::new(std::sync::Arc::new(|_| {})).unwrap();
         let mut now = |hardware, nvidia| {
             e.mpv.nvidia.store(nvidia, Ordering::SeqCst);
-            e.configure(&EngineOptions { hardware, level_sound: false, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
+            e.configure(&EngineOptions { hardware, level_sound: false, match_loudness: false, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
             e.mpv.get("hwdec").unwrap()
         };
         assert_eq!([now(true, false), now(true, true), now(false, true)], ["auto-safe", "nvdec-copy", "no"]);

@@ -28,11 +28,13 @@ impl FrameStream for Frames {
 }
 
 /// 이름에 "없는" 이 든 것은 열지 못하고, "암호" 는 계정이 틀리고, "멈춤" 은 0.5 초에서 멎는다.
+/// 소리 크기는 "크기-13" 처럼 이름에 적힌 것이고, 받은 dB 는 `gains` 에 적는다(바뀐 것만).
 /// "끊김" 은 1 초 앞에서 열면 1 초에서, "짧음" 은 언제나 1 초에서 끝난다(길이는 2 초라고 한다)
 pub struct FakeEngine {
     s: Arc<Mutex<Shared>>,
     sink: EventSink,
     video: Option<VideoOutput>,
+    pub gains: Arc<Mutex<Vec<f64>>>,
 }
 
 impl FakeEngine {
@@ -64,7 +66,7 @@ impl FakeEngine {
                 }
             }
         });
-        Self { video: Some(VideoOutput::Frames(Arc::new(Frames(s.clone())))), s, sink }
+        Self { video: Some(VideoOutput::Frames(Arc::new(Frames(s.clone())))), s, sink, gains: Default::default() }
     }
 }
 impl Drop for FakeEngine {
@@ -78,7 +80,7 @@ impl MediaEngine for FakeEngine {
         "fake"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { seek: true, delay: true, external_subtitles: true, ..Default::default() }
+        Capabilities { seek: true, delay: true, external_subtitles: true, match_loudness: true, ..Default::default() }
     }
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
@@ -126,6 +128,16 @@ impl MediaEngine for FakeEngine {
         }
         (self.sink)(Event::Tracks(vec![Track { kind: TrackKind::Subtitle, id: 1, title: Some(title), language: None, codec: None, selected: select }]));
         Ok(())
+    }
+    fn set_gain(&mut self, db: f64) -> Result<(), PlayError> {
+        let mut g = self.gains.lock().unwrap();
+        if g.last().copied().unwrap_or(0.0) != db {
+            g.push(db);
+        }
+        Ok(())
+    }
+    fn meter(&self) -> Option<Meter> {
+        Some(|m, _| Some(Loudness { lufs: m.display_name().split("크기").nth(1)?.split('.').next()?.parse().ok()?, peak: -20.0 }))
     }
     fn set_delay(&mut self, _: TrackKind, _: f64) -> Result<(), PlayError> {
         Ok(())

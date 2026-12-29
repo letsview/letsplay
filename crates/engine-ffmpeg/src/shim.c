@@ -607,6 +607,111 @@ int lpff_sound(LpFf *s, const char *how, float **out, double *pts) {
     }
 }
 
+// 필터를 지나온 소리에 붙은 결과를 읽는다. 값은 앞의 것을 모두 셈한 것이라 마지막 것만 남으면 된다
+static int measured(AVFilterContext *out, AVFrame *f, double *lufs, double *peak) {
+    int n = 0;
+    while (av_buffersink_get_frame(out, f) >= 0) {
+        AVDictionaryEntry *e = av_dict_get(f->metadata, "lavfi.r128.I", NULL, 0);
+        if (e) *lufs = strtod(e->value, NULL), n = 1;
+        for (e = NULL; (e = av_dict_get(f->metadata, "lavfi.r128.sample_peaks_ch", e, AV_DICT_IGNORE_SUFFIX));) *peak = fmax(*peak, strtod(e->value, NULL));
+        av_frame_unref(f);
+    }
+    return n;
+}
+static int meter_open(AVFilterGraph *g, const AVFrame *f, const char *how, AVFilterContext **in, AVFilterContext **out) {
+    char a[256], l[128], all[256];
+    AVFilterInOut *i = NULL, *o = NULL;
+    int r;
+#if NEW_LAYOUT
+    int ch = f->ch_layout.nb_channels;
+    AVChannelLayout from;
+    if (f->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC) av_channel_layout_default(&from, ch);
+    else if ((r = av_channel_layout_copy(&from, &f->ch_layout)) < 0) return r;
+    av_channel_layout_describe(&from, l, sizeof l);
+    av_channel_layout_uninit(&from);
+#else
+    int ch = f->channels;
+    snprintf(l, sizeof l, "0x%llx", f->channel_layout ? (unsigned long long)f->channel_layout : (unsigned long long)av_get_default_channel_layout(ch));
+#endif
+    snprintf(a, sizeof a, "sample_rate=%d:sample_fmt=%d:channel_layout=%s:time_base=1/%d", f->sample_rate, f->format, l, f->sample_rate);
+    // 모노는 양쪽에서 그대로 난다. 맡겨 두면 3dB 작아진다
+    snprintf(all, sizeof all, "[in]%s,%s[out]", ch == 1 ? "pan=stereo|c0=c0|c1=c0" : "aformat=sample_fmts=flt:channel_layouts=stereo", how);
+    g->nb_threads = 1;
+    if ((r = avfilter_graph_create_filter(in, avfilter_get_by_name("abuffer"), "src", a, NULL, g)) < 0 ||
+        (r = avfilter_graph_create_filter(out, avfilter_get_by_name("abuffersink"), "sink", NULL, NULL, g)) < 0) return r;
+    if (!(o = avfilter_inout_alloc()) || !(i = avfilter_inout_alloc())) r = AVERROR(ENOMEM);
+    else {
+        *o = (AVFilterInOut){av_strdup("in"), *in, 0, NULL};
+        *i = (AVFilterInOut){av_strdup("out"), *out, 0, NULL};
+        if ((r = avfilter_graph_parse_ptr(g, all, &i, &o, NULL)) >= 0) r = avfilter_graph_config(g, NULL);
+    }
+    avfilter_inout_free(&i);
+    avfilter_inout_free(&o);
+    return r;
+}
+// 파일의 소리를 끝까지 풀어 크기를 잰다. 재생할 때 저절로 고르는 소리 트랙으로. 1 = 쟀다, 0 이하 = 못 쟀거나 그만뒀다
+int lpff_measure(const char *url, const char *how, int *stop, double *lufs, double *peak) {
+    AVFormatContext *f = avformat_alloc_context();
+    AVPacket *k = av_packet_alloc();
+    AVFrame *fr = av_frame_alloc(), *res = av_frame_alloc();
+    AVCodecContext *c = NULL;
+    AVFilterGraph *g = NULL;
+    AVFilterContext *in = NULL, *out = NULL;
+    const AVCodec *dec = NULL;
+    int r = AVERROR(ENOMEM), i, got = 0, rate = 0, fmt = 0, ch = 0;
+    av_log_set_level(AV_LOG_QUIET);
+    if (!f || !k || !fr || !res) goto end;
+    f->interrupt_callback = (AVIOInterruptCB){stop_asked, stop};
+    if ((r = avformat_open_input(&f, url, NULL, NULL)) < 0 || (r = avformat_find_stream_info(f, NULL)) < 0) goto end;
+    if ((r = i = av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0), (void *)&dec, 0)) < 0) goto end;
+    for (unsigned n = 0; n < f->nb_streams; n++)
+        if ((int)n != i) f->streams[n]->discard = AVDISCARD_ALL;
+    r = AVERROR(ENOMEM);
+    if (!(c = avcodec_alloc_context3(dec))) goto end;
+    if ((r = avcodec_parameters_to_context(c, f->streams[i]->codecpar)) < 0) goto end;
+    c->thread_count = 1;
+    if ((r = avcodec_open2(c, dec, NULL)) < 0) goto end;
+    for (int more = 1; more;) {
+        if (stop_asked(stop)) {
+            got = 0;
+            break;
+        }
+        more = av_read_frame(f, k) >= 0;
+        if (more && k->stream_index != i) {
+            av_packet_unref(k);
+            continue;
+        }
+        avcodec_send_packet(c, more ? k : NULL); // 깨진 조각은 건너뛴다
+        av_packet_unref(k);
+        while (avcodec_receive_frame(c, fr) >= 0) {
+#if NEW_LAYOUT
+            int now = fr->ch_layout.nb_channels;
+#else
+            int now = fr->channels;
+#endif
+            if (!g) {
+                rate = fr->sample_rate, fmt = fr->format, ch = now;
+                if (!(g = avfilter_graph_alloc()) || (r = meter_open(g, fr, how, &in, &out)) < 0) goto end;
+            }
+            fr->pts = AV_NOPTS_VALUE;
+            // 도중에 모양이 바뀌는 드문 것은 그 부분을 빼고 잰다
+            if (fr->sample_rate == rate && fr->format == fmt && now == ch && av_buffersrc_add_frame(in, fr) >= 0) got |= measured(out, res, lufs, peak);
+            av_frame_unref(fr);
+        }
+    }
+    if (g && got && av_buffersrc_add_frame(in, NULL) >= 0) measured(out, res, lufs, peak);
+    if (stop_asked(stop)) got = 0;
+    r = got;
+end:
+    avfilter_graph_free(&g);
+    avcodec_free_context(&c);
+    av_frame_free(&fr);
+    av_frame_free(&res);
+    av_packet_free(&k);
+    avformat_close_input(&f);
+    return r;
+}
+
 // 드문 모양(RGB, 팔레트 …)은 여기서 바꾼다
 static int rgba(LpFf *s, uint8_t *buf) {
     AVFrame *f = s->v.fr;

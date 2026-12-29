@@ -1,4 +1,4 @@
-use lp_core::{EngineOptions, SubtitleStyle, Location, Media, Origin};
+use lp_core::{EngineOptions, Location, Loudness, Media, Origin, SubtitleStyle};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -68,6 +68,8 @@ pub struct Preferences {
     pub hardware: bool,
     /// 작은 소리는 키우고 큰 소리는 줄인다
     pub level_sound: bool,
+    /// 영상마다 다른 소리 크기를 맞춘다. level_sound 를 켜면 그것이 맞추므로 쓰지 않는다
+    pub match_loudness: bool,
     pub subtitle_scale: f64,
     pub subtitle_font: String,
     pub subtitle_bold: bool,
@@ -92,6 +94,7 @@ impl Default for Preferences {
             hold_fast: true,
             hardware: true,
             level_sound: false,
+            match_loudness: false,
             subtitle_scale: s.scale,
             subtitle_font: s.font,
             subtitle_bold: s.bold,
@@ -126,6 +129,10 @@ impl Preferences {
         }
         self
     }
+    /// 영상마다 크기를 맞추나
+    pub(crate) fn matches(&self) -> bool {
+        self.match_loudness && !self.level_sound
+    }
     pub(crate) fn options(&self) -> EngineOptions {
         let subtitle = SubtitleStyle {
             scale: self.subtitle_scale,
@@ -137,7 +144,7 @@ impl Preferences {
             background: self.subtitle_background,
             force: self.subtitle_force,
         };
-        EngineOptions { hardware: self.hardware, level_sound: self.level_sound, subtitle, subtitle_by_app: self.subtitle_place != "bottom" }
+        EngineOptions { hardware: self.hardware, level_sound: self.level_sound, match_loudness: self.matches(), subtitle, subtitle_by_app: self.subtitle_place != "bottom" }
     }
 }
 
@@ -212,6 +219,30 @@ struct Entry {
     /// 따로 붙인 자막 파일
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subtitle: Option<Saved>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    loudness: Option<Measured>,
+}
+
+/// 잰 소리 크기와 그때의 파일. 파일이 바뀌었으면 다시 잰다
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Measured {
+    pub file: Stamp,
+    #[serde(flatten)]
+    pub loudness: Loudness,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Stamp {
+    size: u64,
+    changed: u64,
+}
+impl Stamp {
+    /// 재 볼 수 있는 것은 이 PC 의 파일뿐이다 — 서버의 것은 통째로 내려받아야 한다
+    pub fn of(m: &Media) -> Option<Self> {
+        let Location::File(p) = &m.location else { return None };
+        let f = std::fs::metadata(p).ok().filter(|f| f.is_file())?;
+        let changed = f.modified().ok()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        Some(Self { size: f.len(), changed })
+    }
 }
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
@@ -242,11 +273,12 @@ impl History {
         write(&p.history(), self)
     }
     /// 맨 앞에 적는다. 끝까지 봤으면 자리는 0. 주소에 계정이 있으면 남기지 않는다
-    pub fn record(&mut self, m: &Media, position: f64, duration: Option<f64>, subtitle_delay: f64, subtitle: Option<&Media>) {
+    pub(crate) fn record(&mut self, m: &Media, position: f64, duration: Option<f64>, subtitle_delay: f64, subtitle: Option<&Media>, loudness: Option<Measured>) {
         let Some(at) = Saved::new(m) else { return };
+        let loudness = loudness.or_else(|| self.loudness(m));
         self.entries.retain(|e| e.at != at);
         let position = if resumable(position, duration) { position } else { 0.0 };
-        self.entries.insert(0, Entry { at, position, duration, subtitle_delay, subtitle: subtitle.and_then(Saved::new) });
+        self.entries.insert(0, Entry { at, position, duration, subtitle_delay, subtitle: subtitle.and_then(Saved::new), loudness });
         self.entries.truncate(KEEP);
     }
     fn find(&self, m: &Media) -> Option<&Entry> {
@@ -258,6 +290,9 @@ impl History {
     }
     pub fn subtitle(&self, m: &Media) -> Option<Media> {
         self.find(m)?.subtitle.as_ref().map(Saved::media)
+    }
+    pub(crate) fn loudness(&self, m: &Media) -> Option<Measured> {
+        self.find(m)?.loudness
     }
     /// 이어서 볼 자리. 처음부터면 0
     pub fn resume(&self, m: &Media) -> f64 {
@@ -323,13 +358,13 @@ pub(crate) mod tests {
         let p = temp_paths("history");
         let mut h = History::load(&p);
         let (a, b) = (Media::file("/v/가.mkv"), Media::parse("https://h/b.mp4?t=1").unwrap());
-        h.record(&a, 60.0, Some(100.0), -1.5, Some(&Media::file("/v/가.smi")));
-        h.record(&b, 97.0, Some(100.0), 0.0, None); // 거의 끝 → 처음부터
-        h.record(&Media::parse("rtsp://u:p@cam/1").unwrap(), 50.0, None, 0.0, None); // 계정이 있어 남기지 않음
+        h.record(&a, 60.0, Some(100.0), -1.5, Some(&Media::file("/v/가.smi")), None);
+        h.record(&b, 97.0, Some(100.0), 0.0, None, None); // 거의 끝 → 처음부터
+        h.record(&Media::parse("rtsp://u:p@cam/1").unwrap(), 50.0, None, 0.0, None, None); // 계정이 있어 남기지 않음
         #[cfg(unix)]
         let odd = Media::file(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b"/v/\xbf\xb5.mkv".to_vec()));
         #[cfg(unix)]
-        h.record(&odd, 30.0, Some(100.0), 0.0, None);
+        h.record(&odd, 30.0, Some(100.0), 0.0, None, None);
         h.save(&p).unwrap();
         let h = History::load(&p);
         assert_eq!((h.resume(&a), h.resume(&b), h.resume(&Media::file("/v/나.mkv"))), (60.0, 0.0, 0.0));

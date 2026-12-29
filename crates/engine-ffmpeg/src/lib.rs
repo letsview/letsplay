@@ -36,6 +36,7 @@ extern "C" {
     fn lpff_level_end(s: *mut c_void);
     fn lpff_level_held(s: *mut c_void) -> f64;
     fn lpff_sound(s: *mut c_void, level: *const c_char, out: *mut *mut f32, pts: *mut f64) -> c_int;
+    fn lpff_measure(url: *const c_char, how: *const c_char, stop: *const AtomicI32, lufs: *mut f64, peak: *mut f64) -> c_int;
     fn lpff_error(code: c_int, buf: *mut c_char, n: c_int);
     fn lpff_is_auth_error(code: c_int) -> c_int;
     fn lpff_is_format_error(code: c_int) -> c_int;
@@ -275,7 +276,7 @@ impl MediaEngine for FfmpegEngine {
         "ffmpeg"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { audio: true, seek: true, speed: true, tracks: true, external_subtitles: true, delay: true, fit: true, hardware_decoding: true, level_sound: true }
+        Capabilities { audio: true, seek: true, speed: true, tracks: true, external_subtitles: true, delay: true, fit: true, hardware_decoding: true, level_sound: true, match_loudness: true }
     }
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
@@ -325,6 +326,13 @@ impl MediaEngine for FfmpegEngine {
     fn set_volume(&mut self, volume: f64) -> Result<(), PlayError> {
         self.s.sound().volume(volume);
         Ok(())
+    }
+    fn set_gain(&mut self, db: f64) -> Result<(), PlayError> {
+        self.s.sound().gain(db);
+        Ok(())
+    }
+    fn meter(&self) -> Option<Meter> {
+        Some(measure)
     }
     fn set_speed(&mut self, speed: f64) -> Result<(), PlayError> {
         self.speed = speed.clamp(0.1, 8.0);
@@ -387,6 +395,21 @@ impl MediaEngine for FfmpegEngine {
     }
 }
 
+fn address(media: &Media) -> Result<CString, PlayError> {
+    let mut uri = media.address()?;
+    if matches!(media.location, Location::File(_)) {
+        uri.splice(0..0, *b"file:"); // "이름:…" 꼴 파일을 다른 방식으로 읽지 않게
+    }
+    CString::new(uri).map_err(|_| PlayError::new(ErrorKind::BadAddress, "쓸 수 없는 글자가 있음"))
+}
+
+fn measure(media: &Media, stop: &AtomicI32) -> Option<Loudness> {
+    let (uri, how) = (address(media).ok()?, CString::new(METER_FILTER).unwrap());
+    let (mut lufs, mut peak) = (0.0, 0.0);
+    let r = unsafe { lpff_measure(uri.as_ptr(), how.as_ptr(), stop, &mut lufs, &mut peak) };
+    (r > 0).then(|| Loudness { lufs, peak: 20.0 * peak.max(1e-6).log10() })
+}
+
 fn work(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>) {
     let mut again = false;
     loop {
@@ -436,13 +459,8 @@ fn work(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>) {
 
 /// 그만두라고 할 때까지. 오류는 그만두라고 해서 난 것이 아닐 때만 돌려준다. true = 다시 열어야 한다
 fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media: &Media) -> Result<bool, PlayError> {
-    let bad = |_| PlayError::new(ErrorKind::BadAddress, "쓸 수 없는 글자가 있음");
     let live = media.is_live();
-    let mut uri = media.address()?;
-    if matches!(media.location, Location::File(_)) {
-        uri.splice(0..0, *b"file:"); // "이름:…" 꼴 파일을 다른 방식으로 읽지 않게
-    }
-    let uri = CString::new(uri).map_err(bad)?;
+    let uri = address(media)?;
     let mut p = std::ptr::null_mut();
     let (want, card) = {
         let g = s.ctl.lock().unwrap();
@@ -1242,7 +1260,7 @@ mod tests {
     /// 소리를 고르게 해도 그림과 맞고, 재생 중에 켜고 끄거나 소리가 비는 곳이 있어도 그렇다
     #[test]
     fn levels_sound_in_step() {
-        let on = |level_sound| EngineOptions { hardware: false, level_sound, subtitle: Default::default(), subtitle_by_app: false };
+        let on = |level_sound| EngineOptions { hardware: false, level_sound, match_loudness: false, subtitle: Default::default(), subtitle_by_app: false };
         let (dir, clip) = blinking("level");
         let holes = dir.join("holes.mkv"); // 1.5~3.5초에는 소리 조각이 아예 없다
         make(&holes, &format!("-i {} -c:v copy -af aselect=not(between(t\\,1.5\\,3.5)) -c:a pcm_s16le", clip.display()));
@@ -1315,6 +1333,27 @@ mod tests {
                 });
             }
         });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 채널 수와 형식이 달라도 들리는 크기대로 잰다
+    #[test]
+    fn measures_loudness() {
+        let dir = std::env::temp_dir().join(format!("lp-ff-meter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tone = "-f lavfi -i aevalsrc=0.1*sin(6283.2*t):s=48000:d=5";
+        for (name, how) in [("모노.wav", ""), ("둘.m4a", "-af pan=stereo|c0=c0|c1=c0 -c:a aac"), ("앞.flac", "-af pan=5.1|FL=c0|FR=c0")] {
+            let f = dir.join(name);
+            make(&f, &format!("{tone} {how}"));
+            let l = measure(&Media::file(&f), &AtomicI32::new(0)).unwrap();
+            assert!((l.lufs + 20.0).abs() < 0.6 && (l.peak + 20.0).abs() < 0.6, "{name}: {l:?}");
+            assert_eq!(measure(&Media::file(&f), &AtomicI32::new(1)), None);
+        }
+        let mute = dir.join("소리 없음.mkv");
+        make(&mute, "-f lavfi -i color=red:s=64x64:d=1 -c:v mpeg4");
+        for f in [mute, dir.join("없는.mkv")] {
+            assert_eq!(measure(&Media::file(&f), &AtomicI32::new(0)), None);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

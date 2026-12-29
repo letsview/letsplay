@@ -18,7 +18,9 @@ pub struct Sound {
     paused: bool,
     /// 첫 그림이 준비되기 전에는 소리를 내지 않는다
     go: bool,
-    gain: f32,
+    volume: f32,
+    /// 영상마다 다른 소리 크기를 맞추는 배수
+    even: f32,
     ramp: f32,
     /// `at` 에 `pos` 를 지나 `pace` 빠르기로 간다. 멈췄으면 늘 pos
     pos: f64,
@@ -40,7 +42,7 @@ const LOST: Duration = Duration::from_millis(700);
 impl Default for Sound {
     fn default() -> Self {
         let t = Instant::now();
-        Self { ring: VecDeque::new(), next: 0.0, rate: 48000.0, channels: 2, device: false, ended: false, last: 0.0, paused: false, go: false, gain: 1.0, ramp: 1.0, pos: 0.0, at: t, pace: 1.0, coming: VecDeque::new(), running: false, filled: t, speed: 1.0, tempo: Tempo::new(48000.0, 2), delay: 0.0 }
+        Self { ring: VecDeque::new(), next: 0.0, rate: 48000.0, channels: 2, device: false, ended: false, last: 0.0, paused: false, go: false, volume: 1.0, even: 1.0, ramp: 1.0, pos: 0.0, at: t, pace: 1.0, coming: VecDeque::new(), running: false, filled: t, speed: 1.0, tempo: Tempo::new(48000.0, 2), delay: 0.0 }
     }
 }
 
@@ -51,7 +53,10 @@ impl Sound {
     }
     /// 0..1 을 귀에 고르게 들리는 크기로(libmpv 와 같은 곡선)
     pub fn volume(&mut self, v: f64) {
-        self.gain = v.clamp(0.0, 1.0).powi(3) as f32;
+        self.volume = v.clamp(0.0, 1.0).powi(3) as f32;
+    }
+    pub fn gain(&mut self, db: f64) {
+        self.even = 10f64.powf(db / 20.0) as f32;
     }
     pub fn speed(&mut self, speed: f64) {
         self.speed = speed;
@@ -209,12 +214,12 @@ impl Sound {
             self.coming.push_back(new);
         }
         // 크기가 확 바뀌면 딱 소리가 난다
-        let step = (self.gain - self.ramp) / (n * self.channels).max(1) as f32;
+        let step = (self.volume * self.even - self.ramp) / (n * self.channels).max(1) as f32;
         for o in &mut out[..n * self.channels] {
             self.ramp += step;
             *o *= self.ramp;
         }
-        self.ramp = self.gain;
+        self.ramp = self.volume * self.even;
         if self.ended {
             self.next += (out.len() / self.channels - n) as f64 / self.rate * self.speed;
         }
