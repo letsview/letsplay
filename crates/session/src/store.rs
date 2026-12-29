@@ -55,6 +55,8 @@ impl Settings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    /// 재생 엔진의 이름. 바꾸는 것은 [`crate::Player::switch`]. 이 빌드에 없는 이름이면 기본 엔진을 쓴다
+    pub engine: String,
     /// 보던 자리부터
     pub resume: bool,
     /// 끝나면 목록의 다음 것
@@ -81,6 +83,7 @@ impl Default for Preferences {
     fn default() -> Self {
         let s = SubtitleStyle::default();
         Self {
+            engine: "mpv".into(),
             resume: true,
             autoplay_next: true,
             skip_seconds: 5.0,
@@ -120,7 +123,7 @@ impl Preferences {
         }
         self
     }
-    pub(crate) fn engine(&self) -> EngineOptions {
+    pub(crate) fn options(&self) -> EngineOptions {
         let subtitle = SubtitleStyle {
             scale: self.subtitle_scale,
             font: self.subtitle_font.clone(),

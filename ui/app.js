@@ -390,13 +390,19 @@ addEventListener("resize", upright);
 field("subtitle_scale").words = (v) => `${Math.round(v * 100)}%`;
 field("subtitle_outline").words = (v) => v ? String(v) : "없음";
 for (const k of ["subtitle_scale", "subtitle_outline"]) field(k).addEventListener("slide", sample);
+/// 지금 엔진이 못 하는 것은 설정에서도 감춘다
+function allowed() {
+  $("set-hw").hidden = !caps.hardware_decoding;
+  $("set-hold").hidden = !caps.speed;
+  $("set").querySelector("ui-tabs").allow($("set-sub"), caps.tracks);
+  $("set").querySelector("ui-tabs").allow($("set-lab"), caps.tracks); // 지금은 세로 자막뿐이다
+}
 let families;
 async function settings() {
   if (dialog() === $("set")) return $("set").close();
   fill();
-  $("set-hw").hidden = !caps.hardware_decoding;
-  $("set").querySelector("ui-tabs").allow($("set-sub"), caps.tracks);
-  $("set").querySelector("ui-tabs").allow($("set-lab"), caps.tracks); // 지금은 세로 자막뿐이다
+  allowed();
+  host.call("engine_list").then((l) => { $("set-engine").hidden = l.length < 2; });
   $("options").close();
   if (!families && caps.tracks) {
     families = (await call("fonts")) ?? [];
@@ -408,7 +414,21 @@ async function settings() {
   const a = await call("about");
   if (a) $("about").replaceChildren(...["버전", a.version, "재생 엔진", a.engine, "설정 위치", a.config, "라이선스", "MIT 또는 Apache-2.0"].map((x) => h("span", {}, x)));
 }
+/// 엔진을 바꾼다. 보던 것은 앱이 이어 열고, 엔진이 모르는 화면 쪽 값은 다시 알려 준다
+async function engine(name) {
+  const r = await call("engine_set", { name });
+  prefs = (await call("preferences_get")) ?? prefs;
+  fill(); // 못 바꿨으면 쓰던 것으로 되돌아간다
+  if (!r) return;
+  caps = r.capabilities;
+  lifted = 0;
+  if (caps.speed) call("player_speed", { speed });
+  if (caps.fit) call("player_fit", { fit: FITS[fit][1] });
+  allowed();
+  draw();
+}
 when("set", "change", async ({ target: el }) => {
+  if (el.name === "engine") return engine(el.value);
   prefs = (await call("preferences_set", { value: { ...prefs, [el.name]: typeof prefs[el.name] === "number" ? Number(el.value) : el.value } })) ?? prefs;
   fill();
   upright();

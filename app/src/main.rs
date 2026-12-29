@@ -11,13 +11,18 @@ use std::sync::{Arc, LazyLock, Mutex};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State as Tauri, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
-fn make_engine(sink: EventSink) -> Result<Box<dyn MediaEngine>, PlayError> {
-    match std::env::var("LETSPLAY_ENGINE").as_deref() {
-        Ok("fake") => Ok(Box::new(fake::FakeEngine::new(sink))),
+/// 이 빌드에 든 엔진. 첫 번째가 기본이다
+const ENGINES: &[&str] = &["mpv", #[cfg(feature = "ffmpeg")] "ffmpeg"];
+
+/// `name` 은 설정에 적힌 것. 환경 변수가 있으면 그쪽을 쓴다
+fn make_engine(name: &str, sink: EventSink) -> Result<Box<dyn MediaEngine>, PlayError> {
+    let forced = std::env::var("LETSPLAY_ENGINE").ok();
+    match forced.as_deref().unwrap_or(if ENGINES.contains(&name) { name } else { ENGINES[0] }) {
+        "fake" => Ok(Box::new(fake::FakeEngine::new(sink))),
         #[cfg(feature = "ffmpeg")]
-        Ok("ffmpeg") => Ok(Box::new(lp_engine_ffmpeg::FfmpegEngine::new(sink)?)),
-        Ok("mpv") | Err(_) => Ok(Box::new(lp_engine_mpv::MpvEngine::new(sink)?)),
-        Ok(other) => Err(PlayError::new(ErrorKind::Engine, format!("이 빌드에 없는 재생 엔진: {other}"))),
+        "ffmpeg" => Ok(Box::new(lp_engine_ffmpeg::FfmpegEngine::new(sink)?)),
+        "mpv" => Ok(Box::new(lp_engine_mpv::MpvEngine::new(sink)?)),
+        other => Err(PlayError::new(ErrorKind::Engine, format!("이 빌드에 없는 재생 엔진: {other}"))),
     }
 }
 
@@ -153,6 +158,27 @@ fn preferences_get(p: P) -> Preferences {
 fn preferences_set(p: P, value: Preferences) -> Result<Preferences, PlayError> {
     p.set_preferences(value)
 }
+/// 고를 수 있는 엔진. 환경 변수로 정해 두었으면 고를 수 없다
+#[tauri::command(async)]
+fn engine_list() -> Vec<&'static str> {
+    if std::env::var_os("LETSPLAY_ENGINE").is_some() { vec![] } else { ENGINES.to_vec() }
+}
+/// 엔진을 바꾸고 보던 것을 이어 연다
+#[tauri::command(async)]
+fn engine_set(w: tauri::WebviewWindow, p: P, name: String) -> Result<Info, PlayError> {
+    let bad = |m: String| PlayError::new(ErrorKind::Engine, m);
+    if !ENGINES.contains(&name.as_str()) {
+        return Err(bad(format!("이 빌드에 없는 재생 엔진: {name}")));
+    }
+    p.switch(&name, |v| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (w2, r) = (w.clone(), renderer(v));
+        w.run_on_main_thread(move || drop(tx.send(platform::attach_video(&w2, r)))).map_err(|e| bad(e.to_string()))?;
+        rx.recv().map_err(|e| bad(e.to_string()))?.map(drop).map_err(bad)
+    })?;
+    let (engine, capabilities) = p.info()?;
+    Ok(Info { engine, capabilities })
+}
 #[tauri::command(async)]
 fn recent_list(p: P) -> Vec<Recent> {
     p.recent(8)
@@ -260,6 +286,13 @@ impl Watching {
     }
 }
 
+fn renderer(v: VideoOutput) -> Box<dyn FrameRenderer> {
+    match v {
+        VideoOutput::Renderer(r) => r,
+        VideoOutput::Frames(f) => Box::new(lp_render_gl::GlFrameRenderer::new(f)),
+    }
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // 오른쪽 버튼 메뉴의 붙여넣기에 필요하다. 설정 파일로는 켤 수 없어 창을 여기서 만든다
     tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?.enable_clipboard_access().build()?;
@@ -284,11 +317,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
     if let Some(v) = player.take_video() {
-        let renderer = match v {
-            VideoOutput::Renderer(r) => r,
-            VideoOutput::Frames(f) => Box::new(lp_render_gl::GlFrameRenderer::new(f)),
-        };
-        match platform::attach_video(&app.get_webview_window("main").ok_or("창이 없음")?, renderer) {
+        match platform::attach_video(&app.get_webview_window("main").ok_or("창이 없음")?, renderer(v)) {
             Ok(n) => {
                 std::thread::spawn(move || loop {
                     let before = n.load(Ordering::Relaxed);
@@ -315,7 +344,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_fit, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, recent_list, recent_open, recent_clear,
+            player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_fit, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, engine_list, engine_set, recent_list, recent_open, recent_clear,
             server_list, server_save, server_remove, server_browse, server_play,
             subtitle_browse, subtitle_add, camera_list, camera_add, camera_remove, camera_play
         ])
@@ -338,4 +367,25 @@ fn main() {
                 app.state::<Player>().save();
             }
         });
+}
+
+#[cfg(all(test, feature = "ffmpeg"))]
+mod tests {
+    use super::*;
+
+    /// 엔진을 바꾸면 한 앱에서 둘을 번갈아 쓴다. libmpv 를 닫은 뒤에도 FFmpeg 이 멀쩡해야 한다
+    #[test]
+    fn engines_share_one_process() {
+        let f = std::env::temp_dir().join(format!("lp-both-{}", std::process::id()));
+        std::fs::write(&f, [7u8; 4096]).unwrap();
+        for _ in 0..2 {
+            drop(lp_engine_mpv::MpvEngine::new(Arc::new(|_| {})).unwrap());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let tx = Mutex::new(tx);
+            let mut e = lp_engine_ffmpeg::FfmpegEngine::new(Arc::new(move |e| drop(tx.lock().unwrap().send(e)))).unwrap();
+            e.open(&Media::file(&f), 0.0).unwrap(); // 무슨 형식인지 모든 것과 견줘 본다
+            while !matches!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), Event::Error(_)) {}
+        }
+        std::fs::remove_file(f).unwrap();
+    }
 }

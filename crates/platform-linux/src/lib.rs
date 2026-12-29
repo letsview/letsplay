@@ -171,16 +171,23 @@ fn free_edges(ui: &gtk::Widget) {
     });
 }
 
+/// 영상을 웹 화면 아래에 건다. 다시 부르면 그리는 쪽만 바꾼다. 화면 스레드에서만 부른다
 pub fn attach(content: &gtk::Box, renderer: Box<dyn FrameRenderer>) -> Result<Arc<AtomicU64>, String> {
-    let ui = content.children().pop().ok_or("웹 화면이 없음")?;
-    watch_drops(&ui);
-    let surface = GtkVideoSurface::install(&ui)?;
-    free_edges(&ui);
-    surface.attach(renderer)?;
-    let n = surface.draw_counter();
     // 창이 사라질 때까지 산다. 그래픽 자원은 창이 닫힐 때(unrealize) 놓는다
-    std::mem::forget(surface);
-    Ok(n)
+    thread_local!(static SURFACE: std::cell::Cell<Option<&'static GtkVideoSurface>> = const { std::cell::Cell::new(None) });
+    let surface = match SURFACE.get() {
+        Some(s) => s,
+        None => {
+            let ui = content.children().pop().ok_or("웹 화면이 없음")?;
+            watch_drops(&ui);
+            let s = &*Box::leak(Box::new(GtkVideoSurface::install(&ui)?));
+            free_edges(&ui);
+            SURFACE.set(Some(s));
+            s
+        }
+    };
+    surface.attach(renderer)?;
+    Ok(surface.draw_counter())
 }
 
 impl GtkVideoSurface {

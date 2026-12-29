@@ -117,6 +117,7 @@ jobs:
         run: |
           chmod +x ./*.AppImage
           for i in 1 2 3; do scripts/smoke.sh "$PWD"/*.AppImage; done
+          LETSPLAY_ENGINE=ffmpeg scripts/smoke.sh "$PWD"/*.AppImage
 
   # 앱은 아직 Windows 에서 영상을 붙이지 못한다 — 중립 계층만 시험하고 libmpv 엔진은 컴파일만 본다
   windows:

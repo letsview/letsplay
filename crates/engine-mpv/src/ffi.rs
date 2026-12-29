@@ -79,10 +79,12 @@ pub struct opengl_fbo {
 
 macro_rules! api {
     ($($f:ident = $sym:literal : fn($($a:ty),*) $(-> $r:ty)?;)*) => {
-        pub struct Api { $(pub $f: unsafe extern "C" fn($($a),*) $(-> $r)?,)* _lib: libloading::Library }
+        /// 한 번 올린 libmpv 는 내리지 않는다. 딸려 온 libavdevice 가 제 주소를 libavformat 에 남겨,
+        /// 내린 뒤 같은 앱의 다른 것(FFmpeg 엔진)이 그 주소를 읽으면 죽는다
+        pub struct Api { $(pub $f: unsafe extern "C" fn($($a),*) $(-> $r)?,)* _lib: std::mem::ManuallyDrop<libloading::Library> }
         impl Api {
             unsafe fn from(lib: libloading::Library) -> Result<Self, String> {
-                Ok(Self { $($f: *lib.get(concat!($sym, "\0").as_bytes()).map_err(|e| e.to_string())?,)* _lib: lib })
+                Ok(Self { $($f: *lib.get(concat!($sym, "\0").as_bytes()).map_err(|e| e.to_string())?,)* _lib: std::mem::ManuallyDrop::new(lib) })
             }
         }
     };

@@ -1,7 +1,7 @@
 use crate::store::{delay, MAX_AUDIO_DELAY, MAX_SUBTITLE_DELAY};
 use crate::{AppPaths, History, Preferences, Recent, Settings};
 use lp_core::*;
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -75,11 +75,22 @@ type Notify = Arc<dyn Fn(Update) + Send + Sync>;
 /// 엔진 하나와 재생 목록. 여러 스레드에서 불러도 된다
 pub struct Player {
     inner: Arc<Mutex<Inner>>,
+    make: Box<Make>,
+    events: Mutex<Sender<(u64, Event)>>,
+    /// 엔진은 한 번에 한 곳에서만 바꾼다
+    changing: Mutex<()>,
     source: Arc<dyn Source>,
 }
 
+/// 이름으로 엔진을 만든다
+pub type Make = dyn Fn(&str, EventSink) -> Result<Box<dyn MediaEngine>, PlayError> + Send + Sync;
+
 struct Inner {
     engine: Result<Box<dyn MediaEngine>, PlayError>,
+    /// 엔진을 바꿀 때마다 오른다. 앞 엔진이 남긴 알림을 가려낸다
+    engine_no: u64,
+    /// 엔진이 마지막으로 알린 상태
+    state: State,
     notify: Notify,
     paths: AppPaths,
     settings: Settings,
@@ -165,24 +176,15 @@ impl Live {
 
 impl Player {
     /// 엔진을 못 만들어도 켜진다. 그 이유는 명령을 부를 때 돌려준다
-    pub fn new(paths: AppPaths, make: impl FnOnce(EventSink) -> Result<Box<dyn MediaEngine>, PlayError>, source: Arc<dyn Source>, notify: Notify) -> Self {
+    pub fn new(paths: AppPaths, make: impl Fn(&str, EventSink) -> Result<Box<dyn MediaEngine>, PlayError> + Send + Sync + 'static, source: Arc<dyn Source>, notify: Notify) -> Self {
         // 엔진의 스레드에서 바로 다음 영상을 열면 서로 기다릴 수 있어, 받아 적기만 하고 따로 처리한다
         let (tx, rx) = channel();
-        let tx = Mutex::new(tx);
-        let mut engine = make(Arc::new(move |e| {
-            let _ = tx.lock().unwrap().send(e);
-        }));
         let settings = Settings::load(&paths);
-        if let Ok(e) = &mut engine {
-            if e.capabilities().audio {
-                let _ = e.set_volume(settings.volume);
-            }
-            if let Err(e) = e.configure(&settings.preferences.engine()) {
-                eprintln!("설정을 적용하지 못함: {e}");
-            }
-        }
+        let engine = ready(&make, &settings.preferences.engine, sink(&tx, 0), &settings);
         let inner = Arc::new_cyclic(|me| Mutex::new(Inner {
             engine,
+            engine_no: 0,
+            state: State::Idle,
             notify,
             history: History::load(&paths),
             paths,
@@ -208,7 +210,36 @@ impl Player {
         }));
         let weak = Arc::downgrade(&inner);
         std::thread::Builder::new().name("player".into()).spawn(move || pump(rx, weak)).expect("스레드를 만들지 못함");
-        Self { inner, source }
+        Self { inner, make: Box::new(make), events: Mutex::new(tx), changing: Mutex::new(()), source }
+    }
+
+    /// 엔진을 바꾸고 보던 것을 보던 자리부터 이어 연다. 새 엔진을 못 만들면 쓰던 것을 그대로 둔다.
+    /// `show` 는 새 엔진의 영상을 화면에 붙인다 — 화면 스레드를 기다려도 되게 잠그지 않은 채로 부른다
+    pub fn switch(&self, name: &str, show: impl FnOnce(VideoOutput) -> Result<(), PlayError>) -> Result<(), PlayError> {
+        let _one = self.changing.lock().unwrap();
+        let (no, settings) = {
+            let g = self.lock();
+            (g.engine_no + 1, g.settings.clone())
+        };
+        let mut new = ready(&*self.make, name, sink(&self.events.lock().unwrap(), no), &settings)?;
+        let video = new.take_video();
+        let mut g = self.lock();
+        g.remember();
+        let at = if g.seeks() { g.lost.as_ref().map_or(g.position, |l| l.at) } else { g.remembered() };
+        let state = std::mem::replace(&mut g.state, State::Idle);
+        g.engine_no = no;
+        (g.lost, g.turn) = (None, g.turn + 1); // 찾던 자막이 새 엔진에 끼어들지 않게
+        let old = std::mem::replace(&mut g.engine, Ok(new));
+        g.settings.preferences.engine = name.into();
+        g.save();
+        (g.notify)(Update::Engine(Event::Tracks(vec![])));
+        drop(g);
+        drop(old); // 잠그지 않은 채로 닫는다
+        if let Some(Err(e)) = video.map(show) {
+            self.disable(e.clone());
+            return Err(e);
+        }
+        self.lock().carry_on(state, at)
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -378,11 +409,12 @@ impl Player {
     }
     /// 바로 적용하고 저장한다. 실제로 쓴 값을 돌려준다
     pub fn set_preferences(&self, p: Preferences) -> Result<Preferences, PlayError> {
-        let (mut g, p) = (self.lock(), p.sane());
+        let (mut g, mut p) = (self.lock(), p.sane());
+        p.engine = g.settings.preferences.engine.clone();
         g.settings.preferences = p.clone();
         g.save();
         if let Ok(e) = g.engine() {
-            e.configure(&p.engine())?;
+            e.configure(&p.options())?;
         }
         Ok(p)
     }
@@ -435,7 +467,53 @@ impl Player {
     }
 }
 
+fn sink(tx: &Sender<(u64, Event)>, no: u64) -> EventSink {
+    let tx = Mutex::new(tx.clone());
+    Arc::new(move |e| {
+        let _ = tx.lock().unwrap().send((no, e));
+    })
+}
+/// 만들고 설정을 입힌다
+fn ready(make: &Make, name: &str, sink: EventSink, settings: &Settings) -> Result<Box<dyn MediaEngine>, PlayError> {
+    let mut e = make(name, sink)?;
+    if e.capabilities().audio {
+        let _ = e.set_volume(settings.volume);
+    }
+    if let Err(e) = e.configure(&settings.preferences.options()) {
+        eprintln!("설정을 적용하지 못함: {e}");
+    }
+    Ok(e)
+}
+
 impl Inner {
+    fn seeks(&self) -> bool {
+        self.engine.as_ref().is_ok_and(|e| e.capabilities().seek)
+    }
+    /// 지금 것을 전에 어디까지 봤나
+    fn remembered(&self) -> f64 {
+        self.current.map_or(0.0, |i| self.history.resume(&self.list[i]))
+    }
+    /// 엔진을 바꾼 뒤, 보던 것을 앞의 상태로 다시 연다
+    fn carry_on(&mut self, state: State, at: f64) -> Result<(), PlayError> {
+        let Some(m) = self.current.map(|i| self.list[i].clone()) else { return Ok(()) };
+        if self.live.as_ref().is_some_and(|l| l.paused) || state == State::Idle {
+            return Ok(()); // 멈춘 실시간은 다시 볼 때 연다
+        }
+        let (audio, sub) = (self.settings.audio_delay, self.subtitle_delay);
+        let ended = state == State::Ended;
+        let at = if ended || self.live.is_some() { 0.0 } else { at };
+        (self.switching, self.played, self.position, self.chose, self.state) = (true, false, at, false, State::Opening);
+        let e = self.engine()?;
+        if e.capabilities().delay {
+            e.set_delay(TrackKind::Subtitle, sub)?;
+            e.set_delay(TrackKind::Audio, audio)?;
+        }
+        e.open(&m, at)?;
+        if ended || state == State::Paused {
+            e.set_paused(true)?;
+        }
+        Ok(())
+    }
     fn engine(&mut self) -> Result<&mut Box<dyn MediaEngine>, PlayError> {
         self.engine.as_mut().map_err(|e| e.clone())
     }
@@ -446,7 +524,7 @@ impl Inner {
         let m = self.list.get(index).cloned().ok_or(PlayError::new(ErrorKind::Open, "목록에 없음"))?;
         let start = if self.settings.preferences.resume { self.history.resume(&m) } else { 0.0 };
         self.current = Some(index);
-        (self.switching, self.played, self.position, self.duration) = (true, false, start, None);
+        (self.switching, self.played, self.position, self.duration, self.state) = (true, false, start, None, State::Opening);
         self.lost = None;
         self.live = m.is_live().then(|| Live::new(self.pace));
         self.subtitle_delay = self.history.subtitle_delay(&m);
@@ -562,7 +640,7 @@ impl Inner {
             Event::Error(e) => (self.played || self.lost.is_some()) && matches!(e.kind, ErrorKind::Open | ErrorKind::Format),
             _ => false,
         };
-        if !remote || !cut {
+        if !remote || !cut || !self.seeks() {
             return false;
         }
         self.remember();
@@ -635,7 +713,9 @@ impl Inner {
         }
         if let (Some(i), true) = (self.current, self.played) {
             let m = self.list[i].clone();
-            self.history.record(&m, self.position, self.duration, self.subtitle_delay, self.subtitles.last());
+            // 늘 처음부터 재생하는 엔진이 전에 보던 자리를 지우지 않게
+            let at = if self.seeks() { self.position } else { self.remembered() };
+            self.history.record(&m, at, self.duration, self.subtitle_delay, self.subtitles.last());
         }
     }
     fn save(&mut self) {
@@ -648,12 +728,18 @@ impl Inner {
         }
     }
 
-    fn event(&mut self, e: Event) {
+    fn event(&mut self, no: u64, e: Event) {
+        if no != self.engine_no {
+            return;
+        }
         if e == Event::State(State::Opening) {
             self.switching = false;
         }
         if self.switching {
             return; // 앞 영상의 것 — 새 영상의 자리로 적거나 목록을 넘기면 안 된다
+        }
+        if let Event::State(s) = &e {
+            self.state = *s;
         }
         if let Some(l) = &mut self.live {
             match &e {
@@ -699,7 +785,7 @@ impl Inner {
         let (failed, ended) = (matches!(e, Event::Error(_)), e == Event::State(State::Ended));
         let settled = matches!(e, Event::State(State::Paused | State::Idle));
         (self.notify)(Update::Engine(e));
-        if attach {
+        if attach && self.engine().is_ok_and(|e| e.capabilities().external_subtitles) {
             let (far, near): (Vec<_>, Vec<_>) = std::mem::take(&mut self.subtitles).into_iter().partition(|m| m.origin.is_some());
             for m in near {
                 let parts = languages(&*self.source, &m);
@@ -727,14 +813,14 @@ impl Inner {
 }
 
 /// 엔진의 알림을 차례로 처리하고, 재생 중에는 가끔 저장한다
-fn pump(rx: Receiver<Event>, inner: std::sync::Weak<Mutex<Inner>>) {
+fn pump(rx: Receiver<(u64, Event)>, inner: std::sync::Weak<Mutex<Inner>>) {
     let mut wait = SAVE_EVERY;
     loop {
         let e = rx.recv_timeout(wait);
         let Some(inner) = inner.upgrade() else { return };
         let mut g = inner.lock().unwrap();
         match e {
-            Ok(e) => g.event(e),
+            Ok((no, e)) => g.event(no, e),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -755,7 +841,7 @@ mod tests {
     fn player(paths: &AppPaths) -> (Player, Receiver<Update>) {
         let (tx, rx) = channel();
         let tx = Mutex::new(tx);
-        let p = Player::new(paths.clone(), |s| Ok(Box::new(fake::FakeEngine::new(s))), Arc::new(Nas), Arc::new(move |u| drop(tx.lock().unwrap().send(u))));
+        let p = Player::new(paths.clone(), |_, s| Ok(Box::new(fake::FakeEngine::new(s))), Arc::new(Nas), Arc::new(move |u| drop(tx.lock().unwrap().send(u))));
         (p, rx)
     }
     /// 서버의 영상이 끝까지 가지 않고 끊기면 보던 자리부터 다시 열고, 다음 것으로 넘기지 않는다
@@ -1113,9 +1199,45 @@ mod tests {
         wait(&rx, "다시 켬", |u| delays(u) == Some((0.3, -0.15)));
     }
 
+    /// 엔진을 바꿔도 보던 자리와 상태가 남고, 앞 엔진의 알림은 섞이지 않는다
+    #[test]
+    fn switches_the_engine_in_place() {
+        let paths = temp_paths("switch");
+        let (tx, rx) = channel();
+        let (tx, sinks) = (Mutex::new(tx), Arc::new(Mutex::new(vec![])));
+        let kept = sinks.clone();
+        let make = move |n: &str, s: EventSink| -> Result<Box<dyn MediaEngine>, PlayError> {
+            if n == "없음" {
+                return Err(PlayError::new(ErrorKind::Engine, "없음"));
+            }
+            kept.lock().unwrap().push(s.clone());
+            Ok(Box::new(fake::FakeEngine::new(s)))
+        };
+        let p = Player::new(paths.clone(), make, Arc::new(Nas), Arc::new(move |u| drop(tx.lock().unwrap().send(u))));
+        p.open(vec![Media::file("/가.mp4")]).unwrap();
+        wait(&rx, "재생", state(State::Playing));
+        p.seek(1.0).unwrap();
+        wait(&rx, "옮김", |u| matches!(u, Update::Engine(Event::Position(p)) if *p >= 1.0));
+        p.pause(true).unwrap();
+        wait(&rx, "멈춤", state(State::Paused));
+
+        assert!(p.switch("없음", |_| Ok(())).is_err());
+        assert_eq!(p.preferences().engine, "mpv", "못 바꿨는데 바꿨다고 적음");
+        p.switch("다른 것", |_| Ok(())).unwrap();
+        wait(&rx, "다시 엶", state(State::Opening));
+        wait(&rx, "멈춘 채로", state(State::Paused));
+        assert!(p.lock().position >= 1.0, "보던 자리를 잃음");
+        sinks.lock().unwrap()[0](Event::Position(77.0));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(p.lock().position < 77.0, "앞 엔진의 알림이 섞임");
+        // 다른 설정을 바꿔도 엔진은 그대로고, 다시 켜도 남는다
+        p.set_preferences(Preferences::default()).unwrap();
+        assert_eq!(Settings::load(&paths).preferences.engine, "다른 것");
+    }
+
     #[test]
     fn works_without_an_engine() {
-        let p = Player::new(temp_paths("none"), |_| Err(PlayError::new(ErrorKind::Engine, "없음")), Arc::new(Nas), Arc::new(|_| {}));
+        let p = Player::new(temp_paths("none"), |_, _| Err(PlayError::new(ErrorKind::Engine, "없음")), Arc::new(Nas), Arc::new(|_| {}));
         assert_eq!(p.open(vec![Media::file("a")]).unwrap_err().kind, ErrorKind::Engine);
         assert!(p.info().is_err() && p.take_video().is_none());
         p.save();
