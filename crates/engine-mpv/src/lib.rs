@@ -134,6 +134,7 @@ pub struct MpvEngine {
     address: Option<Vec<u8>>,
     /// 사용자가 고른 배속. 실시간에는 쓰지 않는다
     speed: f64,
+    level: bool,
     /// 모양이 정해진 자막을 다루는 이 mpv 의 원래 방식
     ass_override: String,
     /// 영상에 적힌 비율을 따르게 하는 이 mpv 의 값
@@ -220,7 +221,7 @@ impl MpvEngine {
         let own_ratio = mpv.get("video-aspect-override").unwrap_or("-1".into());
         let m = mpv.clone();
         let events = std::thread::Builder::new().name("mpv-events".into()).spawn(move || Pump::new(m, sink).run()).map_err(|e| engine(e.to_string()))?;
-        Ok(Self { address: None, speed: 1.0, ass_override, own_ratio, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
+        Ok(Self { address: None, speed: 1.0, level: false, ass_override, own_ratio, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
     }
 }
 
@@ -230,6 +231,17 @@ fn ca_file() -> Option<&'static str> {
         return None;
     }
     ["/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"].into_iter().find(|p| std::path::Path::new(p).exists())
+}
+
+impl MpvEngine {
+    /// 같은 값이면 mpv 가 소리를 다시 여느라 끊기지 않게 그대로 둔다
+    fn level_sound(&self) -> Result<(), PlayError> {
+        let on = self.level && !self.mpv.live.load(Ordering::SeqCst);
+        if self.mpv.get("af").is_some_and(|f| f.is_empty() != on) {
+            return Ok(());
+        }
+        self.mpv.set("af", &if on { format!("lavfi=[{LEVEL_FILTER}]") } else { String::new() })
+    }
 }
 
 impl Drop for MpvEngine {
@@ -248,7 +260,7 @@ impl MediaEngine for MpvEngine {
         "mpv"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { audio: true, seek: true, speed: true, fit: true, tracks: true, external_subtitles: true, delay: true, hardware_decoding: true }
+        Capabilities { audio: true, seek: true, speed: true, fit: true, tracks: true, external_subtitles: true, delay: true, hardware_decoding: true, level_sound: true }
     }
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
@@ -264,6 +276,7 @@ impl MediaEngine for MpvEngine {
         } else {
             self.normal.iter().try_for_each(|(k, v)| m.set(k, v))?;
         }
+        self.level_sound()?;
         // 끊긴 것에 다시 붙을 때는 마지막 그림을 그대로 둔다
         let here = media.address()?;
         if !((media.is_live() || start > 0.0) && self.address.as_ref() == Some(&here)) {
@@ -319,6 +332,8 @@ impl MediaEngine for MpvEngine {
     fn configure(&mut self, o: &EngineOptions) -> Result<(), PlayError> {
         self.mpv.hardware.store(o.hardware, Ordering::SeqCst);
         self.mpv.choose_decoder()?;
+        self.level = o.level_sound;
+        self.level_sound()?;
         let (m, s) = (&self.mpv, &o.subtitle);
         m.set("sub-scale", &format!("{:.3}", s.scale))?;
         m.set("sub-font", if s.font.is_empty() { "sans-serif" } else { &s.font })?;
@@ -672,7 +687,7 @@ mod tests {
         let (wav, srt) = (dir.join("a.wav"), dir.join("b.srt"));
         std::fs::write(&wav, silent_wav(4)).unwrap();
         std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:01,500\n<i>첫째</i>\n둘째 줄\n\n2\n00:00:02,000 --> 00:00:09,000\n셋째\n").unwrap();
-        e.configure(&EngineOptions { hardware: false, subtitle: Default::default(), subtitle_by_app: true }).unwrap();
+        e.configure(&EngineOptions { hardware: false, level_sound: false, subtitle: Default::default(), subtitle_by_app: true }).unwrap();
         e.open(&Media::file(&wav), 0.0).unwrap();
         while !matches!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), Event::State(State::Playing)) {}
         e.add_subtitle(&Media::file(&srt), true).unwrap();
@@ -682,9 +697,42 @@ mod tests {
         wait("셋째");
         e.select_track(TrackKind::Subtitle, None).unwrap();
         wait("");
-        e.configure(&EngineOptions { hardware: false, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
+        e.configure(&EngineOptions { hardware: false, level_sound: false, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
         assert_eq!(e.mpv.get("sub-visibility").as_deref(), Some("yes"));
         drop(e); // Windows 는 열려 있는 파일을 지우지 못한다
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 작은 소리와 큰 소리의 차이가 줄고, 실시간에는 쓰지 않는다
+    #[test]
+    fn levels_sound() {
+        let dir = std::env::temp_dir().join(format!("lp-level-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("a.wav");
+        let mut b = silent_wav(9);
+        for (i, s) in b[44..].chunks_mut(2).enumerate() {
+            let size = if i / 8000 % 6 < 3 { 0.02 } else { 0.9 }; // 3초씩 작게·크게
+            s.copy_from_slice(&((((i as f64 * 0.35).sin() * size) * 32767.0) as i16).to_le_bytes());
+        }
+        std::fs::write(&wav, b).unwrap();
+        let ratio = |level_sound| {
+            let out = dir.join(format!("{level_sound}.raw"));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let tx = std::sync::Mutex::new(tx);
+            let extra = [("ao", "pcm"), ("ao-pcm-waveheader", "no"), ("ao-pcm-file", out.to_str().unwrap()), ("audio-format", "s16"), ("audio-samplerate", "8000"), ("audio-channels", "mono")];
+            let mut e = MpvEngine::with_options(std::sync::Arc::new(move |v| drop(tx.lock().unwrap().send(v))), &extra).unwrap();
+            e.configure(&EngineOptions { hardware: false, level_sound, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
+            e.open(&Media::file(&wav), 0.0).unwrap();
+            while rx.recv_timeout(std::time::Duration::from_secs(15)).unwrap() != Event::State(State::Ended) {}
+            e.open(&Media::parse("rtsp://127.0.0.1:9/x").unwrap(), 0.0).unwrap();
+            assert_eq!(e.mpv.get("af").as_deref(), Some(""));
+            drop(e);
+            let b = std::fs::read(out).unwrap();
+            let peak = |from: usize| b[from * 16000..][..8000].chunks(2).map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs()).max().unwrap() as f64;
+            peak(4) / peak(1).min(peak(7))
+        };
+        let (plain, level) = (ratio(false), ratio(true));
+        assert!(plain > 30.0 && level < 6.0, "그대로 {plain:.1}배, 고르게 {level:.1}배");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -694,7 +742,7 @@ mod tests {
         let mut e = MpvEngine::new(std::sync::Arc::new(|_| {})).unwrap();
         let mut now = |hardware, nvidia| {
             e.mpv.nvidia.store(nvidia, Ordering::SeqCst);
-            e.configure(&EngineOptions { hardware, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
+            e.configure(&EngineOptions { hardware, level_sound: false, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
             e.mpv.get("hwdec").unwrap()
         };
         assert_eq!([now(true, false), now(true, true), now(false, true)], ["auto-safe", "nvdec-copy", "no"]);

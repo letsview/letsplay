@@ -65,6 +65,7 @@
     <ui-row label="← → 로 이동하는 간격"><ui-select name="skip_seconds"><ui-option value="5">5초</ui-option><ui-option value="10">10초</ui-option><ui-option value="30">30초</ui-option></ui-select></ui-row>
     <ui-row id="set-engine" label="재생 엔진" note="영상이 잘 나오지 않으면 다른 것으로 바꿔 보세요" hidden><ui-select name="engine"><ui-option value="mpv">libmpv (기본)</ui-option><ui-option value="ffmpeg">FFmpeg</ui-option></ui-select></ui-row>
     <ui-row id="set-hold" label="화면을 누르고 있으면 2배속" note="0.5초 넘게 누르면 빨라지고, 떼면 원래 속도로 돌아옵니다"><ui-switch name="hold_fast"></ui-switch></ui-row>
+    <ui-row id="set-level" label="작은 소리는 키우고 큰 소리는 줄이기" note="대사가 작고 효과음이 큰 영상에 좋습니다. 카메라에는 쓰지 않습니다"><ui-switch name="level_sound"></ui-switch></ui-row>
     <ui-row id="set-hw" label="그래픽 카드로 디코딩" note="영상이 깨지거나 색이 이상하면 끄세요"><ui-switch name="hardware"></ui-switch></ui-row>
   </ui-tab>
   <ui-tab id="set-sub" name="자막" icon="captions">

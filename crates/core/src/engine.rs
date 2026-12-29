@@ -67,6 +67,8 @@ pub enum Fit {
 pub struct EngineOptions {
     /// 그래픽 카드로 디코딩(되는 것만)
     pub hardware: bool,
+    /// 작은 소리는 키우고 큰 소리는 줄인다. 앞을 미리 들어야 해서 실시간에는 쓰지 않는다
+    pub level_sound: bool,
     pub subtitle: SubtitleStyle,
     /// 글자 자막은 엔진이 그리지 않는다. 화면이 [`Event::Subtitle`] 을 받아 그린다. 그림 자막은 그대로 엔진이 그린다
     pub subtitle_by_app: bool,
@@ -95,6 +97,10 @@ impl Default for SubtitleStyle {
     }
 }
 
+/// 소리를 고르게 하는 FFmpeg 필터. 엔진이 달라도 같은 소리가 나게 여기 둔다.
+/// f(토막 ms)·g(앞뒤로 보는 토막 수): 앞으로 1.3초쯤 듣고 정한다. r: 목표 크기, m: 가장 많이 키우는 배수, p: 넘지 않을 크기
+pub const LEVEL_FILTER: &str = "dynaudnorm=f=250:g=11:r=0.15:m=15:p=0.9";
+
 fn unsupported(what: &str) -> PlayError {
     PlayError::new(crate::ErrorKind::Unsupported, format!("이 재생 엔진은 지원하지 않음: {what}"))
 }
@@ -110,6 +116,7 @@ pub struct Capabilities {
     pub external_subtitles: bool,
     pub delay: bool,
     pub hardware_decoding: bool,
+    pub level_sound: bool,
 }
 
 /// 엔진의 아무 스레드에서나 불린다. 막지 말 것

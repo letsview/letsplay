@@ -33,7 +33,9 @@ extern "C" {
     fn lpff_shape(s: *mut c_void, out: *mut Shape) -> i64;
     fn lpff_copy(s: *mut c_void, shape: *const Shape, buf: *mut u8) -> c_int;
     fn lpff_sound_format(s: *mut c_void, rate: c_int, channels: c_int);
-    fn lpff_sound(s: *mut c_void, out: *mut *mut f32, pts: *mut f64) -> c_int;
+    fn lpff_level_end(s: *mut c_void);
+    fn lpff_level_held(s: *mut c_void) -> f64;
+    fn lpff_sound(s: *mut c_void, level: *const c_char, out: *mut *mut f32, pts: *mut f64) -> c_int;
     fn lpff_error(code: c_int, buf: *mut c_char, n: c_int);
     fn lpff_is_auth_error(code: c_int) -> c_int;
     fn lpff_is_format_error(code: c_int) -> c_int;
@@ -152,6 +154,8 @@ struct Ctl {
     fit: Option<Fit>,
     /// 그래픽 카드로 풀지 않는다
     by_cpu: bool,
+    /// 소리를 고르게 한다
+    level: bool,
 }
 impl Ctl {
     fn queue(&mut self, audio: bool) -> &mut VecDeque<Packet> {
@@ -271,7 +275,7 @@ impl MediaEngine for FfmpegEngine {
         "ffmpeg"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { audio: true, seek: true, speed: true, tracks: true, external_subtitles: true, delay: true, fit: true, hardware_decoding: true, ..Default::default() }
+        Capabilities { audio: true, seek: true, speed: true, tracks: true, external_subtitles: true, delay: true, fit: true, hardware_decoding: true, level_sound: true }
     }
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
@@ -360,6 +364,7 @@ impl MediaEngine for FfmpegEngine {
     }
     fn configure(&mut self, o: &EngineOptions) -> Result<(), PlayError> {
         self.tell(false, |c| {
+            c.level = o.level_sound;
             // 보고 있던 것은 지금 자리에서 다시 연다
             if std::mem::replace(&mut c.by_cpu, !o.hardware) == o.hardware && !c.live && c.tracks.iter().any(|t| t.kind == TrackKind::Video) {
                 c.from = self.s.sound().now();
@@ -607,10 +612,11 @@ fn read(s: &Shared, d: &Decoder, video: bool, audio: bool) {
 
 /// 소리를 풀어 장치로 갈 줄에 넣는다
 fn listen(s: &Shared, d: &Decoder, live: bool) {
+    let filter = CString::new(LEVEL_FILTER).unwrap();
     let mut turn = 0;
     let mut ended = false;
     loop {
-        let k = {
+        let (level, k) = {
             let mut g = s.ctl.lock().unwrap();
             loop {
                 if s.stopped() {
@@ -632,28 +638,36 @@ fn listen(s: &Shared, d: &Decoder, live: bool) {
                     g = if g.paused { s.wake.wait(g).unwrap() } else { s.wake.wait_timeout(g, Duration::from_millis(if ended { 200 } else { 50 })).unwrap().0 };
                     continue;
                 }
+                let level = g.level && !live;
                 if let Some(k) = g.audio.pop_front() {
                     g.bytes -= k.size;
                     s.wake.notify_all();
-                    break Some(k);
+                    break (level, Some(Some(k)));
                 }
                 if g.end.is_some() {
                     ended = true;
-                    break None;
+                    break (level, Some(None));
                 }
                 // 영상만 한참 앞서 읽혔으면 이 부분에는 소리가 없는 것이다. 시계가 서 있지 않게 채운다
+                let held = unsafe { lpff_level_held(d.0) };
                 let mut a = s.sound();
-                if !live && g.reached > a.end() + 2.0 {
+                if !live && g.reached > a.end() + held + 2.0 {
+                    if held > 0.0 {
+                        break (level, None); // 고르기가 붙들고 있는 것이 먼저다
+                    }
                     a.silence(0.1);
                 }
                 drop(a);
                 g = s.wake.wait_timeout(g, Duration::from_millis(100)).unwrap().0;
             }
         };
-        d.send(true, k.as_ref());
+        match &k {
+            Some(k) => d.send(true, k.as_ref()),
+            None => unsafe { lpff_level_end(d.0) },
+        }
         loop {
             let (mut p, mut pts) = (std::ptr::null_mut(), 0.0);
-            let n = unsafe { lpff_sound(d.0, &mut p, &mut pts) };
+            let n = unsafe { lpff_sound(d.0, if level { filter.as_ptr() } else { std::ptr::null() }, &mut p, &mut pts) };
             if n <= 0 {
                 break;
             }
@@ -1222,6 +1236,85 @@ mod tests {
         assert!(s.beeps().is_empty());
         s.e.set_volume(1.0).unwrap();
 
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 소리를 고르게 해도 그림과 맞고, 재생 중에 켜고 끄거나 소리가 비는 곳이 있어도 그렇다
+    #[test]
+    fn levels_sound_in_step() {
+        let on = |level_sound| EngineOptions { hardware: false, level_sound, subtitle: Default::default(), subtitle_by_app: false };
+        let (dir, clip) = blinking("level");
+        let holes = dir.join("holes.mkv"); // 1.5~3.5초에는 소리 조각이 아예 없다
+        make(&holes, &format!("-i {} -c:v copy -af aselect=not(between(t\\,1.5\\,3.5)) -c:a pcm_s16le", clip.display()));
+        // 3초씩 작게·크게
+        let uneven = dir.join("uneven.wav");
+        make(&uneven, "-f lavfi -i aevalsrc=if(lt(mod(t\\,6)\\,3)\\,0.02\\,0.9)*sin(2764*t):s=44100:d=9");
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                let mut s = Stage::new();
+                s.e.configure(&on(true)).unwrap();
+                s.e.open(&Media::file(&clip), 0.0).unwrap();
+                s.wait("2.3초", |e| matches!(e, Event::Position(p) if *p > 2.3));
+                s.in_step(2);
+                s.clear();
+                s.e.seek(3.5).unwrap();
+                s.wait("끝", |e| *e == Event::State(State::Ended));
+                s.in_step(1);
+            });
+            t.spawn(|| {
+                let mut s = Stage::new();
+                s.e.open(&Media::file(&clip), 0.0).unwrap();
+                for (to, level) in [(0.7, true), (1.7, false), (2.7, true)] {
+                    s.wait("켜고 끌 때", |e| matches!(e, Event::Position(p) if *p > to));
+                    s.e.configure(&on(level)).unwrap();
+                }
+                s.wait("끝", |e| *e == Event::State(State::Ended));
+                s.in_step(4);
+                assert_eq!(s.beeps().len(), 4, "소리가 빠지거나 겹침");
+            });
+            t.spawn(|| {
+                let mut s = Stage::new();
+                s.e.configure(&on(true)).unwrap();
+                s.e.open(&Media::file(&holes), 0.0).unwrap();
+                s.wait("끝", |e| *e == Event::State(State::Ended));
+                let (f, b) = (s.flashes(), s.beeps());
+                assert_eq!((f.len(), b.len()), (4, 2));
+                for b in b {
+                    let d = f.iter().map(|f| if *f > b { *f - b } else { b - *f }).min().unwrap();
+                    assert!(d < Duration::from_millis(60), "소리가 비는 곳 뒤로 {d:?} 어긋남");
+                }
+            });
+            // 느리게 오는 것: 소리가 비는 곳에 닿으면 붙들고 있던 소리부터 낸다
+            #[cfg(unix)]
+            t.spawn(|| {
+                let pipe = dir.join("slow");
+                assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+                let mut from = std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-re", "-i"]).arg(&holes).args(["-c", "copy", "-max_interleave_delta", "50000", "-flush_packets", "1", "-cluster_time_limit", "100", "-f", "matroska"]).arg(&pipe).spawn().unwrap();
+                let mut s = Stage::new();
+                s.e.configure(&on(true)).unwrap();
+                s.e.open(&Media::file(&pipe), 0.0).unwrap();
+                s.wait("3.5초", |e| matches!(e, Event::Position(p) if *p > 3.5));
+                s.wait("끝", |e| *e == Event::State(State::Ended));
+                assert!(from.wait().unwrap().success());
+                assert_eq!(s.beeps().len(), 2, "비는 곳 앞의 소리를 잃음");
+            });
+            for level in [false, true] {
+                let (uneven, on) = (&uneven, &on);
+                t.spawn(move || {
+                    let mut s = Stage::new();
+                    s.e.configure(&on(level)).unwrap();
+                    s.e.set_speed(2.0).unwrap();
+                    s.e.open(&Media::file(uneven), 0.0).unwrap();
+                    s.wait("끝", |e| *e == Event::State(State::Ended));
+                    let g = s.speaker.0.lock().unwrap();
+                    let first = g.iter().position(|x| x.1 > 0.01).unwrap();
+                    let mid = |a: usize| { let mut v: Vec<f32> = g[first + a..first + a + 400].iter().map(|x| x.1).collect(); v.sort_by(f32::total_cmp); v[200] };
+                    let [quiet, loud, again] = [mid(300), mid(2000), mid(3700)]; // 소리의 0.6초, 4초, 7.4초
+                    let ratio = loud / quiet.min(again);
+                    assert!(if level { ratio < 6.0 } else { ratio > 30.0 }, "고르기 {level}: 작은 {quiet}, 큰 {loud}, 다시 작은 {again}");
+                });
+            }
+        });
         std::fs::remove_dir_all(dir).unwrap();
     }
 

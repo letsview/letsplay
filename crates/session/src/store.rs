@@ -66,6 +66,8 @@ pub struct Preferences {
     /// 화면을 누르고 있는 동안 2배속
     pub hold_fast: bool,
     pub hardware: bool,
+    /// 작은 소리는 키우고 큰 소리는 줄인다
+    pub level_sound: bool,
     pub subtitle_scale: f64,
     pub subtitle_font: String,
     pub subtitle_bold: bool,
@@ -89,6 +91,7 @@ impl Default for Preferences {
             skip_seconds: 5.0,
             hold_fast: true,
             hardware: true,
+            level_sound: false,
             subtitle_scale: s.scale,
             subtitle_font: s.font,
             subtitle_bold: s.bold,
@@ -134,7 +137,7 @@ impl Preferences {
             background: self.subtitle_background,
             force: self.subtitle_force,
         };
-        EngineOptions { hardware: self.hardware, subtitle, subtitle_by_app: self.subtitle_place != "bottom" }
+        EngineOptions { hardware: self.hardware, level_sound: self.level_sound, subtitle, subtitle_by_app: self.subtitle_place != "bottom" }
     }
 }
 

@@ -406,6 +406,7 @@ for (const k of ["subtitle_scale", "subtitle_outline"]) field(k).addEventListene
 function allowed() {
   $("set-hw").hidden = !caps.hardware_decoding;
   $("set-hold").hidden = !caps.speed;
+  $("set-level").hidden = !caps.level_sound;
   $("set").querySelector("ui-tabs").allow($("set-sub"), caps.tracks);
   $("set").querySelector("ui-tabs").allow($("set-lab"), caps.tracks); // 지금은 세로 자막뿐이다
 }

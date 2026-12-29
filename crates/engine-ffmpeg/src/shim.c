@@ -39,6 +39,11 @@ typedef struct {
     struct SwrContext *swr;
     int in_rate, in_fmt, in_ch, rate, ch, room;
     float *out;
+    AVFilterGraph *level; // 소리 고르기. 앞을 미리 듣느라 1초 남짓을 붙들고 있다
+    AVFilterContext *l_in, *l_out;
+    AVFrame *l_wait;      // 앞의 것이 다 나온 뒤에 넣을 소리
+    int l_end;
+    int64_t l_next, l_put, l_got; // 다음에 넣을 시각, 넣은 것과 꺼낸 것(표본 수)
     double start;
 } LpFf;
 
@@ -49,9 +54,17 @@ static void weave_close(LpFf *s) {
     s->w_end = 0;
 }
 
+static void level_close(LpFf *s) {
+    avfilter_graph_free(&s->level);
+    s->l_end = 0;
+    s->l_put = s->l_got = 0;
+}
+
 void lpff_close(LpFf *s) {
     if (!s) return;
     weave_close(s);
+    level_close(s);
+    av_frame_free(&s->l_wait);
     sws_freeContext(s->sws);
     swr_free(&s->swr);
     av_freep(&s->out);
@@ -248,8 +261,11 @@ void lpff_send(LpFf *s, int audio, AVPacket *k) {
 }
 void lpff_flush(LpFf *s, int audio) {
     avcodec_flush_buffers(audio ? s->a.c : s->v.c);
-    if (audio) swr_free(&s->swr);
-    else weave_close(s);
+    if (audio) {
+        swr_free(&s->swr);
+        level_close(s);
+        av_frame_free(&s->l_wait);
+    } else weave_close(s);
 }
 
 // 그래픽 카드에 있는 그림을 보통 메모리로. 화면과 메모리째 나눠 쓰면 드라이버에 따라 서로 기다리느라 멈춘다
@@ -442,11 +458,131 @@ static int resampler(LpFf *s, AVFrame *f, int ch) {
     }
     return swr_init(s->swr);
 }
-// 풀린 소리를 장치의 모양으로. 돌려주는 것은 채널마다의 표본 수. 0 = 조각이 더 필요하거나 끝
-int lpff_sound(LpFf *s, float **out, double *pts) {
+static int level_open(LpFf *s, const char *how) {
+    char a[200], l[64];
+    AVFilterContext *w, *t;
+    int r;
+#if NEW_LAYOUT
+    AVChannelLayout to;
+    av_channel_layout_default(&to, s->ch);
+    av_channel_layout_describe(&to, l, sizeof l);
+    av_channel_layout_uninit(&to);
+#else
+    snprintf(l, sizeof l, "0x%llx", (unsigned long long)av_get_default_channel_layout(s->ch));
+#endif
+    snprintf(a, sizeof a, "sample_rate=%d:sample_fmt=flt:channel_layout=%s:time_base=1/%d", s->rate, l, s->rate);
+    if (!(s->level = avfilter_graph_alloc())) return AVERROR(ENOMEM);
+    s->level->nb_threads = 1;
+    const char *args = strchr(how, '=');
+    char name[32];
+    snprintf(name, sizeof name, "%.*s", args ? (int)(args - how) : (int)strlen(how), how);
+    if ((r = avfilter_graph_create_filter(&s->l_in, avfilter_get_by_name("abuffer"), "in", a, NULL, s->level)) < 0 ||
+        (r = avfilter_graph_create_filter(&w, avfilter_get_by_name(name), "l", args ? args + 1 : NULL, NULL, s->level)) < 0 ||
+        (r = avfilter_graph_create_filter(&t, avfilter_get_by_name("aformat"), "f", "sample_fmts=flt", NULL, s->level)) < 0 ||
+        (r = avfilter_graph_create_filter(&s->l_out, avfilter_get_by_name("abuffersink"), "out", NULL, NULL, s->level)) < 0 ||
+        (r = avfilter_link(s->l_in, 0, w, 0)) < 0 || (r = avfilter_link(w, 0, t, 0)) < 0 || (r = avfilter_link(t, 0, s->l_out, 0)) < 0 ||
+        (r = avfilter_graph_config(s->level, NULL)) < 0)
+        level_close(s);
+    return r;
+}
+// 붙들고 있는 것을 모두 내보내게 한다. lpff_sound 로 꺼낸다
+void lpff_level_end(LpFf *s) {
+    if (!s->level || s->l_end) return;
+    s->l_end = 1;
+    if (av_buffersrc_add_frame(s->l_in, NULL) < 0) level_close(s);
+}
+// 붙들고 있는 초
+double lpff_level_held(LpFf *s) { return s->level ? (double)(s->l_put - s->l_got) / s->rate : 0; }
+
+static int room(LpFf *s, int n) {
+    if (n <= s->room) return 0;
+    av_freep(&s->out);
+    s->room = 0;
+    if (!(s->out = av_malloc_array(n, sizeof(float) * s->ch))) return AVERROR(ENOMEM);
+    s->room = n;
+    return 0;
+}
+// s->out 의 소리를 필터에 넣을 모양으로
+static AVFrame *wrap(LpFf *s, int n, double pts) {
+    AVFrame *f = av_frame_alloc();
+    if (!f) return NULL;
+    f->format = AV_SAMPLE_FMT_FLT;
+    f->sample_rate = s->rate;
+    f->nb_samples = n;
+#if NEW_LAYOUT
+    av_channel_layout_default(&f->ch_layout, s->ch);
+#else
+    f->channel_layout = av_get_default_channel_layout(s->ch);
+    f->channels = s->ch;
+#endif
+    if (av_frame_get_buffer(f, 0) < 0) {
+        av_frame_free(&f);
+        return NULL;
+    }
+    memcpy(f->data[0], s->out, sizeof(float) * s->ch * n);
+    f->pts = pts == -1 ? (s->level ? s->l_next : AV_NOPTS_VALUE) : llrint(pts * s->rate);
+    return f;
+}
+// 고르기에서 나온 것. 1 이상 = 표본 수, 0 = 더 넣어야 한다
+static int leveled(LpFf *s, const char *how, float **out, double *pts) {
     AVFrame *f = s->a.fr;
     for (;;) {
-        if (avcodec_receive_frame(s->a.c, f) < 0) return 0;
+        if (s->level) {
+            int r = av_buffersink_get_frame(s->l_out, f);
+            if (r >= 0) {
+                int n = f->nb_samples;
+                *pts = f->pts == AV_NOPTS_VALUE ? -1 : (double)f->pts / s->rate;
+                s->l_got += n;
+                if (n <= 0) continue;
+                if (room(s, n) < 0) return 0;
+                memcpy(s->out, f->data[0], sizeof(float) * s->ch * n);
+                *out = s->out;
+                return n;
+            }
+            if (r != AVERROR(EAGAIN)) level_close(s);
+            else if (!s->l_wait) return 0;
+        }
+        AVFrame *k = s->l_wait;
+        if (!k) return 0;
+        // 시각이 건너뛰면 필터는 모르고 이어 붙인다. 앞의 것을 비우고 새로 시작한다
+        if (s->level && !s->l_end && k->pts != AV_NOPTS_VALUE && s->l_next != AV_NOPTS_VALUE && llabs(k->pts - s->l_next) > s->rate / 20) {
+            lpff_level_end(s);
+            continue;
+        }
+        s->l_wait = NULL;
+        int n = k->nb_samples;
+        int64_t next = k->pts == AV_NOPTS_VALUE ? k->pts : k->pts + n;
+        if ((!s->level && (!how || level_open(s, how) < 0)) || av_buffersrc_add_frame_flags(s->l_in, k, AV_BUFFERSRC_FLAG_KEEP_REF) < 0) {
+            // 껐거나 고르지 못하면 있는 그대로 — 소리가 사라지는 것보다 낫다
+            level_close(s);
+            int bad = room(s, n);
+            if (!bad) memcpy(s->out, k->data[0], sizeof(float) * s->ch * n);
+            av_frame_free(&k);
+            if (bad) return 0;
+            *out = s->out;
+            *pts = next == AV_NOPTS_VALUE ? -1 : (double)(next - n) / s->rate;
+            return n;
+        }
+        av_frame_free(&k);
+        s->l_next = next;
+        s->l_put += n;
+    }
+}
+
+// 풀린 소리를 장치의 모양으로. 돌려주는 것은 채널마다의 표본 수. 0 = 조각이 더 필요하거나 끝.
+// how = 소리를 고르게 하는 필터, NULL = 그대로
+int lpff_sound(LpFf *s, const char *how, float **out, double *pts) {
+    AVFrame *f = s->a.fr;
+    if (!how) lpff_level_end(s);
+    for (;;) {
+        int got = leveled(s, how, out, pts);
+        if (got) return got;
+        got = avcodec_receive_frame(s->a.c, f);
+        if (got == AVERROR_EOF && s->level) {
+            lpff_level_end(s);
+            continue;
+        }
+        if (got < 0) return 0;
 #if NEW_LAYOUT
         int ch = f->ch_layout.nb_channels;
 #else
@@ -463,17 +599,11 @@ int lpff_sound(LpFf *s, float **out, double *pts) {
         }
         *pts = f->best_effort_timestamp == AV_NOPTS_VALUE ? -1 : f->best_effort_timestamp * s->a.unit - s->start - swr_get_delay(s->swr, 1000000) / 1e6;
         int n = swr_get_out_samples(s->swr, f->nb_samples);
-        if (n > s->room) {
-            av_freep(&s->out);
-            s->room = 0;
-            if (!(s->out = av_malloc_array(n, sizeof(float) * s->ch))) return 0;
-            s->room = n;
-        }
+        if (room(s, n) < 0) return 0;
         n = swr_convert(s->swr, (uint8_t **)&s->out, s->room, (const uint8_t **)f->extended_data, f->nb_samples);
-        if (n > 0) {
-            *out = s->out;
-            return n;
-        }
+        if (n <= 0 || (how && (s->l_wait = wrap(s, n, *pts)))) continue;
+        *out = s->out;
+        return n;
     }
 }
 
