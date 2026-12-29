@@ -27,6 +27,9 @@ function playlist(v) {
   $("prev").disabled = !(current > 0);
   $("next").disabled = !(current != null && current < list.length - 1);
   $("prev").hidden = $("next").hidden = list.length < 2;
+  for (const [id, name, key, to] of [["prev", "이전", "Page Up", current - 1], ["next", "다음", "Page Down", current + 1]]) {
+    $(id).setAttribute("hint", `${name}${list[to] ? `: ${list[to].name}` : ""} (${key})`);
+  }
   $("items").replaceChildren(...list.map((it, i) => h("ui-item", { icon: i === current ? "play" : "film", name: it.name, current: i === current, onpress: () => call("player_play", { index: i }) })));
 }
 let retryAt;
@@ -489,7 +492,11 @@ host.onWindow(({ maximized, fullscreen }) => {
 
 const full = () => turn(() => host.fullscreen());
 const step = (by) => call("player_step", { by });
-const panel = () => { $("list").hidden = !$("list").hidden; draw(); };
+const panel = () => {
+  $("list").hidden = !$("list").hidden;
+  $("items").querySelector("[current]")?.scrollIntoView({ block: "nearest" }); // 폴더가 크면 지금 것이 한참 아래에 있다
+  draw();
+};
 
 when("pick", "press", () => call("player_pick", { add: false }));
 when("add", "press", () => call("player_pick", { add: true }));
