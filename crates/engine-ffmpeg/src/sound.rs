@@ -25,6 +25,8 @@ pub struct Sound {
     ramp: f32,
     /// 조용하다가 다시 낼 때 0 에서 1 로. 물결 한가운데서 시작하면 딱 소리가 난다
     fade: f32,
+    /// 뚝 끊은 자리에서 이어질 소리를 0 까지 줄인 것. 끊은 뒤에 이것만 더 나간다
+    rest: VecDeque<f32>,
     /// `at` 에 `pos` 를 지나 `pace` 빠르기로 간다. 멈췄으면 늘 pos
     pos: f64,
     at: Instant,
@@ -41,13 +43,13 @@ pub struct Sound {
 
 /// 장치가 이만큼 소리를 가져가지 않으면(뽑힌 장치) PC 의 시계로 간다
 const LOST: Duration = Duration::from_millis(700);
-/// 소리를 이만큼에 걸쳐 키우며 시작한다(초)
+/// 소리를 이만큼에 걸쳐 키우며 시작하고 줄이며 멈춘다(초)
 const FADE: f64 = 0.01;
 
 impl Default for Sound {
     fn default() -> Self {
         let t = Instant::now();
-        Self { ring: VecDeque::new(), next: 0.0, rate: 48000.0, channels: 2, device: false, ended: false, last: 0.0, paused: false, go: false, volume: 1.0, even: 1.0, ramp: 1.0, fade: 0.0, pos: 0.0, at: t, pace: 1.0, coming: VecDeque::new(), running: false, filled: t, speed: 1.0, tempo: Tempo::new(48000.0, 2), delay: 0.0 }
+        Self { ring: VecDeque::new(), next: 0.0, rate: 48000.0, channels: 2, device: false, ended: false, last: 0.0, paused: false, go: false, volume: 1.0, even: 1.0, ramp: 1.0, fade: 0.0, rest: VecDeque::new(), pos: 0.0, at: t, pace: 1.0, coming: VecDeque::new(), running: false, filled: t, speed: 1.0, tempo: Tempo::new(48000.0, 2), delay: 0.0 }
     }
 }
 
@@ -91,11 +93,19 @@ impl Sound {
     }
     /// 다른 자리에서 다시 시작한다. 첫 그림이 나올 때까지 멈춰 있는다
     pub fn restart(&mut self, at: f64) {
+        self.cut();
         self.ring.clear();
         self.tempo.clear();
         self.coming.clear();
         (self.next, self.pos, self.running, self.go, self.ended) = (at, at, false, false, false);
-        self.fade = 0.0;
+    }
+    /// 내던 소리를 여기서 끊는다. 바로 이어서 다시 내면 둘이 겹쳐 끊긴 티가 나지 않는다
+    fn cut(&mut self) {
+        let (n, from) = ((FADE * self.rate) as usize, self.ramp * std::mem::take(&mut self.fade));
+        if from > 0.0 {
+            let ch = self.channels;
+            self.rest = self.tempo.peek(&self.ring).take(n * ch).enumerate().map(|(i, s)| s * from * (1.0 - (i / ch + 1) as f32 / n as f32)).collect();
+        }
     }
     /// 첫 그림이 `pts` 에 준비됐다
     pub fn go(&mut self, pts: f64) {
@@ -114,6 +124,9 @@ impl Sound {
     }
     pub fn pause(&mut self, paused: bool) {
         if self.paused != paused {
+            if paused {
+                self.cut();
+            }
             self.hold(self.now());
             self.filled = Instant::now();
             self.paused = paused;
@@ -194,10 +207,14 @@ impl Sound {
     }
     /// 장치가 달라는 만큼. `delay` 뒤에 들린다
     pub fn fill(&mut self, out: &mut [f32], delay: Duration) {
+        self.make(out, delay);
+        let n = out.len().min(self.rest.len());
+        out.iter_mut().zip(self.rest.drain(..n)).for_each(|(o, s)| *o += s);
+    }
+    fn make(&mut self, out: &mut [f32], delay: Duration) {
         self.filled = Instant::now();
         out.fill(0.0);
         if self.paused || !self.go {
-            self.fade = 0.0;
             return;
         }
         // 만들어 두고 못 내보낸 것이 먼저 나간다
@@ -333,6 +350,8 @@ mod tests {
         starts(&out, 0.125, "멈췄다 다시");
         s.gain(-20.0);
         s.restart(0.0);
+        s.fill(&mut out, NOW); // 앞의 소리가 줄며 끝난다
+        assert!(out[0] > 0.1 && out[10] == 0.0);
         s.push(0.0, &[1.0; 150], false);
         s.go(0.0);
         s.fill(&mut out, NOW);
@@ -341,6 +360,52 @@ mod tests {
         s.push(-1.0, &[1.0; 100], false);
         s.fill(&mut out, NOW);
         starts(&out, 0.0125, "끊겼다 다시");
+    }
+    /// 멈추거나 옮겨도 물결이 뚝 끊기지 않고, 멈춘 자리도 그대로다
+    #[test]
+    fn stops_without_a_click() {
+        const RATE: usize = 48000;
+        let wave = |i: usize| (i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin();
+        let steepest = |v: &[f32]| v.chunks(2).map(|f| f[0]).collect::<Vec<_>>().windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        let natural = 0.0577; // 440Hz 물결 자체의 가장 가파른 곳
+        for speed in [1.0, 1.5] {
+            for (what, len) in [("멈춤", 1000), ("옮김", 1000), ("멈췄다 바로", 1000), ("작은 조각", 200)] {
+                let mut s = Sound { device: true, ..Default::default() };
+                s.format(RATE as u32, 2);
+                s.restart(0.0);
+                s.push(0.0, &(0..RATE * 2).map(|i| wave(i / 2)).collect::<Vec<_>>(), false);
+                s.speed(speed);
+                s.go(0.0);
+                let mut heard = vec![];
+                let play = |s: &mut Sound, heard: &mut Vec<f32>, n: usize| {
+                    for _ in 0..n {
+                        let mut out = vec![0.0; len * 2];
+                        s.fill(&mut out, NOW);
+                        heard.extend(out);
+                    }
+                };
+                play(&mut s, &mut heard, 5);
+                let (left, waiting) = (s.stored(), s.tempo.waiting());
+                match what {
+                    "옮김" => s.restart(0.5),
+                    "멈췄다 바로" => {
+                        s.pause(true);
+                        s.pause(false);
+                    }
+                    _ => s.pause(true),
+                }
+                play(&mut s, &mut heard, 4);
+                let step = steepest(&heard);
+                assert!(step < natural * 1.3, "{speed}배속 {what}: 한 번에 {step} 만큼 뜀");
+                if what == "멈춤" || what == "작은 조각" {
+                    assert_eq!((s.stored(), s.tempo.waiting()), (left, waiting), "멈춘 자리가 밀림");
+                    assert!(heard[heard.len() - 200..].iter().all(|x| *x == 0.0), "멈췄는데 소리가 남음");
+                    s.pause(false);
+                    play(&mut s, &mut heard, 3);
+                    assert!(steepest(&heard) < natural * 1.3, "{speed}배속 {what} 뒤에 이을 때 뜀");
+                }
+            }
+        }
     }
     #[test]
     fn the_clock_follows_the_speed() {

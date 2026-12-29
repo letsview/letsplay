@@ -27,6 +27,11 @@ impl Tempo {
     pub fn waiting(&self) -> usize {
         self.made.len() / self.channels
     }
+    /// 이어서 나올 소리를 꺼내지 않고 본다. 빠르기를 바꾸는 중이면 한 토막(hop)까지만 정확하다
+    pub fn peek<'a>(&'a self, input: &'a VecDeque<f32>) -> impl Iterator<Item = f32> + 'a {
+        let ahead = if self.tail.is_empty() { input.len() } else { 0 };
+        self.made.iter().chain(&self.tail).chain(input.iter().take(ahead)).copied()
+    }
     /// `input` 의 앞에서 꺼내 `out` 을 채운다. 채운 수와 꺼낸 수(채널마다)를 돌려준다. `last` = 더 올 것이 없다
     pub fn fill(&mut self, input: &mut VecDeque<f32>, out: &mut [f32], speed: f64, last: bool) -> (usize, usize) {
         let ch = self.channels;
