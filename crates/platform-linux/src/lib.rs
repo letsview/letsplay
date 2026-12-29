@@ -64,6 +64,20 @@ const EGL_DRIVERS: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
 /// 사용자가 이 가운데 하나라도 정했으면 건드리지 않는다
 const WEBVIEW_CHOICES: [&str; 6] = [EGL_DRIVERS, "__EGL_VENDOR_LIBRARY_DIRS", "WEBKIT_FORCE_DMABUF_RENDERER", "WEBKIT_DMABUF_RENDERER_FORCE_SHM", "WEBKIT_DISABLE_DMABUF_RENDERER", "WEBKIT_DISABLE_COMPOSITING_MODE"];
 
+/// 끄라는 신호(SIGTERM, Ctrl+C)를 받으면 부른다. 주 스레드에서, 엔진을 만들기 전에 부를 것 —
+/// libmpv 가 소리를 내려고 부르는 SDL 은 아무도 받지 않는 신호를 가로채고는 끄지 않는다
+pub fn on_quit(f: impl Fn() + Clone + 'static) {
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    for n in [SIGINT, SIGTERM] {
+        let f = f.clone();
+        glib::unix_signal_add_local(n, move || {
+            f();
+            glib::ControlFlow::Continue
+        });
+    }
+}
+
 /// 보는 동안 화면이 꺼지거나 잠기지 않게 한다. 돌려준 것을 true 로 부르면 막고 false 로 부르면 푼다.
 /// 데스크톱이 답하지 않아도 재생이 기다리지 않게 따로 도는 스레드에서 부탁한다. 앱이 꺼지면 데스크톱이 스스로 푼다
 pub fn keep_awake() -> impl Fn(bool) + Send + Sync {

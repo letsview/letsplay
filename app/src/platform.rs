@@ -9,6 +9,14 @@ pub fn prepare() {
     lp_platform_linux::prepare();
 }
 
+/// 밖에서 끄라고 하면 부른다. 엔진을 만들기 전에 부를 것
+pub fn on_quit(f: impl Fn() + Clone + 'static) {
+    #[cfg(target_os = "linux")]
+    lp_platform_linux::on_quit(f);
+    #[cfg(not(target_os = "linux"))]
+    let _ = f;
+}
+
 #[cfg(target_os = "linux")]
 pub fn attach_video(w: &tauri::WebviewWindow, r: Box<dyn FrameRenderer>) -> Result<Arc<AtomicU64>, String> {
     lp_platform_linux::attach(&w.default_vbox().map_err(|e| e.to_string())?, r)

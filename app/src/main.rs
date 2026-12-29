@@ -304,6 +304,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // 오른쪽 버튼 메뉴의 붙여넣기에 필요하다. 설정 파일로는 켤 수 없어 창을 여기서 만든다
     tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?.enable_clipboard_access().build()?;
     let h = app.handle().clone();
+    // 창을 닫을 때와 같은 길로 끝낸다 — 보던 자리도 저장된다
+    platform::on_quit(move || h.exit(0));
+    let h = app.handle().clone();
     let paths = AppPaths { config: app.path().app_config_dir()?, data: app.path().app_data_dir()? };
     let keyring: Arc<dyn Secrets> = Arc::new(secrets::Keyring);
     app.manage(Cameras::new(paths.clone(), keyring.clone()));

@@ -37,7 +37,7 @@ crates/platform-windows  웹 화면 아래의 자식 창에 따로 도는 스레
 ```sh
 cd app && cargo tauri build                     # target/release/bundle/deb/*.deb
 sudo apt install ./LetsPlay_*.deb               # libmpv 는 배포판의 것을 함께 설치한다
-scripts/smoke.sh                                # 설치한 앱을 가짜 화면에서 띄워 영상이 나오는지 확인
+scripts/smoke.sh                                # 설치한 앱을 가짜 화면에서 띄워 영상이 나오고 종료 신호에 꺼지는지 확인
 ```
 
 AppImage — 설치 없이 어느 배포판에서나. libmpv 와 FFmpeg 을 LGPL 로 직접 빌드해 넣는다(Ubuntu 22.04 컨테이너에서 빌드). 컨테이너 없이 하려면 Ubuntu 22.04 에서 `scripts/Dockerfile` 의 것을 설치하고 `scripts/libmpv.sh && scripts/appimage.sh`.
