@@ -160,7 +160,9 @@ jobs:
       - name: 함께 넣는 libmpv 로 엔진 시험
         shell: bash
         run: |
-          mkdir -p target/debug/deps && cp .libmpv-windows/app/*.dll target/debug/deps/
+          # DLL 은 시험 실행 파일 옆에 있어야 한다. 그 자리는 cargo 판마다 달라 물어본다
+          exe=$(cargo test --locked -p lp-engine-mpv --no-run --message-format=json | jq -r 'select(.profile.test and .executable).executable' | tr -d '\r')
+          cp .libmpv-windows/app/*.dll "$(dirname "$(cygpath -u "$exe")")/"
           # 실패한 까닭을 실행 결과의 첫 화면에도 남긴다
           cargo test --locked -p lp-engine-mpv 2>&1 | tee test.txt || { echo "::error::$(grep -A4 panicked test.txt | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
           cargo check --locked --all-targets -p lp-platform-windows
