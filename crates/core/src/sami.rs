@@ -11,7 +11,7 @@ pub struct SamiPart {
 
 /// 먼저 고를 것(한국어)부터 준다. 언어가 하나뿐이거나 SAMI 가 아니면 비어 있다 — 원래 파일을 그대로 쓰면 된다
 pub fn split_sami(file: &[u8]) -> Vec<SamiPart> {
-    let text = decoded(file);
+    let text = decode_text(file);
     let low = text.to_ascii_lowercase(); // 바이트 자리는 그대로다
     let Some(first) = low.find("<sync") else { return vec![] };
     let end = low.rfind("</body").filter(|e| *e > first).unwrap_or(text.len());
@@ -54,7 +54,8 @@ pub fn split_sami(file: &[u8]) -> Vec<SamiPart> {
     v
 }
 
-fn decoded(b: &[u8]) -> String {
+/// 글자 파일의 내용. UTF-8 도 UTF-16 도 아니면 한국어(CP949)로 읽는다
+pub fn decode_text(b: &[u8]) -> String {
     if let Some((e, skip)) = encoding_rs::Encoding::for_bom(b) {
         return e.decode_without_bom_handling(&b[skip..]).0.into_owned();
     }

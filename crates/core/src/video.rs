@@ -55,6 +55,24 @@ pub trait FrameStream: Send + Sync {
     /// 지금 보여야 할 프레임. 없으면 검은 화면
     fn current(&self) -> Option<Arc<VideoFrame>>;
     fn on_redraw(&self, f: RedrawFn);
+    /// 영상 위에 겹칠 것(자막)
+    fn overlay(&self) -> Option<Arc<Overlay>> {
+        None
+    }
+    /// 그릴 때마다 화면의 크기(실제 픽셀)를 알린다. 겹칠 것을 여기에 맞춰 만든다
+    fn viewport(&self, _width: i32, _height: i32) {}
+}
+
+/// 화면의 왼쪽 위에서 (x, y) 에 놓는 그림. 색에 투명도를 미리 곱한 RGBA
+pub struct Overlay {
+    /// 이 크기의 화면에 맞춰 만들었다. 화면이 달라졌으면 그만큼 늘여 그린다
+    pub screen: (i32, i32),
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub rgba: Vec<u8>,
+    pub serial: u64,
 }
 
 /// RGBA 8비트, 위에서 아래로, 줄 사이 빈칸 없음

@@ -4,7 +4,7 @@
 #   . scripts/env.sh            이 폴더를 쓰도록 환경 변수 설정
 set -euo pipefail
 cd "$(dirname "$0")/.."; R=$PWD/.sysroot; mkdir -p "$R/debs"
-WANT=(libmpv-dev libavformat-dev libavcodec-dev libswscale-dev libavutil-dev libswresample-dev libasound2-dev ffmpeg weston)
+WANT=(libmpv-dev libavformat-dev libavcodec-dev libswscale-dev libavutil-dev libswresample-dev libasound2-dev libass-dev ffmpeg weston)
 mapfile -t PK < <(apt-get -s install --no-install-recommends "${WANT[@]}" | awk '$1=="Inst"{print $2}')
 [ ${#PK[@]} -gt 0 ] || { echo "모두 시스템에 설치되어 있음"; exit 0; }
 cd "$R/debs"; printf '%s\n' "${PK[@]}" | xargs -P 6 -n 6 apt-get download -qq

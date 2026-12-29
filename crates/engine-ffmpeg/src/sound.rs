@@ -1,4 +1,5 @@
 //! 장치로 갈 소리와 재생 시계. 소리가 있으면 실제로 들리는 자리가 곧 시계고, 없으면 PC 의 시계로 간다
+use crate::tempo::Tempo;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -19,11 +20,18 @@ pub struct Sound {
     go: bool,
     gain: f32,
     ramp: f32,
-    /// `at` 에 `pos` 를 지난다. 멈췄으면 늘 pos
+    /// `at` 에 `pos` 를 지나 `pace` 빠르기로 간다. 멈췄으면 늘 pos
     pos: f64,
     at: Instant,
+    pace: f64,
+    /// 장치에 건넸지만 아직 들리지 않는 조각들의 (at, pos, pace). 빠르기를 바꿔도 건넨 것은 옛 빠르기로 들린다
+    coming: VecDeque<(Instant, f64, f64)>,
     running: bool,
     filled: Instant,
+    speed: f64,
+    tempo: Tempo,
+    /// 소리를 영상보다 이만큼 늦춘다(초)
+    delay: f64,
 }
 
 /// 장치가 이만큼 소리를 가져가지 않으면(뽑힌 장치) PC 의 시계로 간다
@@ -32,21 +40,50 @@ const LOST: Duration = Duration::from_millis(700);
 impl Default for Sound {
     fn default() -> Self {
         let t = Instant::now();
-        Self { ring: VecDeque::new(), next: 0.0, rate: 48000.0, channels: 2, device: false, ended: false, last: 0.0, paused: false, go: false, gain: 1.0, ramp: 1.0, pos: 0.0, at: t, running: false, filled: t }
+        Self { ring: VecDeque::new(), next: 0.0, rate: 48000.0, channels: 2, device: false, ended: false, last: 0.0, paused: false, go: false, gain: 1.0, ramp: 1.0, pos: 0.0, at: t, pace: 1.0, coming: VecDeque::new(), running: false, filled: t, speed: 1.0, tempo: Tempo::new(48000.0, 2), delay: 0.0 }
     }
 }
 
 impl Sound {
     pub fn format(&mut self, rate: u32, channels: u16) {
         (self.rate, self.channels) = (rate as f64, channels.max(1) as usize);
+        self.tempo = Tempo::new(self.rate, self.channels);
     }
     /// 0..1 을 귀에 고르게 들리는 크기로(libmpv 와 같은 곡선)
     pub fn volume(&mut self, v: f64) {
         self.gain = v.clamp(0.0, 1.0).powi(3) as f32;
     }
+    pub fn speed(&mut self, speed: f64) {
+        self.speed = speed;
+        if !self.device {
+            self.hold(self.now());
+            self.pace = speed;
+        }
+    }
+    /// 시계를 여기서 다시 잰다
+    fn hold(&mut self, pos: f64) {
+        (self.pos, self.at) = (pos, Instant::now());
+        self.coming.clear();
+    }
+    pub fn pace(&self) -> f64 {
+        self.speed
+    }
+    /// 이미 쌓인 것도 그만큼 밀거나 버린다
+    pub fn delay(&mut self, seconds: f64) {
+        let by = seconds - self.delay;
+        self.delay = seconds;
+        if by > 0.0 {
+            self.silence(by);
+        } else {
+            let n = (-by * self.rate).round() as usize * self.channels;
+            self.ring.truncate(self.ring.len().saturating_sub(n));
+        }
+    }
     /// 다른 자리에서 다시 시작한다. 첫 그림이 나올 때까지 멈춰 있는다
     pub fn restart(&mut self, at: f64) {
         self.ring.clear();
+        self.tempo.clear();
+        self.coming.clear();
         (self.next, self.pos, self.running, self.go, self.ended) = (at, at, false, false, false);
     }
     /// 첫 그림이 `pts` 에 준비됐다
@@ -60,13 +97,14 @@ impl Sound {
     /// 시계를 여기로. 소리가 있으면 소리가 정한다
     pub fn set(&mut self, pts: f64) {
         if !self.device {
-            (self.pos, self.at, self.running) = (pts, Instant::now(), !self.paused);
+            self.hold(pts);
+            (self.pace, self.running) = (self.speed, !self.paused);
         }
     }
     pub fn pause(&mut self, paused: bool) {
         if self.paused != paused {
-            self.pos = self.now();
-            (self.at, self.filled) = (Instant::now(), Instant::now());
+            self.hold(self.now());
+            self.filled = Instant::now();
             self.paused = paused;
             self.running = !paused && self.go && !self.device;
         }
@@ -76,7 +114,8 @@ impl Sound {
             return self.pos;
         }
         let n = Instant::now();
-        let p = self.pos + n.saturating_duration_since(self.at).as_secs_f64() - self.at.saturating_duration_since(n).as_secs_f64();
+        let (at, pos, pace) = self.coming.iter().rev().find(|c| c.0 <= n).copied().unwrap_or((self.at, self.pos, self.pace));
+        let p = pos + (n.saturating_duration_since(at).as_secs_f64() - at.saturating_duration_since(n).as_secs_f64()) * pace;
         // 장치가 살아 있으면 건넨 소리보다 앞서가지 않는다
         if self.device && self.filled.elapsed() < LOST { p.min(self.next.max(self.pos)) } else { p }
     }
@@ -94,7 +133,8 @@ impl Sound {
             return;
         }
         if !self.running {
-            (self.at, self.running) = (Instant::now(), true);
+            self.hold(self.pos);
+            (self.pace, self.running) = (self.speed, true);
         }
         let n = ((self.now() - self.next).max(0.0) * self.rate) as usize;
         self.ring.drain(..(n * self.channels).min(self.ring.len()));
@@ -117,6 +157,7 @@ impl Sound {
     /// 소리를 잇는다. 시각이 비면 조용한 소리로 채우고, 겹치면 버린다
     pub fn push(&mut self, pts: f64, data: &[f32], live: bool) {
         let mut data = data;
+        let pts = if pts < 0.0 { pts } else { pts + self.delay };
         let gap = if pts < 0.0 { 0.0 } else { pts - self.end() };
         if live || gap > 30.0 {
             if gap.abs() > 0.3 {
@@ -147,23 +188,36 @@ impl Sound {
         if self.paused || !self.go {
             return;
         }
-        let n = out.len().min(self.ring.len());
+        // 만들어 두고 못 내보낸 것이 먼저 나간다
+        let start = self.next - self.tempo.waiting() as f64 / self.rate * self.speed;
+        let (n, used) = self.tempo.fill(&mut self.ring, out, self.speed, self.ended);
+        self.next += used as f64 / self.rate;
         if n == 0 && !self.ended {
             // 소리가 늦는다 — 시계도 기다린다
-            self.pos = self.now();
+            self.hold(self.now());
             self.running = false;
             return;
         }
-        (self.pos, self.at, self.running) = (self.next, self.filled + delay, true);
+        let new = (self.filled + delay, start, self.speed);
+        if !self.running {
+            (self.at, self.pos, self.pace) = new;
+            self.running = true;
+        } else {
+            while let Some(c) = self.coming.pop_front_if(|c| c.0 <= self.filled) {
+                (self.at, self.pos, self.pace) = c;
+            }
+            self.coming.push_back(new);
+        }
         // 크기가 확 바뀌면 딱 소리가 난다
-        let step = (self.gain - self.ramp) / n.max(1) as f32;
-        for (o, s) in out.iter_mut().zip(self.ring.drain(..n)) {
+        let step = (self.gain - self.ramp) / (n * self.channels).max(1) as f32;
+        for o in &mut out[..n * self.channels] {
             self.ramp += step;
-            *o = s * self.ramp;
+            *o *= self.ramp;
         }
         self.ramp = self.gain;
-        let used = if self.ended { out.len() } else { n };
-        self.next += (used / self.channels) as f64 / self.rate;
+        if self.ended {
+            self.next += (out.len() / self.channels - n) as f64 / self.rate * self.speed;
+        }
     }
 }
 
@@ -232,6 +286,59 @@ mod tests {
         s.pause(false);
         s.fill(&mut out, NOW);
         assert!((out[50] - 0.125).abs() < 1e-4);
+    }
+    #[test]
+    fn the_clock_follows_the_speed() {
+        let mut s = sound();
+        s.restart(0.0);
+        s.push(0.0, &[0.5; 2000], false);
+        s.go(0.0);
+        s.speed(2.0);
+        let mut out = [0.0; 100];
+        for i in 0..5 {
+            s.fill(&mut out, NOW);
+            let p = s.now();
+            assert!((p - i as f64 * 0.2).abs() < 0.04, "{i}: {p}");
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(s.now() > 0.86, "{}", s.now());
+        // 소리가 없으면 PC 의 시계가 그만큼 빨리 간다
+        let mut s = Sound::default();
+        s.go(0.0);
+        s.speed(4.0);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!((0.2..0.4).contains(&s.now()));
+    }
+    #[test]
+    fn what_was_handed_over_keeps_its_speed() {
+        let mut s = sound();
+        s.restart(0.0);
+        s.push(0.0, &[0.5; 2000], false);
+        s.go(0.0);
+        s.speed(2.0);
+        let mut out = [0.0; 100];
+        let late = Duration::from_millis(100);
+        s.fill(&mut out, late);
+        assert!((s.now() + 0.2).abs() < 0.02, "{}", s.now());
+        s.speed(1.0);
+        s.fill(&mut out, late * 2);
+        std::thread::sleep(Duration::from_millis(150));
+        assert!((0.08..0.13).contains(&s.now()), "{}", s.now()); // 0.05초 동안 2배속
+        std::thread::sleep(Duration::from_millis(100));
+        assert!((0.22..0.29).contains(&s.now()), "{}", s.now());
+    }
+    #[test]
+    fn shifts_what_is_already_stored() {
+        let mut s = sound();
+        s.restart(0.0);
+        s.push(0.0, &[1.0; 300], false);
+        s.delay(0.05);
+        s.push(0.3, &[1.0; 100], false);
+        assert_eq!(s.ring.iter().filter(|x| **x == 0.0).count(), 50);
+        assert!((s.end() - 0.45).abs() < 1e-6);
+        s.delay(-0.05);
+        s.push(0.4, &[1.0; 100], false);
+        assert!((s.end() - 0.45).abs() < 1e-6 && s.ring.len() == 450);
     }
     #[test]
     fn goes_on_when_the_device_is_gone() {

@@ -7,7 +7,7 @@ repository.workspace = true
 description = "Play videos from local files, WebDAV and RTSP"
 
 [features]
-# 두 번째 엔진(자막·배속은 아직 없다). 넣어 빌드하면 설정에서 고를 수 있다
+# 두 번째 엔진(화면 비율·하드웨어 가속은 아직 없다). 넣어 빌드하면 설정에서 고를 수 있다
 ffmpeg = ["dep:lp-engine-ffmpeg", "dep:lp-audio-cpal"]
 
 [build-dependencies]

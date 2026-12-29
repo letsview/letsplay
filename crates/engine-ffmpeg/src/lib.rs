@@ -1,22 +1,28 @@
-//! FFmpeg 재생 엔진. 소리와 탐색까지 되고 자막·배속·트랙 고르기는 없다. 중립 계층이 libmpv 모양으로 굳지 않게 하는 두 번째 구현이다.
+//! FFmpeg 재생 엔진. 화면 비율·하드웨어 가속은 아직 없다. 중립 계층이 libmpv 모양으로 굳지 않게 하는 두 번째 구현이다.
 //!
 //! 스레드 셋이 나눠 한다: 읽기(`read`) → 조각 줄 → 소리 풀기(`listen`)·영상 풀고 보이기(`show`). 영상은 [`sound::Sound`] 의 시계를 따른다.
 mod sound;
+mod subs;
+mod tempo;
 
 use lp_core::*;
 use sound::Sound;
+use subs::Subs;
 use std::collections::VecDeque;
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 extern "C" {
-    fn lpff_open(url: *const c_char, live: c_int, udp: c_int, stop: *const AtomicI32, out: *mut *mut c_void) -> c_int;
+    fn lpff_open(url: *const c_char, live: c_int, udp: c_int, sound: c_int, stop: *const AtomicI32, out: *mut *mut c_void) -> c_int;
     fn lpff_close(s: *mut c_void);
     fn lpff_duration(s: *mut c_void) -> f64;
     fn lpff_has(s: *mut c_void, audio: c_int) -> c_int;
-    fn lpff_read(s: *mut c_void, out: *mut *mut c_void, at: *mut f64, size: *mut c_int) -> c_int;
+    fn lpff_read(s: *mut c_void, out: *mut *mut c_void, at: *mut f64, size: *mut c_int, stream: *mut c_int) -> c_int;
+    fn lpff_format(s: *mut c_void) -> *mut c_void;
+    fn lpff_start(s: *mut c_void) -> f64;
+    fn lpff_track(s: *mut c_void, i: c_int, title: *mut *const c_char, lang: *mut *const c_char, codec: *mut *const c_char, used: *mut c_int, first: *mut c_int) -> c_int;
     fn lpff_packet_free(k: *mut c_void);
     fn lpff_seekable(s: *mut c_void) -> c_int;
     fn lpff_seek(s: *mut c_void, t: f64) -> c_int;
@@ -104,6 +110,15 @@ struct Ctl {
     kept: bool,
     /// 마지막으로 푼 그림의 시각
     front: f64,
+    /// 고른 소리 트랙(-1 = 알아서, -2 = 끔)
+    sound: c_int,
+    /// 영상과 소리 트랙. 자막은 Subs 가 안다
+    tracks: Vec<Track>,
+    /// 자막이나 화면이 바뀌었다 — 영상 스레드가 다시 그리고 알린다
+    redo: bool,
+    retrack: bool,
+    overlay: Option<Arc<Overlay>>,
+    screen: (i32, i32),
 }
 impl Ctl {
     fn queue(&mut self, audio: bool) -> &mut VecDeque<Packet> {
@@ -140,6 +155,8 @@ struct Shared {
     stop: AtomicI32,
     /// ctl 과 함께 잠글 때는 ctl 을 먼저
     sound: Mutex<Sound>,
+    /// ctl·sound 와 함께 잠그지 않는다
+    subs: Mutex<Subs>,
 }
 impl Shared {
     fn redraw(&self) {
@@ -163,12 +180,23 @@ impl FrameStream for Frames {
     fn on_redraw(&self, f: RedrawFn) {
         self.0.ctl.lock().unwrap().redraw = Some(f);
     }
+    fn overlay(&self) -> Option<Arc<Overlay>> {
+        self.0.ctl.lock().unwrap().overlay.clone()
+    }
+    fn viewport(&self, width: i32, height: i32) {
+        let mut g = self.0.ctl.lock().unwrap();
+        if g.screen != (width, height) {
+            (g.screen, g.redo) = ((width, height), true);
+            self.0.wake.notify_all();
+        }
+    }
 }
 
 pub struct FfmpegEngine {
     s: Arc<Shared>,
     video: Option<VideoOutput>,
     worker: Option<std::thread::JoinHandle<()>>,
+    speed: f64,
 }
 
 impl FfmpegEngine {
@@ -177,7 +205,7 @@ impl FfmpegEngine {
         let s = Arc::new(Shared::default());
         let s2 = s.clone();
         let worker = std::thread::Builder::new().name("ffmpeg-video".into()).spawn(move || work(&s2, &sink, out.as_deref())).map_err(|e| PlayError::new(ErrorKind::Engine, e.to_string()))?;
-        Ok(Self { video: Some(VideoOutput::Frames(Arc::new(Frames(s.clone())))), s, worker: Some(worker) })
+        Ok(Self { video: Some(VideoOutput::Frames(Arc::new(Frames(s.clone())))), s, worker: Some(worker), speed: 1.0 })
     }
     fn tell(&self, stop: bool, f: impl FnOnce(&mut Ctl)) {
         let mut g = self.s.ctl.lock().unwrap();
@@ -186,6 +214,11 @@ impl FfmpegEngine {
             self.s.stop.store(1, Ordering::SeqCst);
         }
         self.s.wake.notify_all();
+    }
+    /// 자막을 바꾸고 다시 그리게 한다
+    fn subs(&self, f: impl FnOnce(&mut Subs)) {
+        f(&mut self.s.subs.lock().unwrap());
+        self.tell(false, |c| (c.redo, c.retrack) = (true, true));
     }
 }
 impl Drop for FfmpegEngine {
@@ -202,15 +235,16 @@ impl MediaEngine for FfmpegEngine {
         "ffmpeg"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { audio: true, seek: true, ..Default::default() }
+        Capabilities { audio: true, seek: true, speed: true, tracks: true, external_subtitles: true, delay: true, ..Default::default() }
     }
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
     }
     fn open(&mut self, media: &Media, start: f64) -> Result<(), PlayError> {
         self.tell(true, |c| {
-            (c.next, c.paused) = (Some((media.clone(), start.max(0.0))), false);
+            (c.next, c.paused, c.sound, c.live) = (Some((media.clone(), start.max(0.0))), false, -1, media.is_live());
             let mut a = self.s.sound();
+            a.speed(if media.is_live() { 1.0 } else { self.speed });
             a.restart(start.max(0.0)); // 앞의 소리는 바로 끊는다
             a.pause(false);
         });
@@ -252,6 +286,52 @@ impl MediaEngine for FfmpegEngine {
         self.s.sound().volume(volume);
         Ok(())
     }
+    fn set_speed(&mut self, speed: f64) -> Result<(), PlayError> {
+        self.speed = speed.clamp(0.1, 8.0);
+        self.tell(false, |c| {
+            if !c.live {
+                self.s.sound().speed(self.speed);
+            }
+        });
+        Ok(())
+    }
+    fn select_track(&mut self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayError> {
+        match kind {
+            TrackKind::Subtitle => self.subs(|s| s.select(id)),
+            TrackKind::Audio => self.tell(false, |c| {
+                let want = id.map_or(-2, |i| i as c_int - 1);
+                if c.tracks.is_empty() || c.sound == want {
+                    return;
+                }
+                // 지금 자리에서 그 트랙으로 다시 연다
+                (c.sound, c.from) = (want, self.s.sound().now());
+                let _ = self.s.stop.compare_exchange(0, AGAIN, Ordering::SeqCst, Ordering::SeqCst);
+            }),
+            TrackKind::Video => return Err(PlayError::new(ErrorKind::Unsupported, "영상 트랙 고르기")),
+        }
+        Ok(())
+    }
+    fn add_subtitle(&mut self, file: &Media, select: bool) -> Result<(), PlayError> {
+        let bytes = subs::load(file)?;
+        let mut r = Ok(());
+        self.subs(|s| r = s.add(file, &bytes, select));
+        r
+    }
+    fn configure(&mut self, o: &EngineOptions) -> Result<(), PlayError> {
+        self.subs(|s| s.configure(&o.subtitle, o.subtitle_by_app));
+        Ok(())
+    }
+    fn set_subtitle_inset(&mut self, fraction: f64) -> Result<(), PlayError> {
+        self.subs(|s| s.inset(fraction));
+        Ok(())
+    }
+    fn set_delay(&mut self, kind: TrackKind, seconds: f64) -> Result<(), PlayError> {
+        match kind {
+            TrackKind::Audio => self.s.sound().delay(seconds),
+            _ => self.subs(|s| s.delay = seconds),
+        }
+        Ok(())
+    }
 }
 
 fn work(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>) {
@@ -274,6 +354,9 @@ fn work(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>) {
                 g = s.wake.wait(g).unwrap();
             }
         };
+        if !again {
+            s.subs.lock().unwrap().clear();
+        }
         sink(Event::State(if again { State::Buffering } else { State::Opening }));
         again = play(s, sink, out, &media).unwrap_or_else(|e| {
             sink(Event::Error(e));
@@ -286,7 +369,8 @@ fn work(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>) {
                 g.next = Some((media, g.from));
                 continue;
             }
-            g.frame = None;
+            (g.frame, g.overlay) = (None, None);
+            g.tracks.clear();
             g.restart(0.0);
             g.next.is_some()
         };
@@ -307,7 +391,8 @@ fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media:
     }
     let uri = CString::new(uri).map_err(bad)?;
     let mut p = std::ptr::null_mut();
-    let r = unsafe { lpff_open(uri.as_ptr(), live as c_int, (media.transport == Transport::Udp) as c_int, &s.stop, &mut p) };
+    let want = s.ctl.lock().unwrap().sound;
+    let r = unsafe { lpff_open(uri.as_ptr(), live as c_int, (media.transport == Transport::Udp) as c_int, want, &s.stop, &mut p) };
     if r < 0 {
         return if s.stopped() { Ok(false) } else { Err(error(r)) };
     }
@@ -321,6 +406,8 @@ fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media:
             g.seek = None; // 처음부터 읽어 나가며 from 까지 버린다
         }
     }
+
+    let tracks = tracks(s, &d);
 
     // 장치를 열지 못하면 소리는 풀지도 않는다
     let mut format = None;
@@ -346,6 +433,10 @@ fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media:
         return Err(PlayError::new(ErrorKind::Engine, "소리 장치가 없음"));
     }
     sink(Event::Duration((len > 0.0 && !live).then_some(len)));
+    {
+        let mut g = s.ctl.lock().unwrap();
+        (g.tracks, g.redo, g.retrack) = (tracks, true, true);
+    }
     let r = std::thread::scope(|t| {
         t.spawn(|| read(s, &d, video, audio));
         if audio {
@@ -366,6 +457,41 @@ fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media:
     s.sound().device = false;
     drop(stream);
     r
+}
+
+/// 든 것을 훑는다. 자막은 바로 준비하고, 고른 것이 없으면 파일이 권하는 것(없으면 첫째)을 고른다
+fn tracks(s: &Shared, d: &Decoder) -> Vec<Track> {
+    let text = |p: *const c_char| (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
+    let (mut out, mut best) = (vec![], None::<(bool, i64)>);
+    let mut subs = s.subs.lock().unwrap();
+    let new = subs.tracks().next().is_none();
+    let format = unsafe { lpff_format(d.0) };
+    for i in 0.. {
+        let (mut title, mut lang, mut codec, mut used, mut first) = (std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, 0);
+        let kind = match unsafe { lpff_track(d.0, i, &mut title, &mut lang, &mut codec, &mut used, &mut first) } {
+            -1 => break,
+            1 => TrackKind::Video,
+            2 => TrackKind::Audio,
+            3 => TrackKind::Subtitle,
+            _ => {
+                subs.embed(format, i, None); // 자막이 쓸 글꼴일 수 있다
+                continue;
+            }
+        };
+        let t = Track { kind, id: i as i64 + 1, title: text(title), language: text(lang), codec: text(codec), selected: used != 0 };
+        if kind != TrackKind::Subtitle {
+            out.push(t);
+            continue;
+        }
+        if best.is_none_or(|(b, _)| !b && first != 0) {
+            best = Some((first != 0, t.id));
+        }
+        subs.embed(format, i, Some(t));
+    }
+    if let (true, Some((_, id))) = (new, best) {
+        subs.select(Some(id));
+    }
+    out
 }
 
 /// 조각을 읽어 줄에 세운다. 자리를 옮기는 것도 여기서 한다
@@ -393,9 +519,16 @@ fn read(s: &Shared, d: &Decoder, video: bool, audio: bool) {
                 return;
             }
         };
-        let (mut k, mut at, mut size) = (std::ptr::null_mut(), 0.0, 0);
-        let r = unsafe { lpff_read(d.0, &mut k, &mut at, &mut size) };
+        let (mut k, mut at, mut size, mut stream) = (std::ptr::null_mut(), 0.0, 0, 0);
+        let r = unsafe { lpff_read(d.0, &mut k, &mut at, &mut size, &mut stream) };
         let k = (r > 0).then_some(Packet { raw: k, size: size as usize });
+        if let (3, Some(k)) = (r, &k) {
+            // 자막은 읽는 대로 풀어 둔다. 자리를 옮겼어도 버릴 까닭이 없다
+            s.subs.lock().unwrap().feed(stream, k.raw, unsafe { lpff_start(d.0) });
+            s.ctl.lock().unwrap().redo = true;
+            s.wake.notify_all();
+            continue;
+        }
         let mut g = s.ctl.lock().unwrap();
         if g.turn != turn && !g.kept {
             continue; // 읽는 사이에 옮겼다
@@ -441,7 +574,7 @@ fn listen(s: &Shared, d: &Decoder, live: bool) {
                 let stored = {
                     let mut a = s.sound();
                     a.rescue();
-                    a.stored()
+                    a.stored() / a.pace().max(1.0)
                 };
                 if ended || (stored > 0.4 && !live) {
                     // 장치가 가져가는 것은 알려 오지 않으므로 잠깐씩 쉰다
@@ -509,12 +642,41 @@ struct Show<'a> {
     last: f64,
     /// 마지막으로 본 시계와 그때
     clock: (f64, Instant),
+    /// 지금 보이는 그림의 시각
+    at: f64,
+    video: (u32, u32),
 }
 impl Show<'_> {
     fn tell(&mut self, state: State) {
         if self.told != Some(state) {
             self.told = Some(state);
             (self.sink)(Event::State(state));
+        }
+    }
+    /// 자막을 이 시각의 것으로 바꾼다. 그림이 바뀌었으면 true
+    fn dress(&mut self, at: f64) -> bool {
+        let screen = self.s.ctl.lock().unwrap().screen;
+        let d = self.s.subs.lock().unwrap().draw(at, screen, self.video);
+        if let Some(t) = d.text {
+            (self.sink)(Event::Subtitle(t));
+        }
+        let Some(o) = d.overlay else { return false };
+        self.s.ctl.lock().unwrap().overlay = o.map(Arc::new);
+        true
+    }
+    /// 자막·화면·트랙이 바뀐 것을 반영한다
+    fn redo(&mut self) {
+        let list = {
+            let mut g = self.s.ctl.lock().unwrap();
+            g.redo = false;
+            std::mem::take(&mut g.retrack).then(|| g.tracks.clone())
+        };
+        if let Some(mut t) = list {
+            t.extend(self.s.subs.lock().unwrap().tracks());
+            (self.sink)(Event::Tracks(t));
+        }
+        if self.video.0 > 0 && self.dress(self.at) {
+            self.s.redraw();
         }
     }
     fn position(&mut self, p: f64) {
@@ -534,6 +696,12 @@ impl Show<'_> {
             if g.turn != self.turn {
                 self.turn = g.turn;
                 return Got::Moved;
+            }
+            if g.redo {
+                drop(g);
+                self.redo();
+                g = self.s.ctl.lock().unwrap();
+                continue;
             }
             if let Some(k) = g.video.pop_front() {
                 g.bytes -= k.size;
@@ -585,19 +753,28 @@ impl Show<'_> {
             if self.s.stopped() || g.turn != self.turn {
                 return false;
             }
+            if g.redo {
+                drop(g);
+                self.redo();
+                g = self.s.ctl.lock().unwrap();
+                continue;
+            }
             let paused = g.paused;
             let now = Instant::now();
             if paused || self.told == Some(State::Paused) {
                 drop(g);
                 self.tell(if paused { State::Paused } else { State::Playing });
                 g = self.s.ctl.lock().unwrap();
-                if g.paused && g.turn == self.turn && !self.s.stopped() {
+                if g.paused && !g.redo && g.turn == self.turn && !self.s.stopped() {
                     g = self.s.wake.wait(g).unwrap();
                 }
                 self.clock.1 = Instant::now();
                 continue;
             }
-            let left = Duration::from_secs_f64((pts - self.s.sound().now()).clamp(0.0, 0.1)).min(left_most);
+            let left = {
+                let a = self.s.sound();
+                Duration::from_secs_f64(((pts - a.now()) / a.pace()).clamp(0.0, 0.1)).min(left_most)
+            };
             if left.is_zero() {
                 return true;
             }
@@ -614,7 +791,7 @@ impl Show<'_> {
 
 fn show(s: &Shared, sink: &EventSink, d: &Decoder, live: bool, video: bool, audio: bool) -> Result<(), PlayError> {
     static SERIAL: AtomicU64 = AtomicU64::new(1);
-    let mut me = Show { s, sink, told: None, turn: 0, last: -1.0, clock: (-1.0, Instant::now()) };
+    let mut me = Show { s, sink, told: None, turn: 0, last: -1.0, clock: (-1.0, Instant::now()), at: 0.0, video: (0, 0) };
     let (mut size, mut pts, mut shown, mut first) = ((0, 0), 0.0, Instant::now(), true);
     let (mut from, mut asked) = (0.0, Instant::now());
     loop {
@@ -725,12 +902,20 @@ fn show(s: &Shared, sink: &EventSink, d: &Decoder, live: bool, video: bool, audi
         // 마지막 그림을 남기고 다음 명령을 기다린다
         let mut g = s.ctl.lock().unwrap();
         while g.turn == me.turn && !s.stopped() {
+            if g.redo {
+                drop(g);
+                me.redo();
+                g = s.ctl.lock().unwrap();
+                continue;
+            }
             g = s.wake.wait(g).unwrap();
         }
     }
 }
 
 fn put(me: &mut Show, size: &mut (c_int, c_int), serial: &AtomicU64, (pts, w, h, rgba): (f64, c_int, c_int, Vec<u8>)) {
+    (me.at, me.video) = (pts, (w as u32, h as u32));
+    me.dress(pts);
     let paused;
     {
         let mut g = me.s.ctl.lock().unwrap();
@@ -911,6 +1096,101 @@ mod tests {
         assert!(s.beeps().is_empty());
         s.e.set_volume(1.0).unwrap();
 
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keeps_step_at_other_speeds() {
+        let (dir, clip) = blinking("fast");
+        let mut s = Stage::new();
+        s.e.set_speed(2.0).unwrap();
+        s.e.open(&Media::file(&clip), 0.0).unwrap();
+        s.wait("시작", |e| *e == Event::State(State::Playing));
+        let t = Instant::now();
+        s.wait("2.3초", |e| matches!(e, Event::Position(p) if *p > 2.3));
+        assert!((0.9..1.4).contains(&t.elapsed().as_secs_f64()), "2배속인데 {:?}", t.elapsed());
+        s.in_step(2);
+        // 재생 중에 바꾸면 바로 바뀐다(누르고 있기)
+        s.e.set_speed(0.5).unwrap();
+        s.clear();
+        let t = Instant::now();
+        s.wait("3.3초", |e| matches!(e, Event::Position(p) if *p > 3.3));
+        assert!((1.4..2.2).contains(&t.elapsed().as_secs_f64()), "0.5배속인데 {:?}", t.elapsed());
+        s.in_step(1);
+        // 소리를 0.3초 늦추면 번쩍인 뒤 0.3초에 난다
+        s.e.set_speed(1.0).unwrap();
+        s.e.set_delay(TrackKind::Audio, 0.3).unwrap();
+        s.e.seek(1.5).unwrap();
+        s.clear();
+        s.wait("2.8초", |e| matches!(e, Event::Position(p) if *p > 2.8));
+        let late = s.beeps()[0] - s.flashes()[0];
+        assert!((240..360).contains(&late.as_millis()), "{late:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn picks_tracks_and_subtitles() {
+        let dir = std::env::temp_dir().join(format!("lp-tr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let srt = |name: &str, who: &str| std::fs::write(dir.join(name), format!("1\n00:00:00,500 --> 00:00:01,500\n{who} 하나\n\n2\n00:00:02,000 --> 00:00:04,000\n{who} 둘\n")).unwrap();
+        srt("k.srt", "한");
+        srt("e.srt", "영");
+        srt("밖.srt", "밖");
+        let (clip, d) = (dir.join("t.mkv"), dir.display());
+        // 소리: 첫째는 조용하고 둘째는 삐. 자막: 영어가 앞이지만 한국어를 권한다
+        make(&clip, &format!("-f lavfi -i color=s=320x180:r=25:d=5 -f lavfi -i anullsrc=d=5 -f lavfi -i sine=1000:d=5 -i {d}/e.srt -i {d}/k.srt -map 0 -map 1 -map 2 -map 3 -map 4 -c:v mpeg4 -c:a pcm_s16le -c:s srt -metadata:s:s:0 language=eng -metadata:s:s:1 language=kor -metadata:s:s:1 title=한글 -disposition:s:0 0 -disposition:s:1 default"));
+        let mut s = Stage::new();
+        let screen = |s: &Stage| Frames(s.e.s.clone()).viewport(640, 360);
+        let shown = |s: &Stage| Frames(s.e.s.clone()).overlay().is_some();
+        screen(&s);
+        s.e.open(&Media::file(&clip), 0.0).unwrap();
+        s.wait("한 하나", |e| *e == Event::Subtitle("한 하나".into()));
+        assert!(shown(&s));
+        let list = s.events.lock().unwrap().iter().find_map(|(_, e)| if let Event::Tracks(t) = e { Some(t.clone()) } else { None }).unwrap();
+        let of = |k, i: usize| list.iter().filter(|t| t.kind == k).nth(i).unwrap().clone();
+        let (a2, en, ko) = (of(TrackKind::Audio, 1), of(TrackKind::Subtitle, 0), of(TrackKind::Subtitle, 1));
+        assert!(of(TrackKind::Audio, 0).selected && !a2.selected && !en.selected && ko.selected && ko.title.as_deref() == Some("한글") && en.language.as_deref() == Some("eng"), "{list:?}");
+        assert!(s.speaker.0.lock().unwrap().iter().all(|x| x.1 == 0.0));
+
+        // 멈춘 채로 바꿔도 바로 보인다
+        s.e.set_paused(true).unwrap();
+        s.wait("멈춤", |e| *e == Event::State(State::Paused));
+        s.e.select_track(TrackKind::Subtitle, Some(en.id)).unwrap();
+        s.wait("영 하나", |e| *e == Event::Subtitle("영 하나".into()));
+        s.e.add_subtitle(&Media::file(dir.join("밖.srt")), true).unwrap();
+        s.wait("밖 하나", |e| *e == Event::Subtitle("밖 하나".into()));
+        s.clear();
+        s.e.select_track(TrackKind::Subtitle, None).unwrap();
+        s.wait("끔", |e| *e == Event::Subtitle("".into()));
+        assert!(!shown(&s));
+        // 탐색: 그 자리의 자막. 되돌아가도 두 번 나오지 않는다
+        s.e.select_track(TrackKind::Subtitle, Some(ko.id)).unwrap();
+        s.e.seek(2.5).unwrap();
+        s.wait("한 둘", |e| *e == Event::Subtitle("한 둘".into()));
+        s.clear();
+        s.e.seek(1.0).unwrap();
+        s.wait("한 하나", |e| *e == Event::Subtitle("한 하나".into()));
+        s.e.set_delay(TrackKind::Subtitle, 1.0).unwrap();
+        s.wait("늦춤", |e| *e == Event::Subtitle("".into()));
+        s.e.set_delay(TrackKind::Subtitle, 0.0).unwrap();
+
+        // 소리 트랙: 멈춘 채로, 그 자리에서, 자막은 그대로
+        s.clear();
+        s.e.select_track(TrackKind::Audio, Some(a2.id)).unwrap();
+        s.wait("바뀐 소리", |e| matches!(e, Event::Tracks(t) if t.iter().any(|t| t.id == a2.id && t.selected) && t.iter().any(|t| t.id == ko.id && t.selected) && t.len() == 6));
+        s.wait("그 자리", |e| matches!(e, Event::Position(p) if (0.95..1.1).contains(p)));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(s.speaker.0.lock().unwrap().iter().all(|x| x.1 == 0.0), "멈췄는데 소리가 남");
+        s.e.set_paused(false).unwrap();
+        s.clear();
+        s.wait("1.6초", |e| matches!(e, Event::Position(p) if *p > 1.6));
+        assert!(!s.beeps().is_empty() || s.speaker.0.lock().unwrap().iter().any(|x| x.1 > 0.05));
+        s.e.select_track(TrackKind::Audio, None).unwrap();
+        s.clear();
+        s.wait("2.5초", |e| matches!(e, Event::Position(p) if *p > 2.5));
+        s.e.stop().unwrap();
+        s.wait("그만", |e| *e == Event::State(State::Idle));
+        assert!(!shown(&s));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -42,9 +42,9 @@ void lpff_close(LpFf *s) {
     free(s);
 }
 
-static int part_open(LpFf *s, Part *p, enum AVMediaType kind, int near, int live) {
+static int part_open(LpFf *s, Part *p, enum AVMediaType kind, int want, int near, int live) {
     const AVCodec *dec = NULL;
-    int r = p->i = av_find_best_stream(s->f, kind, -1, near, (void *)&dec, 0);
+    int r = p->i = av_find_best_stream(s->f, kind, want, near, (void *)&dec, 0);
     if (r < 0) return r;
     AVStream *st = s->f->streams[r];
     if (st->disposition & AV_DISPOSITION_ATTACHED_PIC) return p->i = AVERROR_STREAM_NOT_FOUND; // 음악 파일의 표지
@@ -58,8 +58,9 @@ static int part_open(LpFf *s, Part *p, enum AVMediaType kind, int near, int live
     return 0;
 }
 
-// stop: 1 이 되면 읽기를 그만둔다(닫을 때까지 살아 있어야 한다)
-int lpff_open(const char *url, int live, int udp, int *stop, LpFf **out) {
+// sound: 소리 트랙의 번호. -1 = 알아서, -2 = 없이
+// stop: 0 이 아니게 되면 읽기를 그만둔다(닫을 때까지 살아 있어야 한다)
+int lpff_open(const char *url, int live, int udp, int sound, int *stop, LpFf **out) {
     LpFf *s = calloc(1, sizeof *s);
     AVDictionary *o = NULL;
     int r = AVERROR(ENOMEM);
@@ -79,10 +80,10 @@ int lpff_open(const char *url, int live, int udp, int *stop, LpFf **out) {
     av_dict_free(&o);
     if (r < 0) goto fail;
     if ((r = avformat_find_stream_info(s->f, NULL)) < 0) goto fail;
-    r = part_open(s, &s->v, AVMEDIA_TYPE_VIDEO, -1, live);
-    if (part_open(s, &s->a, AVMEDIA_TYPE_AUDIO, s->v.i, live) < 0 && r < 0) goto fail; // 하나라도 있으면 된다
+    r = part_open(s, &s->v, AVMEDIA_TYPE_VIDEO, -1, -1, live);
+    if ((sound == -2 || part_open(s, &s->a, AVMEDIA_TYPE_AUDIO, sound, s->v.i, live) < 0) && r < 0) goto fail; // 하나라도 있으면 된다
     for (unsigned k = 0; k < s->f->nb_streams; k++) // 쓰지 않는 것은 읽지 않는다
-        if ((int)k != s->v.i && (int)k != s->a.i) s->f->streams[k]->discard = AVDISCARD_ALL;
+        if ((int)k != s->v.i && (int)k != s->a.i && s->f->streams[k]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) s->f->streams[k]->discard = AVDISCARD_ALL;
     s->start = s->f->start_time == AV_NOPTS_VALUE ? 0 : s->f->start_time / (double)AV_TIME_BASE;
     *out = s;
     return 0;
@@ -95,8 +96,30 @@ double lpff_duration(LpFf *s) { return s->f->duration == AV_NOPTS_VALUE ? -1 : s
 
 int lpff_has(LpFf *s, int audio) { return (audio ? s->a.i : s->v.i) >= 0; }
 
-// 다음 조각. 1 = 영상, 2 = 소리, 0 = 끝, 음수 = 오류. at 은 그 조각의 시각(모르면 -1)
-int lpff_read(LpFf *s, AVPacket **out, double *at, int *size) {
+AVFormatContext *lpff_format(LpFf *s) { return s->f; }
+double lpff_start(LpFf *s) { return s->start; }
+// i 번째 트랙. 돌려주는 것은 종류: 1 = 영상, 2 = 소리, 3 = 자막, 0 = 그 밖, -1 = 더 없음
+int lpff_track(LpFf *s, int i, const char **title, const char **lang, const char **codec, int *used, int *first) {
+    if (i >= (int)s->f->nb_streams) return -1;
+    AVStream *st = s->f->streams[i];
+    AVDictionaryEntry *e = av_dict_get(st->metadata, "title", NULL, 0);
+    *title = e ? e->value : NULL;
+    e = av_dict_get(st->metadata, "language", NULL, 0);
+    *lang = e && strcmp(e->value, "und") ? e->value : NULL;
+    *codec = avcodec_get_name(st->codecpar->codec_id);
+    *used = i == s->v.i || i == s->a.i;
+    *first = !!(st->disposition & (AV_DISPOSITION_DEFAULT | AV_DISPOSITION_FORCED));
+    if (st->disposition & AV_DISPOSITION_ATTACHED_PIC) return 0;
+    switch (st->codecpar->codec_type) {
+    case AVMEDIA_TYPE_VIDEO: return 1;
+    case AVMEDIA_TYPE_AUDIO: return 2;
+    case AVMEDIA_TYPE_SUBTITLE: return 3;
+    default: return 0;
+    }
+}
+
+// 다음 조각. 1 = 영상, 2 = 소리, 3 = 자막(stream 번째), 0 = 끝, 음수 = 오류. at 은 그 조각의 시각(모르면 -1)
+int lpff_read(LpFf *s, AVPacket **out, double *at, int *size, int *stream) {
     AVPacket *k = av_packet_alloc();
     if (!k) return AVERROR(ENOMEM);
     for (;;) {
@@ -106,12 +129,14 @@ int lpff_read(LpFf *s, AVPacket **out, double *at, int *size) {
             return r == AVERROR_EOF ? 0 : r;
         }
         int v = k->stream_index == s->v.i;
-        if (v || k->stream_index == s->a.i) {
+        int sub = s->f->streams[k->stream_index]->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE;
+        *stream = k->stream_index;
+        if (v || sub || k->stream_index == s->a.i) {
             int64_t t = k->dts == AV_NOPTS_VALUE ? k->pts : k->dts;
             *at = t == AV_NOPTS_VALUE ? -1 : t * (v ? s->v.unit : s->a.unit) - s->start;
             *size = k->size;
             *out = k;
-            return v ? 1 : 2;
+            return v ? 1 : sub ? 3 : 2;
         }
         av_packet_unref(k);
     }

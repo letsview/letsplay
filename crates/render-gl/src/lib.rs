@@ -11,9 +11,39 @@ struct Gl {
     gl: glow::Context,
     program: glow::Program,
     vao: glow::VertexArray,
+    video: Tex,
+    over: Tex,
+}
+/// 올려 둔 그림
+struct Tex {
     tex: glow::Texture,
     serial: u64,
-    size: (u32, u32),
+    size: (i32, i32),
+}
+impl Tex {
+    unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
+        let tex = gl.create_texture()?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32);
+        }
+        Ok(Self { tex, serial: 0, size: (0, 0) })
+    }
+    unsafe fn put(&mut self, gl: &glow::Context, serial: u64, (w, h): (i32, i32), rgba: &[u8]) {
+        gl.bind_texture(glow::TEXTURE_2D, Some(self.tex));
+        if self.serial == serial {
+            return;
+        }
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+        gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+        let px = glow::PixelUnpackData::Slice(Some(rgba));
+        if self.size == (w, h) {
+            gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, px);
+        } else {
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, px);
+        }
+        (self.serial, self.size) = (serial, (w, h));
+    }
 }
 
 impl GlFrameRenderer {
@@ -24,7 +54,7 @@ impl GlFrameRenderer {
 
 // 큰 삼각형 하나로 화면을 덮는다. 텍스처는 위에서 아래로라 y 를 뒤집는다
 const VS: &str = "out vec2 uv; void main(){ vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2)); uv=vec2(p.x,1.0-p.y); gl_Position=vec4(p*2.0-1.0,0.0,1.0); }";
-const FS: &str = "in vec2 uv; out vec4 c; uniform sampler2D t; void main(){ c=vec4(texture(t,uv).rgb,1.0); }";
+const FS: &str = "in vec2 uv; out vec4 c; uniform sampler2D t; void main(){ c=texture(t,uv); }";
 
 unsafe fn build(gl: glow::Context) -> Result<Gl, String> {
     let es = gl.version().is_embedded;
@@ -45,12 +75,8 @@ unsafe fn build(gl: glow::Context) -> Result<Gl, String> {
         return Err(gl.get_program_info_log(program));
     }
     let vao = gl.create_vertex_array()?;
-    let tex = gl.create_texture()?;
-    gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-    for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] {
-        gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32);
-    }
-    Ok(Gl { gl, program, vao, tex, serial: 0, size: (0, 0) })
+    let (video, over) = (Tex::new(&gl)?, Tex::new(&gl)?);
+    Ok(Gl { gl, program, vao, video, over })
 }
 
 impl FrameRenderer for GlFrameRenderer {
@@ -76,25 +102,25 @@ impl FrameRenderer for GlFrameRenderer {
             gl.disable(glow::DEPTH_TEST);
             gl.clear_color(0.0, 0.0, 0.0, 1.0);
             gl.clear(glow::COLOR_BUFFER_BIT);
+            self.frames.viewport(width, height);
             let Some(f) = self.frames.current() else { return };
             gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(g.tex));
-            if g.serial != f.serial {
-                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
-                gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
-                let (w, h, px) = (f.width as i32, f.height as i32, glow::PixelUnpackData::Slice(Some(&f.rgba)));
-                if g.size == (f.width, f.height) {
-                    gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, px);
-                } else {
-                    gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, px);
-                }
-                (g.serial, g.size) = (f.serial, (f.width, f.height));
-            }
-            let (x, y, w, h) = fit((f.width, f.height), (width, height));
-            gl.viewport(x, y, w, h);
             gl.use_program(Some(g.program));
             gl.bind_vertex_array(Some(g.vao));
+            g.video.put(gl, f.serial, (f.width as i32, f.height as i32), &f.rgba);
+            let (x, y, w, h) = fit((f.width, f.height), (width, height));
+            gl.viewport(x, y, w, h);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            if let Some(o) = self.frames.overlay() {
+                g.over.put(gl, o.serial, (o.width, o.height), &o.rgba);
+                let (sx, sy) = (width as f64 / o.screen.0 as f64, height as f64 / o.screen.1 as f64);
+                let (w, h) = ((o.width as f64 * sx).round() as i32, (o.height as f64 * sy).round() as i32);
+                gl.viewport((o.x as f64 * sx).round() as i32, height - (o.y as f64 * sy).round() as i32 - h, w, h);
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                gl.disable(glow::BLEND);
+            }
             gl.bind_vertex_array(None);
             gl.use_program(None);
         }
@@ -105,7 +131,8 @@ impl FrameRenderer for GlFrameRenderer {
             unsafe {
                 g.gl.delete_program(g.program);
                 g.gl.delete_vertex_array(g.vao);
-                g.gl.delete_texture(g.tex);
+                g.gl.delete_texture(g.video.tex);
+                g.gl.delete_texture(g.over.tex);
             }
         }
     }
