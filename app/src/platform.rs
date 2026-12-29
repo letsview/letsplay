@@ -14,7 +14,12 @@ pub fn attach_video(w: &tauri::WebviewWindow, r: Box<dyn FrameRenderer>) -> Resu
     lp_platform_linux::attach(&w.default_vbox().map_err(|e| e.to_string())?, r)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub fn attach_video(w: &tauri::WebviewWindow, r: Box<dyn FrameRenderer>) -> Result<Arc<AtomicU64>, String> {
+    lp_platform_windows::attach(w.hwnd().map_err(|e| e.to_string())?.0, r)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn attach_video(_: &tauri::WebviewWindow, _: Box<dyn FrameRenderer>) -> Result<Arc<AtomicU64>, String> {
     Err("이 OS 의 영상 화면은 아직 없음".into())
 }
@@ -24,7 +29,11 @@ pub fn attach_video(_: &tauri::WebviewWindow, _: Box<dyn FrameRenderer>) -> Resu
 pub fn fonts(w: &tauri::WebviewWindow) -> Vec<String> {
     w.default_vbox().map(|b| lp_platform_linux::fonts(&b)).unwrap_or_default()
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub fn fonts(_: &tauri::WebviewWindow) -> Vec<String> {
+    lp_platform_windows::fonts()
+}
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn fonts(_: &tauri::WebviewWindow) -> Vec<String> {
     vec![]
 }
@@ -34,7 +43,11 @@ pub fn fonts(_: &tauri::WebviewWindow) -> Vec<String> {
 pub fn keep_awake() -> impl Fn(bool) + Send + Sync {
     lp_platform_linux::keep_awake()
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub fn keep_awake() -> impl Fn(bool) + Send + Sync {
+    lp_platform_windows::keep_awake()
+}
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn keep_awake() -> impl Fn(bool) + Send + Sync {
     |_| {}
 }

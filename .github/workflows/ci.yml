@@ -119,13 +119,78 @@ jobs:
           for i in 1 2 3; do scripts/smoke.sh "$PWD"/*.AppImage; done
           LETSPLAY_ENGINE=ffmpeg scripts/smoke.sh "$PWD"/*.AppImage
 
-  # 앱은 아직 Windows 에서 영상을 붙이지 못한다 — 중립 계층만 시험하고 libmpv 엔진은 컴파일만 본다
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 30
+  # 함께 넣을 libmpv·FFmpeg 은 리눅스에서 만든다
+  libmpv-windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - id: made
+        uses: actions/cache@v4
+        with:
+          path: |
+            .libmpv-windows
+            !.libmpv-windows/build
+          key: libmpv-windows-${{ hashFiles('scripts/libmpv-windows.sh', 'scripts/libmpv.sh', 'scripts/Dockerfile.windows') }}
+      - if: steps.made.outputs.cache-hit != 'true'
+        run: env UID=$(id -u) GID=$(id -g) docker compose run --rm libmpv-windows
+      # 화면이 온통 빨간 시험용 영상
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg && ffmpeg -loglevel error -f lavfi -i color=red:s=1280x720:r=30:d=60 -c:v libx264 -preset ultrafast -pix_fmt yuv420p .libmpv-windows/red.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-windows
+          include-hidden-files: true
+          path: |
+            .libmpv-windows/app
+            .libmpv-windows/doc
+            .libmpv-windows/red.mp4
+          if-no-files-found: error
+
+  windows:
+    needs: libmpv-windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: libmpv-windows, path: .libmpv-windows }
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -p lp-core -p lp-session -p lp-webdav
-      - run: cargo check --locked --all-targets -p lp-engine-mpv
+      - name: 함께 넣는 libmpv 로 엔진 시험
+        shell: bash
+        run: mkdir -p target/debug/deps && cp .libmpv-windows/app/*.dll target/debug/deps/ && cargo test --locked -p lp-engine-mpv && cargo check --locked --all-targets -p lp-platform-windows
+      - name: 설치 파일 만들기
+        working-directory: app
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis -- --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+  # 설치해서 영상이 나오는지. 이 PC 에는 그래픽 카드가 없어 OpenGL 은 Mesa 로 돌린다
+  run-windows:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: got }
+      - name: 설치
+        shell: bash
+        run: |
+          curl -fsSL -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z
+          echo "13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c  mesa.7z" | sha256sum -c
+          7z x -y -omesa mesa.7z >/dev/null
+          MSYS2_ARG_CONV_EXCL='*' got/windows/*.exe /S
+          D=$(dirname "$(find "$LOCALAPPDATA" -maxdepth 3 -iname 'letsplay.exe' | head -1)"); ls -l "$D"
+          cp mesa/x64/opengl32.dll mesa/x64/libgallium_wgl.dll "$D/"
+          echo "APP=$(cygpath -w "$D")\\letsplay.exe" >> "$GITHUB_ENV"
+      - name: 영상이 나오는지
+        shell: pwsh
+        run: ./scripts/smoke.ps1 -App $env:APP -Video (Resolve-Path got/libmpv-windows/red.mp4) -Shot shot.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows-screen, path: shot.png }

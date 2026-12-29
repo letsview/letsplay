@@ -41,7 +41,12 @@ impl Mpv {
     fn choose_decoder(&self) -> Result<(), PlayError> {
         let way = match (self.hardware.load(Ordering::SeqCst), self.nvidia.load(Ordering::SeqCst)) {
             (false, _) => "no".into(),
-            (true, nvidia) => std::env::var("LETSPLAY_HWDEC").unwrap_or_else(|_| if nvidia { "nvdec-copy" } else { "auto-safe" }.into()),
+            (true, nvidia) => std::env::var("LETSPLAY_HWDEC").unwrap_or_else(|_| match nvidia {
+                _ if cfg!(windows) => "auto-copy-safe", // 창에 그리는 OpenGL 은 D3D11 이 푼 그림을 그대로 받지 못한다
+                true => "nvdec-copy",
+                false => "auto-safe",
+            }
+            .into()),
         };
         self.set("hwdec", &way)
     }
@@ -682,6 +687,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn nvidia_does_not_share_memory_with_the_screen() {
         let mut e = MpvEngine::new(std::sync::Arc::new(|_| {})).unwrap();

@@ -29,3 +29,6 @@ keyring = { version = "3", features = ["async-secret-service", "async-io", "cryp
 
 [target.'cfg(target_os = "linux")'.dependencies]
 lp-platform-linux.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+lp-platform-windows.workspace = true

@@ -5,5 +5,11 @@ services:
     image: letsplay-build
     user: "${UID:-1000}:${GID:-1000}" # 만든 파일이 root 의 것이 되지 않게
     volumes: [".:/work", "cache:/cache"]
+  # Windows 용 libmpv 만들기: docker compose run --rm libmpv-windows
+  libmpv-windows:
+    build: { context: scripts, dockerfile: Dockerfile.windows }
+    image: letsplay-build-windows
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes: [".:/work"]
 volumes:
   cache:

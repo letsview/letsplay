@@ -2343,6 +2343,7 @@ dependencies = [
  "lp-engine-ffmpeg",
  "lp-engine-mpv",
  "lp-platform-linux",
+ "lp-platform-windows",
  "lp-render-gl",
  "lp-session",
  "lp-webdav",
@@ -2498,6 +2499,16 @@ dependencies = [
  "gtk",
  "libloading 0.8.9",
  "lp-core",
+]
+
+[[package]]
+name = "lp-platform-windows"
+version = "0.1.0"
+dependencies = [
+ "lp-core",
+ "lp-engine-mpv",
+ "lp-render-gl",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

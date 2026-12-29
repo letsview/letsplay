@@ -1,0 +1,8 @@
+# Windows 용 libmpv·FFmpeg 을 만드는 환경
+FROM ubuntu:24.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git make patch pkg-config nasm meson ninja-build cmake gcc g++ python3-jinja2 \
+      gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64 mingw-w64-tools \
+    && update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix && update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix && rm -rf /var/lib/apt/lists/*
+ENV HOME=/tmp
+WORKDIR /work
+CMD ["scripts/libmpv-windows.sh"]

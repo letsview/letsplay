@@ -13,7 +13,7 @@
   "bundle": {
     "active": true,
     "targets": ["deb"],
-    "icon": ["icons/icon.png"],
+    "icon": ["icons/icon.png", "icons/icon.ico"],
     "category": "Video",
     "shortDescription": "Play videos from local files, WebDAV and RTSP",
     "publisher": "letsview",

@@ -1,6 +1,6 @@
 # LetsPlay
 
-로컬 파일·WebDAV·RTSP 영상을 재생하는 플레이어. Tauri v2 + Rust. 리눅스부터 만들고 있다.
+로컬 파일·WebDAV·RTSP 영상을 재생하는 플레이어. Tauri v2 + Rust. 리눅스와 Windows(만드는 중).
 
 ## 구조
 
@@ -17,6 +17,7 @@ crates/engine-ffmpeg   FFmpeg 엔진(소리·자막·색 변환을 직접 맡는
 crates/audio-cpal      소리 장치로 내보내기(FFmpeg 엔진이 쓴다. libmpv 는 스스로 내보낸다)
 crates/render-gl       프레임만 주는 엔진을 OpenGL 로 그리는 공용 렌더러
 crates/platform-linux  웹 화면 아래의 GtkGLArea (X11·Wayland 공용)
+crates/platform-windows  웹 화면 아래의 자식 창에 따로 도는 스레드가 OpenGL(WGL)로 그린다
 ```
 
 규칙
@@ -46,7 +47,14 @@ docker compose run --rm appimage                # target/release/bundle/appimage
 docker compose build                            # scripts/Dockerfile 이나 libmpv.sh 의 패키지를 바꿨을 때
 ```
 
-master 에 push 하면 GitHub Actions(`ci`)가 리눅스·Windows 시험을 돌리고, deb 는 우분투 22.04·24.04, AppImage 는 우분투·페도라에서 영상이 나오는지 본다. 만든 파일은 실행 결과의 산출물에 있다.
+Windows — 함께 넣을 libmpv 와 FFmpeg 은 리눅스의 컨테이너에서 AppImage 와 같은 버전으로 빌드하고, 설치 파일은 Windows 에서 만든다.
+
+```sh
+docker compose run --rm libmpv-windows          # .libmpv-windows/app/*.dll
+cd app && cargo tauri build --bundles nsis      # (Windows 에서) target/release/bundle/nsis/*.exe
+```
+
+master 에 push 하면 GitHub Actions(`ci`)가 리눅스·Windows 시험을 돌리고, deb 는 우분투 22.04·24.04, AppImage 는 우분투·페도라에서, Windows 설치 파일은 Windows 에서 영상이 나오는지 본다. 만든 파일은 실행 결과의 산출물에 있다.
 
 ## 빌드 (Ubuntu 22.04 이상)
 
@@ -63,13 +71,13 @@ scripts/test.sh
 |---|---|
 | `LETSPLAY_ENGINE` | `mpv`(기본) · `ffmpeg` · `fake`(라이브러리 없이 화면만). 설정에서 고른 것보다 먼저다 |
 | `LETSPLAY_LOG=1` | 상태 변화와 초당 그린 횟수를 stderr 로 |
-| `LETSPLAY_HWDEC=방식` | libmpv 의 `hwdec` 값을 직접 정한다(기본은 `auto-safe`, NVIDIA 에서는 `nvdec-copy`) |
+| `LETSPLAY_HWDEC=방식` | libmpv 의 `hwdec` 값을 직접 정한다(기본은 `auto-safe`, NVIDIA 에서는 `nvdec-copy`, Windows 에서는 `auto-copy-safe`) |
 | `LETSPLAY_MPV_LOG=파일` | mpv 의 자세한 기록. **연 주소의 비밀번호가 그대로 남는다** |
 
 ## 남은 일
 
-릴리스 자동화 → Windows(영상 붙이기, LGPL libmpv 포함) → 모바일
+Windows(FFmpeg 엔진, 전용 설정) → 릴리스 자동화 → 모바일
 
 ## 라이선스
 
-[MIT](LICENSE-MIT) 또는 [Apache-2.0](LICENSE-APACHE) 가운데 원하는 것. libmpv·FFmpeg 은 이 저장소에 들어 있지 않으며 각자의 라이선스를 따른다. AppImage 에는 고치지 않은 LGPL 빌드가 들어 있고, 소스와 빌드 방법은 `scripts/libmpv.sh` 에 있다.
+[MIT](LICENSE-MIT) 또는 [Apache-2.0](LICENSE-APACHE) 가운데 원하는 것. libmpv·FFmpeg 은 이 저장소에 들어 있지 않으며 각자의 라이선스를 따른다. AppImage 와 Windows 설치 파일에는 고치지 않은 LGPL 빌드가 들어 있고, 소스와 빌드 방법은 `scripts/libmpv.sh`·`scripts/libmpv-windows.sh` 에 있다.
