@@ -83,8 +83,9 @@ fn install(parent: HWND) -> Result<Surface, String> {
             return Err(failed("영상 창을 등록하지 못함"));
         }
         let (width, height) = size(parent);
-        // 마우스와 글쇠는 위에 있는 웹 화면의 것이라 꺼 둔다(WS_DISABLED)
-        let child = CreateWindowExW(WS_EX_NOPARENTNOTIFY, class.lpszClassName, null(), WS_CHILD | WS_VISIBLE | WS_DISABLED | WS_CLIPSIBLINGS, 0, 0, width, height, parent, null_mut(), module, null());
+        // 마우스와 글쇠는 위에 있는 웹 화면의 것이라 꺼 둔다(WS_DISABLED).
+        // WS_CLIPSIBLINGS 는 쓰지 않는다. 투명해도 웹 화면의 창이 위를 다 덮고 있어, 그리는 것이 모두 잘려 나간다
+        let child = CreateWindowExW(WS_EX_NOPARENTNOTIFY, class.lpszClassName, null(), WS_CHILD | WS_VISIBLE | WS_DISABLED, 0, 0, width, height, parent, null_mut(), module, null());
         if child.is_null() {
             return Err(failed("영상 창을 만들지 못함"));
         }
@@ -113,6 +114,12 @@ unsafe fn size(w: HWND) -> (i32, i32) {
 /// 앱의 창이 커지면 영상 창도 커진다
 unsafe extern "system" fn on_parent(w: HWND, m: u32, a: WPARAM, b: LPARAM, _: usize, child: usize) -> LRESULT {
     let r = DefSubclassProc(w, m, a, b);
+    // Tauri 는 투명한 창의 바탕을 영상 위에까지 칠한다. 멈춰 있으면 다음 그림이 없으므로 다시 그린다
+    if m == WM_PAINT {
+        if let Some(s) = SURFACE.get() {
+            let _ = s.jobs.send(Job::Draw);
+        }
+    }
     if m == WM_SIZE && a != SIZE_MINIMIZED as usize {
         let (width, height) = size(w);
         SetWindowPos(child as HWND, HWND_BOTTOM, 0, 0, width, height, SWP_NOACTIVATE);
