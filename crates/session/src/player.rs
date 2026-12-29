@@ -270,6 +270,18 @@ impl Player {
         drop(old); // 잠그지 않은 채로 닫는다
     }
 
+    /// 앱을 끝낼 때. 보던 자리를 남기고 엔진을 닫는다. 푸는 중에 프로그램이 끝나면 그래픽 드라이버(nvcuvid)가
+    /// 자기를 치우다가 멈추거나 죽는다
+    pub fn close(&self) {
+        let _one = self.changing.lock().unwrap(); // 엔진을 바꾸는 중이면 다 바꾼 뒤에
+        self.save();
+        let mut g = self.lock();
+        g.engine_no += 1; // 닫히면서 알리는 것이 남긴 자리를 바꾸지 않게
+        g.stop_measuring();
+        drop(g);
+        self.disable(PlayError::new(ErrorKind::Engine, "끝내는 중"));
+    }
+
     /// 목록을 갈아 끼우고 첫 번째부터 재생한다. 자막 파일이 섞여 있으면 첫 영상에, 자막뿐이면 보던 것에 붙인다
     pub fn open(&self, list: Vec<Media>) -> Result<(), PlayError> {
         let (subs, list): (Vec<_>, Vec<_>) = list.into_iter().partition(Media::is_subtitle);
@@ -1339,6 +1351,56 @@ mod tests {
         }
         let (p, _rx) = player(&paths);
         assert!(!p.preferences().autoplay_next && p.preferences().resume);
+    }
+
+    /// 끝낼 때 엔진을 닫고, 그 뒤에 온 알림은 남긴 자리를 바꾸지 않는다
+    #[test]
+    fn close_drops_the_engine() {
+        struct Closes(fake::FakeEngine, Arc<AtomicI32>);
+        impl Drop for Closes {
+            fn drop(&mut self) {
+                self.1.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        impl MediaEngine for Closes {
+            fn name(&self) -> &'static str {
+                self.0.name()
+            }
+            fn capabilities(&self) -> Capabilities {
+                Capabilities::default()
+            }
+            fn take_video(&mut self) -> Option<VideoOutput> {
+                self.0.take_video()
+            }
+            fn open(&mut self, m: &Media, at: f64) -> Result<(), PlayError> {
+                self.0.open(m, at)
+            }
+            fn stop(&mut self) -> Result<(), PlayError> {
+                self.0.stop()
+            }
+            fn set_paused(&mut self, on: bool) -> Result<(), PlayError> {
+                self.0.set_paused(on)
+            }
+        }
+        let paths = temp_paths("close");
+        let (closed, sinks) = (Arc::new(AtomicI32::new(0)), Arc::new(Mutex::new(vec![])));
+        let (n, kept) = (closed.clone(), sinks.clone());
+        let make = move |_: &str, s: EventSink| -> Result<Box<dyn MediaEngine>, PlayError> {
+            kept.lock().unwrap().push(s.clone());
+            Ok(Box::new(Closes(fake::FakeEngine::new(s), n.clone())))
+        };
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let p = Player::new(paths.clone(), make, Arc::new(Nas), Arc::new(move |u| drop(tx.lock().unwrap().send(u))));
+        p.open(vec![Media::file("/가.mp4")]).unwrap();
+        wait(&rx, "재생", state(State::Playing));
+        p.close();
+        assert_eq!(closed.load(Ordering::SeqCst), 1, "엔진을 닫지 않음");
+        let at = p.lock().position;
+        sinks.lock().unwrap()[0](Event::Position(77.0));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(p.lock().position, at);
+        assert!(p.open(vec![Media::file("/나.mp4")]).is_err());
     }
 
     /// 전에 기본이라 적힌 libmpv 는 새 기본을 따르고, 직접 고른 것은 지킨다

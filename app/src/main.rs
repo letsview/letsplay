@@ -398,7 +398,8 @@ fn main() {
         .expect("앱을 켜지 못함")
         .run(|app, e| {
             if let RunEvent::Exit = e {
-                app.state::<Player>().save();
+                platform::quit_within(std::time::Duration::from_secs(3));
+                app.state::<Player>().close();
             }
         });
 }

@@ -78,6 +78,18 @@ pub fn on_quit(f: impl Fn() + Clone + 'static) {
     }
 }
 
+/// 이만큼 지나도 끝나지 않았으면 뒷정리를 건너뛰고 끝낸다. 저장은 그 전에 되어 있어야 한다
+pub fn quit_within(limit: std::time::Duration) {
+    unsafe extern "C" {
+        fn _exit(code: i32) -> !;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(limit);
+        eprintln!("끝내다가 멈춰 강제로 끝냄");
+        unsafe { _exit(0) }
+    });
+}
+
 /// 보는 동안 화면이 꺼지거나 잠기지 않게 한다. 돌려준 것을 true 로 부르면 막고 false 로 부르면 푼다.
 /// 데스크톱이 답하지 않아도 재생이 기다리지 않게 따로 도는 스레드에서 부탁한다. 앱이 꺼지면 데스크톱이 스스로 푼다
 pub fn keep_awake() -> impl Fn(bool) + Send + Sync {

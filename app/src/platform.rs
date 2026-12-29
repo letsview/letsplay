@@ -17,6 +17,14 @@ pub fn on_quit(f: impl Fn() + Clone + 'static) {
     let _ = f;
 }
 
+/// 끝내다가 드라이버나 끊긴 서버를 기다리느라 멈춰도 이 안에는 끝낸다
+pub fn quit_within(limit: std::time::Duration) {
+    #[cfg(target_os = "linux")]
+    lp_platform_linux::quit_within(limit);
+    #[cfg(not(target_os = "linux"))]
+    let _ = limit;
+}
+
 #[cfg(target_os = "linux")]
 pub fn attach_video(w: &tauri::WebviewWindow, r: Box<dyn FrameRenderer>) -> Result<Arc<AtomicU64>, String> {
     lp_platform_linux::attach(&w.default_vbox().map_err(|e| e.to_string())?, r)
