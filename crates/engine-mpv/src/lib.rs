@@ -26,10 +26,26 @@ pub(crate) struct Mpv {
     redraw: Mutex<Option<RedrawFn>>,
     /// 글자 자막은 앱이 그린다
     by_app: AtomicBool,
+    /// 그래픽 카드로 풀기
+    hardware: AtomicBool,
+    /// 화면을 NVIDIA 드라이버로 그린다
+    nvidia: AtomicBool,
 }
 // mpv 의 클라이언트 API 는 여러 스레드에서 불러도 된다
 unsafe impl Send for Mpv {}
 unsafe impl Sync for Mpv {}
+
+impl Mpv {
+    /// NVIDIA 에서 푼 그림을 화면(OpenGL)과 메모리째 나눠 쓰면 창 크기를 바꿀 때 서로 기다리느라 멈춘다.
+    /// 거기서는 보통 메모리로 받아 다시 올린다. 푸는 일은 그대로 그래픽 카드가 한다
+    fn choose_decoder(&self) -> Result<(), PlayError> {
+        let way = match (self.hardware.load(Ordering::SeqCst), self.nvidia.load(Ordering::SeqCst)) {
+            (false, _) => "no".into(),
+            (true, nvidia) => std::env::var("LETSPLAY_HWDEC").unwrap_or_else(|_| if nvidia { "nvdec-copy" } else { "auto-safe" }.into()),
+        };
+        self.set("hwdec", &way)
+    }
+}
 
 impl Drop for Mpv {
     fn drop(&mut self) {
@@ -140,7 +156,7 @@ impl MpvEngine {
         if h.is_null() {
             return Err(engine("만들지 못함".into()));
         }
-        let mpv = Arc::new(Mpv { api, h, quit: AtomicBool::new(false), live: AtomicBool::new(false), cover: AtomicU8::new(SHOWN), redraw: Mutex::default(), by_app: AtomicBool::new(false) });
+        let mpv = Arc::new(Mpv { api, h, quit: AtomicBool::new(false), live: AtomicBool::new(false), cover: AtomicU8::new(SHOWN), redraw: Mutex::default(), by_app: AtomicBool::new(false), hardware: AtomicBool::new(true), nvidia: AtomicBool::new(false) });
         for (k, v) in [
             ("vo", "libmpv"),
             ("hwdec", "auto-safe"),
@@ -195,6 +211,7 @@ impl MpvEngine {
         mpv.check(unsafe { (mpv.api.request_log)(h, c"warn".as_ptr()) })?;
         let normal = LIVE.iter().filter_map(|(k, _)| Some((*k, mpv.get(k)?))).collect();
         let ass_override = mpv.get("sub-ass-override").unwrap_or("yes".into());
+        let _ = mpv.set("deinterlace", "auto"); // 비월 주사로 표시된 그림만. 옛 mpv 에는 없는 값이다
         let own_ratio = mpv.get("video-aspect-override").unwrap_or("-1".into());
         let m = mpv.clone();
         let events = std::thread::Builder::new().name("mpv-events".into()).spawn(move || Pump::new(m, sink).run()).map_err(|e| engine(e.to_string()))?;
@@ -295,7 +312,8 @@ impl MediaEngine for MpvEngine {
         self.mpv.command_raw(&args).map_err(|_| bad("파일이 없거나 읽을 수 없는 형식입니다".into())) // mpv 는 까닭을 나누어 주지 않는다
     }
     fn configure(&mut self, o: &EngineOptions) -> Result<(), PlayError> {
-        self.mpv.set("hwdec", if o.hardware { "auto-safe" } else { "no" })?;
+        self.mpv.hardware.store(o.hardware, Ordering::SeqCst);
+        self.mpv.choose_decoder()?;
         let (m, s) = (&self.mpv, &o.subtitle);
         m.set("sub-scale", &format!("{:.3}", s.scale))?;
         m.set("sub-font", if s.font.is_empty() { "sans-serif" } else { &s.font })?;
@@ -662,6 +680,17 @@ mod tests {
         e.configure(&EngineOptions { hardware: false, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
         assert_eq!(e.mpv.get("sub-visibility").as_deref(), Some("yes"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn nvidia_does_not_share_memory_with_the_screen() {
+        let mut e = MpvEngine::new(std::sync::Arc::new(|_| {})).unwrap();
+        let mut now = |hardware, nvidia| {
+            e.mpv.nvidia.store(nvidia, Ordering::SeqCst);
+            e.configure(&EngineOptions { hardware, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
+            e.mpv.get("hwdec").unwrap()
+        };
+        assert_eq!([now(true, false), now(true, true), now(false, true)], ["auto-safe", "nvdec-copy", "no"]);
     }
 
     /// 실시간을 본 뒤 파일을 열면 실시간용 설정이 남지 않는다

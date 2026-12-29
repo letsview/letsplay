@@ -52,14 +52,18 @@ extern "C" fn updated(ctx: *mut c_void) {
     }
 }
 
-fn software(load: Loader) -> bool {
-    const RENDERER: u32 = 0x1F01;
+const VENDOR: u32 = 0x1F00;
+const RENDERER: u32 = 0x1F01;
+/// 화면을 그리는 드라이버가 알려 주는 이름
+fn graphics(load: Loader, what: u32) -> String {
     let f = load("glGetString");
     if f.is_null() {
-        return false;
+        return String::new();
     }
-    let name = unsafe { std::mem::transmute::<*const c_void, unsafe extern "system" fn(u32) -> *const c_char>(f)(RENDERER) };
-    let name = if name.is_null() { Default::default() } else { unsafe { CStr::from_ptr(name) }.to_string_lossy() };
+    let name = unsafe { std::mem::transmute::<*const c_void, unsafe extern "system" fn(u32) -> *const c_char>(f)(what) };
+    if name.is_null() { String::new() } else { unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned() }
+}
+fn software(name: &str) -> bool {
     ["llvmpipe", "softpipe", "swrast", "SwiftShader"].iter().any(|n| name.contains(n))
 }
 
@@ -68,9 +72,11 @@ impl FrameRenderer for MpvRenderer {
         let Graphics::OpenGl { load: loader, display } = gfx else { return Err("OpenGL 이 아님".into()) };
         self.release();
         self.clear = Clear::new(loader);
+        self.mpv.nvidia.store(graphics(loader, VENDOR).contains("NVIDIA"), Ordering::SeqCst);
+        self.mpv.choose_decoder().map_err(|e| e.message)?;
         // 그래픽 카드 없이 CPU 로 그릴 때(가상 머신 등) mpv 0.37 + Mesa 25 는 자주 검은 화면을 낸다.
         // 단순한 그리기는 괜찮고 훨씬 가볍다
-        self.mpv.set("gpu-dumb-mode", if software(loader) { "yes" } else { "auto" }).map_err(|e| e.message)?;
+        self.mpv.set("gpu-dumb-mode", if software(&graphics(loader, RENDERER)) { "yes" } else { "auto" }).map_err(|e| e.message)?;
         // 함수 주소는 만드는 동안에만 찾는다
         let mut init = ffi::opengl_init { get_proc_address: load, ctx: loader as *const Loader as *mut c_void, extra_exts: std::ptr::null() };
         let mut params = vec![

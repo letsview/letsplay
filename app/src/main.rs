@@ -326,14 +326,26 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(v) = player.take_video() {
         match platform::attach_video(&app.get_webview_window("main").ok_or("창이 없음")?, renderer(v)) {
             Ok(n) => {
-                std::thread::spawn(move || loop {
-                    let before = n.load(Ordering::Relaxed);
-                    std::thread::sleep(std::time::Duration::from_secs(1));
-                    let d = n.load(Ordering::Relaxed) - before;
-                    if d > 0 {
-                        log(|| format!("그리기 {d}/초"));
-                    }
-                });
+                // 기록할 때만 돈다. 멈칫한 것도 보이게 그림 사이가 가장 길었던 때를 함께 적는다
+                if std::env::var_os("LETSPLAY_LOG").is_some() {
+                    std::thread::spawn(move || {
+                        let (mut seen, mut last) = (n.load(Ordering::Relaxed), std::time::Instant::now());
+                        loop {
+                            let (before, mut gap) = (seen, 0);
+                            for _ in 0..100 {
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                                let now = n.load(Ordering::Relaxed);
+                                if now != seen {
+                                    gap = gap.max(last.elapsed().as_millis());
+                                    (seen, last) = (now, std::time::Instant::now());
+                                }
+                            }
+                            if seen != before {
+                                log(|| format!("그리기 {}/초, 가장 긴 사이 {gap}ms", seen - before));
+                            }
+                        }
+                    });
+                }
             }
             Err(m) => player.disable(PlayError::new(ErrorKind::Engine, m)),
         }

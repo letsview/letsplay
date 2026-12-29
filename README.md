@@ -63,6 +63,7 @@ scripts/test.sh
 |---|---|
 | `LETSPLAY_ENGINE` | `mpv`(기본) · `ffmpeg` · `fake`(라이브러리 없이 화면만). 설정에서 고른 것보다 먼저다 |
 | `LETSPLAY_LOG=1` | 상태 변화와 초당 그린 횟수를 stderr 로 |
+| `LETSPLAY_HWDEC=방식` | libmpv 의 `hwdec` 값을 직접 정한다(기본은 `auto-safe`, NVIDIA 에서는 `nvdec-copy`) |
 | `LETSPLAY_MPV_LOG=파일` | mpv 의 자세한 기록. **연 주소의 비밀번호가 그대로 남는다** |
 
 ## 남은 일
