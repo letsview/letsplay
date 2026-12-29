@@ -184,6 +184,7 @@ const quick = () => {
 };
 addEventListener("contextmenu", (e) => {
   e.preventDefault(); // 웹뷰의 메뉴(새로 고침 등)는 쓰지 않는다
+  if (holdAt) return; // 손가락으로 길게 누르기
   if (e.target.closest?.("ui-menu")) return;
   const edit = editMenu(e, () => $("options").close());
   if (!edit && dialog()) return;
@@ -471,12 +472,37 @@ addEventListener("pointermove", (e) => {
 const onVideo = (e) => state !== "idle" && !dialog() && !e.composedPath().some((n) => n.matches?.("header,footer,#list,ui-menu,ui-dialog,ui-toast"));
 let dismissed = false;
 addEventListener("pointerdown", (e) => { dismissed = !!e.dismissed; }, true);
+/// 영상을 누르고 있는 동안만 빨리 본다. 떼면 고른 속도로 돌아간다
+const HOLD = 500, FAST = 2;
+let holdAt = null, fast = false, rushed = false; // rushed: 이번 누름이 빨리 보기였다 — 뗄 때 오는 click·dblclick 은 버린다
+function release() {
+  clearTimeout(holdAt);
+  holdAt = null;
+  if (!fast) return;
+  fast = false;
+  $("fast").clear();
+  call("player_speed", { speed });
+}
+addEventListener("pointerdown", (e) => {
+  release();
+  rushed = false;
+  if (e.button !== 0 || dismissed || !prefs.hold_fast || !onVideo(e) || state !== "playing" || !caps.speed || !dur || live) return;
+  holdAt = setTimeout(() => {
+    if (state !== "playing") return release();
+    fast = rushed = true;
+    call("player_speed", { speed: FAST });
+    $("fast").say(`${FAST}배속`);
+    if ($("list").hidden) hide();
+  }, HOLD);
+});
+for (const type of ["pointerup", "pointercancel", "blur"]) addEventListener(type, release);
+addEventListener("pointermove", (e) => { if (holdAt && !e.buttons) release(); }); // 창 밖에서 떼어 알림을 놓쳤을 때
 addEventListener("click", (e) => {
-  if (!onVideo(e) || dismissed) return; // 메뉴를 닫으려고 누른 것
+  if (!onVideo(e) || dismissed || rushed) return; // 메뉴를 닫으려고 누른 것
   if (!$("list").hidden) return panel();
   hidden() ? show() : hide();
 });
-addEventListener("dblclick", (e) => { if (onVideo(e)) full(); });
+addEventListener("dblclick", (e) => { if (onVideo(e) && !rushed) full(); });
 addEventListener("keydown", (e) => {
   if (e.defaultPrevented) return;
   if (e.key === "Escape" && dialog()) return dialog().close();

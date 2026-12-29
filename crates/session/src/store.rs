@@ -61,6 +61,8 @@ pub struct Preferences {
     pub autoplay_next: bool,
     /// ← → 로 옮기는 초
     pub skip_seconds: f64,
+    /// 화면을 누르고 있는 동안 2배속
+    pub hold_fast: bool,
     pub hardware: bool,
     pub subtitle_scale: f64,
     pub subtitle_font: String,
@@ -82,6 +84,7 @@ impl Default for Preferences {
             resume: true,
             autoplay_next: true,
             skip_seconds: 5.0,
+            hold_fast: true,
             hardware: true,
             subtitle_scale: s.scale,
             subtitle_font: s.font,

@@ -56,6 +56,7 @@
     <ui-row label="보던 자리부터 이어보기"><ui-switch name="resume"></ui-switch></ui-row>
     <ui-row label="끝나면 목록의 다음 영상 재생"><ui-switch name="autoplay_next"></ui-switch></ui-row>
     <ui-row label="← → 로 이동하는 간격"><ui-select name="skip_seconds"><ui-option value="5">5초</ui-option><ui-option value="10">10초</ui-option><ui-option value="30">30초</ui-option></ui-select></ui-row>
+    <ui-row label="화면을 누르고 있으면 2배속" note="0.5초 넘게 누르면 빨라지고, 떼면 원래 속도로 돌아옵니다"><ui-switch name="hold_fast"></ui-switch></ui-row>
     <ui-row id="set-hw" label="그래픽 카드로 디코딩" note="영상이 깨지거나 색이 이상하면 끄세요"><ui-switch name="hardware"></ui-switch></ui-row>
   </ui-tab>
   <ui-tab id="set-sub" name="자막" icon="captions">
@@ -101,5 +102,6 @@
 <ui-menu id="options"></ui-menu>
 <ui-toast id="retry" data-over></ui-toast>
 <ui-toast id="note" data-over></ui-toast>
+<ui-toast id="fast" data-over></ui-toast>
 <ui-toast id="toast" variant="error" role="alert" data-over></ui-toast>
 <script type="module" src="app.js"></script>
