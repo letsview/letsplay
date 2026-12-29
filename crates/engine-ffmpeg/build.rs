@@ -3,7 +3,7 @@ fn main() {
     let mut b = cc::Build::new();
     b.file("src/shim.c").warnings(true).flag_if_supported("-Wno-deprecated-declarations");
     // shim 을 먼저 링크해야 뒤의 라이브러리에서 함수를 찾는다
-    let libs: Vec<_> = ["libavformat", "libavcodec", "libswscale", "libavutil"]
+    let libs: Vec<_> = ["libavformat", "libavcodec", "libswscale", "libswresample", "libavutil"]
         .iter()
         .map(|l| pkg_config::Config::new().cargo_metadata(false).probe(l).unwrap_or_else(|e| panic!("{l} 개발 파일이 필요함(scripts/sysroot.sh 뒤 . scripts/env.sh): {e}")))
         .collect();

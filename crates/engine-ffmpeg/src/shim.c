@@ -3,15 +3,27 @@
 #include <libavformat/avformat.h>
 #include <libavutil/display.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/opt.h>
+#include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 
+#define NEW_LAYOUT (LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 28, 100))
+
 typedef struct {
-    AVFormatContext *f;
     AVCodecContext *c;
     AVFrame *fr;
-    AVPacket *pk;
+    double unit; // 시각 한 칸의 초
+    int i;       // 스트림 번호. 음수 = 없음
+} Part;
+
+// 읽기(f), 영상(v, sws), 소리(a, swr)를 스레드 하나씩이 맡는다. 서로의 것은 만지지 않는다
+typedef struct {
+    AVFormatContext *f;
+    Part v, a;
     struct SwsContext *sws;
-    int si, eof;
+    struct SwrContext *swr;
+    int in_rate, in_fmt, in_ch, rate, ch, room;
+    float *out;
     double start;
 } LpFf;
 
@@ -20,22 +32,41 @@ static int stop_asked(void *p) { return __atomic_load_n((int *)p, __ATOMIC_SEQ_C
 void lpff_close(LpFf *s) {
     if (!s) return;
     sws_freeContext(s->sws);
-    av_packet_free(&s->pk);
-    av_frame_free(&s->fr);
-    avcodec_free_context(&s->c);
+    swr_free(&s->swr);
+    av_freep(&s->out);
+    for (Part *p = &s->v; p; p = p == &s->v ? &s->a : NULL) {
+        av_frame_free(&p->fr);
+        avcodec_free_context(&p->c);
+    }
     avformat_close_input(&s->f);
     free(s);
+}
+
+static int part_open(LpFf *s, Part *p, enum AVMediaType kind, int near, int live) {
+    const AVCodec *dec = NULL;
+    int r = p->i = av_find_best_stream(s->f, kind, -1, near, (void *)&dec, 0);
+    if (r < 0) return r;
+    AVStream *st = s->f->streams[r];
+    if (st->disposition & AV_DISPOSITION_ATTACHED_PIC) return p->i = AVERROR_STREAM_NOT_FOUND; // 음악 파일의 표지
+    p->unit = av_q2d(st->time_base);
+    if (!(p->c = avcodec_alloc_context3(dec)) || !(p->fr = av_frame_alloc())) return p->i = AVERROR(ENOMEM);
+    if ((r = avcodec_parameters_to_context(p->c, st->codecpar)) < 0) return p->i = r;
+    p->c->pkt_timebase = st->time_base;
+    p->c->thread_count = live ? 1 : 0; // 여러 스레드로 풀면 그 수만큼 프레임이 밀린다
+    if (live) p->c->flags |= AV_CODEC_FLAG_LOW_DELAY;
+    if ((r = avcodec_open2(p->c, dec, NULL)) < 0) return p->i = r;
+    return 0;
 }
 
 // stop: 1 이 되면 읽기를 그만둔다(닫을 때까지 살아 있어야 한다)
 int lpff_open(const char *url, int live, int udp, int *stop, LpFf **out) {
     LpFf *s = calloc(1, sizeof *s);
     AVDictionary *o = NULL;
-    const AVCodec *dec = NULL;
     int r = AVERROR(ENOMEM);
     if (!s) return r;
     av_log_set_level(AV_LOG_QUIET); // 주소의 비밀번호가 로그에 찍히지 않게
-    if (!(s->f = avformat_alloc_context()) || !(s->pk = av_packet_alloc()) || !(s->fr = av_frame_alloc())) goto fail;
+    s->v.i = s->a.i = -1;
+    if (!(s->f = avformat_alloc_context())) goto fail;
     s->f->interrupt_callback = (AVIOInterruptCB){stop_asked, stop};
     av_dict_set(&o, "tls_verify", "1", 0);
     if (live) {
@@ -48,15 +79,10 @@ int lpff_open(const char *url, int live, int udp, int *stop, LpFf **out) {
     av_dict_free(&o);
     if (r < 0) goto fail;
     if ((r = avformat_find_stream_info(s->f, NULL)) < 0) goto fail;
-    if ((r = s->si = av_find_best_stream(s->f, AVMEDIA_TYPE_VIDEO, -1, -1, (void *)&dec, 0)) < 0) goto fail;
-    AVStream *st = s->f->streams[s->si];
-    r = AVERROR(ENOMEM);
-    if (!(s->c = avcodec_alloc_context3(dec))) goto fail;
-    if ((r = avcodec_parameters_to_context(s->c, st->codecpar)) < 0) goto fail;
-    s->c->pkt_timebase = st->time_base;
-    s->c->thread_count = live ? 1 : 0; // 여러 스레드로 풀면 그 수만큼 프레임이 밀린다
-    if (live) s->c->flags |= AV_CODEC_FLAG_LOW_DELAY;
-    if ((r = avcodec_open2(s->c, dec, NULL)) < 0) goto fail;
+    r = part_open(s, &s->v, AVMEDIA_TYPE_VIDEO, -1, live);
+    if (part_open(s, &s->a, AVMEDIA_TYPE_AUDIO, s->v.i, live) < 0 && r < 0) goto fail; // 하나라도 있으면 된다
+    for (unsigned k = 0; k < s->f->nb_streams; k++) // 쓰지 않는 것은 읽지 않는다
+        if ((int)k != s->v.i && (int)k != s->a.i) s->f->streams[k]->discard = AVDISCARD_ALL;
     s->start = s->f->start_time == AV_NOPTS_VALUE ? 0 : s->f->start_time / (double)AV_TIME_BASE;
     *out = s;
     return 0;
@@ -67,33 +93,123 @@ fail:
 
 double lpff_duration(LpFf *s) { return s->f->duration == AV_NOPTS_VALUE ? -1 : s->f->duration / (double)AV_TIME_BASE; }
 
-// 다음 프레임을 푼다. 1 = 있음, 0 = 끝, 음수 = 오류
-int lpff_next(LpFf *s, double *pts, int *w, int *h) {
+int lpff_has(LpFf *s, int audio) { return (audio ? s->a.i : s->v.i) >= 0; }
+
+// 다음 조각. 1 = 영상, 2 = 소리, 0 = 끝, 음수 = 오류. at 은 그 조각의 시각(모르면 -1)
+int lpff_read(LpFf *s, AVPacket **out, double *at, int *size) {
+    AVPacket *k = av_packet_alloc();
+    if (!k) return AVERROR(ENOMEM);
     for (;;) {
-        int r = avcodec_receive_frame(s->c, s->fr);
-        if (r == 0) {
-            int64_t t = s->fr->best_effort_timestamp;
-            *pts = t == AV_NOPTS_VALUE ? -1 : t * av_q2d(s->f->streams[s->si]->time_base) - s->start;
-            *w = s->fr->width;
-            *h = s->fr->height;
-            return 1;
+        int r = av_read_frame(s->f, k);
+        if (r < 0) {
+            av_packet_free(&k);
+            return r == AVERROR_EOF ? 0 : r;
         }
-        if (r == AVERROR_EOF) return 0;
-        if (r != AVERROR(EAGAIN)) return r;
-        r = av_read_frame(s->f, s->pk);
-        if (r == AVERROR_EOF) {
-            avcodec_send_packet(s->c, NULL);
-            continue;
+        int v = k->stream_index == s->v.i;
+        if (v || k->stream_index == s->a.i) {
+            int64_t t = k->dts == AV_NOPTS_VALUE ? k->pts : k->dts;
+            *at = t == AV_NOPTS_VALUE ? -1 : t * (v ? s->v.unit : s->a.unit) - s->start;
+            *size = k->size;
+            *out = k;
+            return v ? 1 : 2;
         }
-        if (r < 0) return r;
-        if (s->pk->stream_index == s->si) avcodec_send_packet(s->c, s->pk); // 깨진 조각은 건너뛴다
-        av_packet_unref(s->pk);
+        av_packet_unref(k);
+    }
+}
+void lpff_packet_free(AVPacket *k) { av_packet_free(&k); }
+
+// 자리를 옮길 수 있나. HTTP 서버가 이어받기를 모르면 안 된다(조각으로 나뉜 HLS·DASH 는 상관없다)
+int lpff_seekable(LpFf *s) {
+    const char *n = s->f->iformat->name;
+    return !s->f->pb || (s->f->pb->seekable & AVIO_SEEKABLE_NORMAL) || strstr(n, "hls") || strstr(n, "dash");
+}
+// t 초나 그 바로 앞의 그림부터 읽게 한다
+int lpff_seek(LpFf *s, double t) {
+    int64_t at = (int64_t)((t + s->start) * AV_TIME_BASE);
+    return avformat_seek_file(s->f, -1, INT64_MIN, at, at, 0);
+}
+
+// 조각을 넣는다. NULL = 끝. 깨진 조각은 건너뛴다
+void lpff_send(LpFf *s, int audio, AVPacket *k) { avcodec_send_packet(audio ? s->a.c : s->v.c, k); }
+void lpff_flush(LpFf *s, int audio) {
+    avcodec_flush_buffers(audio ? s->a.c : s->v.c);
+    if (audio) swr_free(&s->swr);
+}
+// 풀린 그림. 1 = 있음, 0 = 조각이 더 필요하거나 끝
+int lpff_picture(LpFf *s, double *pts, int *w, int *h) {
+    AVFrame *f = s->v.fr;
+    if (avcodec_receive_frame(s->v.c, f) < 0) return 0;
+    *pts = f->best_effort_timestamp == AV_NOPTS_VALUE ? -1 : f->best_effort_timestamp * s->v.unit - s->start;
+    *w = f->width;
+    *h = f->height;
+    return 1;
+}
+
+void lpff_sound_format(LpFf *s, int rate, int ch) {
+    s->rate = rate;
+    s->ch = ch;
+}
+static int resampler(LpFf *s, AVFrame *f, int ch) {
+    swr_free(&s->swr);
+#if NEW_LAYOUT
+    int r;
+    AVChannelLayout to, from;
+    av_channel_layout_default(&to, s->ch);
+    if (f->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC) av_channel_layout_default(&from, f->ch_layout.nb_channels);
+    else if ((r = av_channel_layout_copy(&from, &f->ch_layout)) < 0) return r;
+    r = swr_alloc_set_opts2(&s->swr, &to, AV_SAMPLE_FMT_FLT, s->rate, &from, f->format, f->sample_rate, 0, NULL);
+    av_channel_layout_uninit(&to);
+    av_channel_layout_uninit(&from);
+    if (r < 0) return r;
+#else
+    int64_t from = f->channel_layout ? (int64_t)f->channel_layout : av_get_default_channel_layout(f->channels);
+    s->swr = swr_alloc_set_opts(NULL, av_get_default_channel_layout(s->ch), AV_SAMPLE_FMT_FLT, s->rate, from, f->format, f->sample_rate, 0, NULL);
+#endif
+    if (!s->swr) return AVERROR(ENOMEM);
+    if (ch == 1 && s->ch >= 2 && s->ch <= 64) {
+        double both[64] = {1, 1}; // 모노는 양쪽에 그대로. 맡겨 두면 3dB 작아진다
+        swr_set_matrix(s->swr, both, 1);
+    }
+    return swr_init(s->swr);
+}
+// 풀린 소리를 장치의 모양으로. 돌려주는 것은 채널마다의 표본 수. 0 = 조각이 더 필요하거나 끝
+int lpff_sound(LpFf *s, float **out, double *pts) {
+    AVFrame *f = s->a.fr;
+    for (;;) {
+        if (avcodec_receive_frame(s->a.c, f) < 0) return 0;
+#if NEW_LAYOUT
+        int ch = f->ch_layout.nb_channels;
+#else
+        int ch = f->channels;
+#endif
+        if (!s->swr || s->in_rate != f->sample_rate || s->in_fmt != f->format || s->in_ch != ch) {
+            s->in_rate = f->sample_rate;
+            s->in_fmt = f->format;
+            s->in_ch = ch;
+            if (resampler(s, f, ch) < 0) {
+                swr_free(&s->swr);
+                continue;
+            }
+        }
+        *pts = f->best_effort_timestamp == AV_NOPTS_VALUE ? -1 : f->best_effort_timestamp * s->a.unit - s->start - swr_get_delay(s->swr, 1000000) / 1e6;
+        int n = swr_get_out_samples(s->swr, f->nb_samples);
+        if (n > s->room) {
+            av_freep(&s->out);
+            s->room = 0;
+            if (!(s->out = av_malloc_array(n, sizeof(float) * s->ch))) return 0;
+            s->room = n;
+        }
+        n = swr_convert(s->swr, (uint8_t **)&s->out, s->room, (const uint8_t **)f->extended_data, f->nb_samples);
+        if (n > 0) {
+            *out = s->out;
+            return n;
+        }
     }
 }
 
 // 방금 푼 프레임을 RGBA 로. buf 는 w*h*4
 int lpff_rgba(LpFf *s, uint8_t *buf) {
-    AVFrame *f = s->fr;
+    AVFrame *f = s->v.fr;
     s->sws = sws_getCachedContext(s->sws, f->width, f->height, f->format, f->width, f->height, AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
     if (!s->sws) return AVERROR(EINVAL);
     int cs = f->colorspace == AVCOL_SPC_UNSPECIFIED ? (f->height >= 720 ? SWS_CS_ITU709 : SWS_CS_ITU601) : (int)f->colorspace;

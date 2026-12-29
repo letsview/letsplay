@@ -7,8 +7,8 @@ repository.workspace = true
 description = "Play videos from local files, WebDAV and RTSP"
 
 [features]
-# 아직 소리·탐색이 없는 시험용 엔진. 넣어 빌드하면 설정에서 고를 수 있다
-ffmpeg = ["dep:lp-engine-ffmpeg"]
+# 두 번째 엔진(자막·배속은 아직 없다). 넣어 빌드하면 설정에서 고를 수 있다
+ffmpeg = ["dep:lp-engine-ffmpeg", "dep:lp-audio-cpal"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -19,6 +19,7 @@ lp-render-gl.workspace = true
 lp-session.workspace = true
 lp-webdav.workspace = true
 lp-engine-mpv.workspace = true
+lp-audio-cpal = { workspace = true, optional = true }
 lp-engine-ffmpeg = { workspace = true, optional = true }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"] }

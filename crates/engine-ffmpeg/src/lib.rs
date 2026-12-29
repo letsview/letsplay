@@ -1,25 +1,64 @@
-//! FFmpeg 재생 엔진 — 지금은 영상만(소리·탐색 없음). 중립 계층이 libmpv 모양으로 굳지 않게 하는 두 번째 구현이다.
+//! FFmpeg 재생 엔진. 소리와 탐색까지 되고 자막·배속·트랙 고르기는 없다. 중립 계층이 libmpv 모양으로 굳지 않게 하는 두 번째 구현이다.
+//!
+//! 스레드 셋이 나눠 한다: 읽기(`read`) → 조각 줄 → 소리 풀기(`listen`)·영상 풀고 보이기(`show`). 영상은 [`sound::Sound`] 의 시계를 따른다.
+mod sound;
+
 use lp_core::*;
+use sound::Sound;
+use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CString};
-use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 extern "C" {
     fn lpff_open(url: *const c_char, live: c_int, udp: c_int, stop: *const AtomicI32, out: *mut *mut c_void) -> c_int;
     fn lpff_close(s: *mut c_void);
     fn lpff_duration(s: *mut c_void) -> f64;
-    fn lpff_next(s: *mut c_void, pts: *mut f64, w: *mut c_int, h: *mut c_int) -> c_int;
+    fn lpff_has(s: *mut c_void, audio: c_int) -> c_int;
+    fn lpff_read(s: *mut c_void, out: *mut *mut c_void, at: *mut f64, size: *mut c_int) -> c_int;
+    fn lpff_packet_free(k: *mut c_void);
+    fn lpff_seekable(s: *mut c_void) -> c_int;
+    fn lpff_seek(s: *mut c_void, t: f64) -> c_int;
+    fn lpff_send(s: *mut c_void, audio: c_int, k: *mut c_void);
+    fn lpff_flush(s: *mut c_void, audio: c_int);
+    fn lpff_picture(s: *mut c_void, pts: *mut f64, w: *mut c_int, h: *mut c_int) -> c_int;
     fn lpff_rgba(s: *mut c_void, buf: *mut u8) -> c_int;
+    fn lpff_sound_format(s: *mut c_void, rate: c_int, channels: c_int);
+    fn lpff_sound(s: *mut c_void, out: *mut *mut f32, pts: *mut f64) -> c_int;
     fn lpff_error(code: c_int, buf: *mut c_char, n: c_int);
     fn lpff_is_auth_error(code: c_int) -> c_int;
     fn lpff_is_format_error(code: c_int) -> c_int;
 }
 
+/// 스레드마다 제 몫의 함수만 부른다(shim.c 의 LpFf 참고)
 struct Decoder(*mut c_void);
+unsafe impl Sync for Decoder {}
 impl Drop for Decoder {
     fn drop(&mut self) {
         unsafe { lpff_close(self.0) }
+    }
+}
+impl Decoder {
+    fn has(&self, audio: bool) -> bool {
+        unsafe { lpff_has(self.0, audio as c_int) != 0 }
+    }
+    fn send(&self, audio: bool, k: Option<&Packet>) {
+        unsafe { lpff_send(self.0, audio as c_int, k.map_or(std::ptr::null_mut(), |k| k.raw)) }
+    }
+    fn flush(&self, audio: bool) {
+        unsafe { lpff_flush(self.0, audio as c_int) }
+    }
+}
+/// 읽었지만 아직 풀지 않은 조각
+struct Packet {
+    raw: *mut c_void,
+    size: usize,
+}
+unsafe impl Send for Packet {}
+impl Drop for Packet {
+    fn drop(&mut self) {
+        unsafe { lpff_packet_free(self.raw) }
     }
 }
 fn error(code: c_int) -> PlayError {
@@ -36,19 +75,71 @@ fn error(code: c_int) -> PlayError {
 
 #[derive(Default)]
 struct Ctl {
-    /// 열라는 것. 작업 스레드가 가져간다
-    next: Option<Media>,
+    /// 열라는 것과 시작할 자리. 작업 스레드가 가져간다
+    next: Option<(Media, f64)>,
     paused: bool,
     quit: bool,
     frame: Option<Arc<VideoFrame>>,
     redraw: Option<RedrawFn>,
+
+    // ── 지금 재생하는 것
+    video: VecDeque<Packet>,
+    audio: VecDeque<Packet>,
+    bytes: usize,
+    /// 읽기가 끝났다. 오류로 끝났으면 그 번호
+    end: Option<c_int>,
+    /// 여기까지의 영상 조각을 읽었다
+    reached: f64,
+    /// 자리를 옮길 때마다 오른다. 앞 번호의 것은 버린다
+    turn: u64,
+    /// 읽는 스레드가 옮길 자리
+    seek: Option<f64>,
+    /// 이보다 앞의 그림은 풀기만 하고 보이지 않는다(그 앞의 온전한 그림부터 풀어야 해서)
+    from: f64,
+    /// 실시간 — 옮길 자리가 없다
+    live: bool,
+    /// 뒤로 갈 수 없는 것(이어받기를 모르는 서버). 앞으로 갈 때 읽어 둔 조각을 버리면 그림이 깨진다
+    forward: bool,
+    /// 이번에는 조각을 버리지 않고 옮겼다
+    kept: bool,
+    /// 마지막으로 푼 그림의 시각
+    front: f64,
 }
+impl Ctl {
+    fn queue(&mut self, audio: bool) -> &mut VecDeque<Packet> {
+        if audio { &mut self.audio } else { &mut self.video }
+    }
+    /// 읽어 둔 것을 이어서 풀며 앞으로 간다. 이미 버렸으면(seek 이 남아 있으면) 안 된다
+    fn skip(&mut self, at: f64) -> bool {
+        self.kept = self.forward && self.seek.is_none() && at >= self.front;
+        if self.kept {
+            self.from = at;
+            self.turn += 1;
+        }
+        self.kept
+    }
+    fn restart(&mut self, at: f64) {
+        self.kept = false;
+        self.video.clear();
+        self.audio.clear();
+        (self.bytes, self.end, self.reached, self.from) = (0, None, at, at);
+        self.turn += 1;
+    }
+    /// 미리 읽어 둘 만큼 읽었나
+    fn full(&self, video: bool, audio: bool) -> bool {
+        const MANY: usize = 200;
+        self.bytes > 64 << 20 || self.video.len() > MANY * 8 || self.audio.len() > MANY * 40 || ((!video || self.video.len() > MANY) && (!audio || self.audio.len() > MANY))
+    }
+}
+const AGAIN: i32 = 2;
 #[derive(Default)]
 struct Shared {
     ctl: Mutex<Ctl>,
     wake: Condvar,
-    /// 지금 것을 그만두라 — 네트워크를 기다리는 중에도 듣는다
+    /// 0 이 아니면 지금 것을 그만두라 — 네트워크를 기다리는 중에도 듣는다. AGAIN = 옮긴 자리에서 다시 열려고
     stop: AtomicI32,
+    /// ctl 과 함께 잠글 때는 ctl 을 먼저
+    sound: Mutex<Sound>,
 }
 impl Shared {
     fn redraw(&self) {
@@ -56,6 +147,12 @@ impl Shared {
         if let Some(f) = f {
             f();
         }
+    }
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst) != 0
+    }
+    fn sound(&self) -> MutexGuard<'_, Sound> {
+        self.sound.lock().unwrap()
     }
 }
 struct Frames(Arc<Shared>);
@@ -75,10 +172,11 @@ pub struct FfmpegEngine {
 }
 
 impl FfmpegEngine {
-    pub fn new(sink: EventSink) -> Result<Self, PlayError> {
+    /// `out` 이 없거나 열리지 않으면 소리 없이 재생한다
+    pub fn new(sink: EventSink, out: Option<Arc<dyn AudioOutput>>) -> Result<Self, PlayError> {
         let s = Arc::new(Shared::default());
         let s2 = s.clone();
-        let worker = std::thread::Builder::new().name("ffmpeg-video".into()).spawn(move || work(&s2, &sink)).map_err(|e| PlayError::new(ErrorKind::Engine, e.to_string()))?;
+        let worker = std::thread::Builder::new().name("ffmpeg-video".into()).spawn(move || work(&s2, &sink, out.as_deref())).map_err(|e| PlayError::new(ErrorKind::Engine, e.to_string()))?;
         Ok(Self { video: Some(VideoOutput::Frames(Arc::new(Frames(s.clone())))), s, worker: Some(worker) })
     }
     fn tell(&self, stop: bool, f: impl FnOnce(&mut Ctl)) {
@@ -104,26 +202,60 @@ impl MediaEngine for FfmpegEngine {
         "ffmpeg"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities::default()
+        Capabilities { audio: true, seek: true, ..Default::default() }
     }
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
     }
-    fn open(&mut self, media: &Media, _start: f64) -> Result<(), PlayError> {
-        self.tell(true, |c| (c.next, c.paused) = (Some(media.clone()), false));
+    fn open(&mut self, media: &Media, start: f64) -> Result<(), PlayError> {
+        self.tell(true, |c| {
+            (c.next, c.paused) = (Some((media.clone(), start.max(0.0))), false);
+            let mut a = self.s.sound();
+            a.restart(start.max(0.0)); // 앞의 소리는 바로 끊는다
+            a.pause(false);
+        });
         Ok(())
     }
     fn stop(&mut self) -> Result<(), PlayError> {
-        self.tell(true, |c| c.next = None);
+        self.tell(true, |c| {
+            c.next = None;
+            self.s.sound().restart(0.0);
+        });
         Ok(())
     }
     fn set_paused(&mut self, paused: bool) -> Result<(), PlayError> {
-        self.tell(false, |c| c.paused = paused);
+        self.tell(false, |c| {
+            c.paused = paused;
+            self.s.sound().pause(paused);
+        });
+        Ok(())
+    }
+    fn seek(&mut self, seconds: f64) -> Result<(), PlayError> {
+        let to = seconds.max(0.0);
+        self.tell(false, |c| {
+            if let Some(n) = &mut c.next {
+                n.1 = to; // 아직 열기 전이다
+                return;
+            }
+            if c.live {
+                return;
+            }
+            if !c.skip(to) {
+                c.seek = Some(to);
+                c.restart(to);
+            }
+            self.s.sound().restart(to);
+        });
+        Ok(())
+    }
+    fn set_volume(&mut self, volume: f64) -> Result<(), PlayError> {
+        self.s.sound().volume(volume);
         Ok(())
     }
 }
 
-fn work(s: &Shared, sink: &EventSink) {
+fn work(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>) {
+    let mut again = false;
     loop {
         let media = {
             let mut g = s.ctl.lock().unwrap();
@@ -132,29 +264,30 @@ fn work(s: &Shared, sink: &EventSink) {
                     return;
                 }
                 s.stop.store(0, Ordering::SeqCst); // 잠근 채로 — 새 요청을 지우지 않는다
-                if let Some(m) = g.next.take() {
-                    break m;
+                if let Some((media, at)) = g.next.take() {
+                    g.restart(at);
+                    (g.live, g.forward, g.front) = (false, false, 0.0);
+                    g.seek = (at > 0.0).then_some(at);
+                    s.sound().restart(at);
+                    break media;
                 }
                 g = s.wake.wait(g).unwrap();
             }
         };
-        sink(Event::State(State::Opening));
-        let r = play(s, sink, &media);
-        let stopped = s.stop.load(Ordering::SeqCst) != 0;
-        match r {
-            Err(e) if !stopped => sink(Event::Error(e)),
-            Ok(()) if !stopped => {
-                sink(Event::State(State::Ended)); // 마지막 그림을 남기고 다음 명령을 기다린다
-                let mut g = s.ctl.lock().unwrap();
-                while s.stop.load(Ordering::SeqCst) == 0 {
-                    g = s.wake.wait(g).unwrap();
-                }
-            }
-            _ => {}
-        }
+        sink(Event::State(if again { State::Buffering } else { State::Opening }));
+        again = play(s, sink, out, &media).unwrap_or_else(|e| {
+            sink(Event::Error(e));
+            false
+        });
         let next = {
             let mut g = s.ctl.lock().unwrap();
+            again &= g.next.is_none() && s.stop.load(Ordering::SeqCst) == AGAIN;
+            if again {
+                g.next = Some((media, g.from));
+                continue;
+            }
             g.frame = None;
+            g.restart(0.0);
             g.next.is_some()
         };
         s.redraw();
@@ -164,89 +297,456 @@ fn work(s: &Shared, sink: &EventSink) {
     }
 }
 
-fn play(s: &Shared, sink: &EventSink, media: &Media) -> Result<(), PlayError> {
+/// 그만두라고 할 때까지. 오류는 그만두라고 해서 난 것이 아닐 때만 돌려준다. true = 다시 열어야 한다
+fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media: &Media) -> Result<bool, PlayError> {
     let bad = |_| PlayError::new(ErrorKind::BadAddress, "쓸 수 없는 글자가 있음");
+    let live = media.is_live();
     let mut uri = media.address()?;
     if matches!(media.location, Location::File(_)) {
         uri.splice(0..0, *b"file:"); // "이름:…" 꼴 파일을 다른 방식으로 읽지 않게
     }
     let uri = CString::new(uri).map_err(bad)?;
     let mut p = std::ptr::null_mut();
-    let r = unsafe { lpff_open(uri.as_ptr(), media.is_live() as c_int, (media.transport == Transport::Udp) as c_int, &s.stop, &mut p) };
+    let r = unsafe { lpff_open(uri.as_ptr(), live as c_int, (media.transport == Transport::Udp) as c_int, &s.stop, &mut p) };
     if r < 0 {
-        return Err(error(r));
+        return if s.stopped() { Ok(false) } else { Err(error(r)) };
     }
     let d = Decoder(p);
     let len = unsafe { lpff_duration(d.0) };
-    sink(Event::Duration((len > 0.0 && !media.is_live()).then_some(len)));
-    sink(Event::State(State::Playing));
-    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let (mut size, mut last_pos, mut pts) = ((0, 0), -1.0f64, 0.0);
-    // 재생 위치 0 에 해당하는 때. 첫 프레임에서 정한다
-    let mut base: Option<Instant> = None;
+    let (video, audio) = (d.has(false), d.has(true));
+    {
+        let mut g = s.ctl.lock().unwrap();
+        (g.live, g.forward) = (live, !live && unsafe { lpff_seekable(d.0) } == 0);
+        if live || g.forward && g.seek.is_some_and(|t| t > 0.0) {
+            g.seek = None; // 처음부터 읽어 나가며 from 까지 버린다
+        }
+    }
+
+    // 장치를 열지 못하면 소리는 풀지도 않는다
+    let mut format = None;
+    s.sound().device = false;
+    let stream = out.filter(|_| audio).and_then(|o| {
+        let opened = o.open(&mut |f| {
+            format = Some(f);
+            s.sound().format(f.rate, f.channels);
+            let s = s.clone();
+            Box::new(move |out, delay| s.sound().fill(out, delay))
+        });
+        opened.map_err(|e| eprintln!("소리 없이 재생함: {e}")).ok()
+    });
+    let audio = match (&stream, format) {
+        (Some(_), Some(f)) => {
+            unsafe { lpff_sound_format(d.0, f.rate as c_int, f.channels as c_int) };
+            s.sound().device = true;
+            true
+        }
+        _ => false,
+    };
+    if !video && !audio {
+        return Err(PlayError::new(ErrorKind::Engine, "소리 장치가 없음"));
+    }
+    sink(Event::Duration((len > 0.0 && !live).then_some(len)));
+    let r = std::thread::scope(|t| {
+        t.spawn(|| read(s, &d, video, audio));
+        if audio {
+            t.spawn(|| listen(s, &d, live));
+        }
+        let r = show(s, sink, &d, live, video, audio);
+        let why = {
+            let _g = s.ctl.lock().unwrap();
+            let why = s.stop.load(Ordering::SeqCst);
+            if why == 0 {
+                s.stop.store(1, Ordering::SeqCst); // 나머지 스레드도 그만두게
+            }
+            why
+        };
+        s.wake.notify_all();
+        if why != 0 { Ok(why == AGAIN) } else { r.map(|_| false) }
+    });
+    s.sound().device = false;
+    drop(stream);
+    r
+}
+
+/// 조각을 읽어 줄에 세운다. 자리를 옮기는 것도 여기서 한다
+fn read(s: &Shared, d: &Decoder, video: bool, audio: bool) {
+    let seekable = unsafe { lpff_seekable(d.0) } != 0;
     loop {
-        let (mut t, mut w, mut h) = (0.0, 0, 0);
-        match unsafe { lpff_next(d.0, &mut t, &mut w, &mut h) } {
-            0 => return Ok(()),
-            r if r < 0 => return Err(error(r)),
-            _ => {}
+        let (turn, seek) = {
+            let mut g = s.ctl.lock().unwrap();
+            while !s.stopped() && g.seek.is_none() && (g.end.is_some() || g.full(video, audio)) {
+                g = s.wake.wait(g).unwrap();
+            }
+            (g.turn, g.seek.take())
+        };
+        if s.stopped() {
+            return;
         }
-        pts = if t >= 0.0 { t } else { pts + 0.04 };
-        let mut rgba = vec![0; w as usize * h as usize * 4];
-        let r = unsafe { lpff_rgba(d.0, rgba.as_mut_ptr()) };
-        if r < 0 {
-            return Err(error(r));
+        let stuck = match seek {
+            None => false,
+            Some(t) if seekable => unsafe { lpff_seek(d.0, t) < 0 },
+            // 뒤로 가려면 처음부터 다시 받아야 한다
+            Some(_) => {
+                let _g = s.ctl.lock().unwrap();
+                let _ = s.stop.compare_exchange(0, AGAIN, Ordering::SeqCst, Ordering::SeqCst);
+                s.wake.notify_all();
+                return;
+            }
+        };
+        let (mut k, mut at, mut size) = (std::ptr::null_mut(), 0.0, 0);
+        let r = unsafe { lpff_read(d.0, &mut k, &mut at, &mut size) };
+        let k = (r > 0).then_some(Packet { raw: k, size: size as usize });
+        let mut g = s.ctl.lock().unwrap();
+        if g.turn != turn && !g.kept {
+            continue; // 읽는 사이에 옮겼다
         }
-        let due = *base.get_or_insert_with(|| Instant::now() - Duration::from_secs_f64(pts)) + Duration::from_secs_f64(pts);
-        // 늦었으면(정지·느린 네트워크) 밀린 만큼 시계를 늦춘다 — 몰아서 빨리 감지 않는다
-        let late = Instant::now().saturating_duration_since(due);
-        if late > Duration::from_millis(300) {
-            base = base.map(|b| b + late);
+        if stuck && r > 0 {
+            // 옮길 수 없는 것(색인이 깨진 파일)이면 있던 자리에서 이어 간다
+            g.restart(at.max(0.0));
+            s.sound().restart(at.max(0.0));
         }
-        // 실시간은 온 대로 보인다
-        let due = if media.is_live() { Instant::now() } else { due };
-        if !wait_until(s, sink, due, &mut base) {
-            return Ok(());
+        match k {
+            Some(k) if r == 1 || audio => {
+                g.bytes += k.size;
+                if r == 1 {
+                    g.reached = g.reached.max(at);
+                }
+                g.queue(r == 2).push_back(k);
+            }
+            Some(_) => continue,
+            None => g.end = Some(r),
         }
-        if size != (w, h) {
-            size = (w, h);
-            sink(Event::Video(VideoInfo { width: w as u32, height: h as u32, hardware: None }));
+        drop(g);
+        s.wake.notify_all();
+    }
+}
+
+/// 소리를 풀어 장치로 갈 줄에 넣는다
+fn listen(s: &Shared, d: &Decoder, live: bool) {
+    let mut turn = 0;
+    let mut ended = false;
+    loop {
+        let k = {
+            let mut g = s.ctl.lock().unwrap();
+            loop {
+                if s.stopped() {
+                    return;
+                }
+                if g.turn != turn {
+                    (turn, ended) = (g.turn, false);
+                    if !g.kept {
+                        d.flush(true);
+                    }
+                }
+                let stored = {
+                    let mut a = s.sound();
+                    a.rescue();
+                    a.stored()
+                };
+                if ended || (stored > 0.4 && !live) {
+                    // 장치가 가져가는 것은 알려 오지 않으므로 잠깐씩 쉰다
+                    g = if g.paused { s.wake.wait(g).unwrap() } else { s.wake.wait_timeout(g, Duration::from_millis(if ended { 200 } else { 50 })).unwrap().0 };
+                    continue;
+                }
+                if let Some(k) = g.audio.pop_front() {
+                    g.bytes -= k.size;
+                    s.wake.notify_all();
+                    break Some(k);
+                }
+                if g.end.is_some() {
+                    ended = true;
+                    break None;
+                }
+                // 영상만 한참 앞서 읽혔으면 이 부분에는 소리가 없는 것이다. 시계가 서 있지 않게 채운다
+                let mut a = s.sound();
+                if !live && g.reached > a.end() + 2.0 {
+                    a.silence(0.1);
+                }
+                drop(a);
+                g = s.wake.wait_timeout(g, Duration::from_millis(100)).unwrap().0;
+            }
+        };
+        d.send(true, k.as_ref());
+        loop {
+            let (mut p, mut pts) = (std::ptr::null_mut(), 0.0);
+            let n = unsafe { lpff_sound(d.0, &mut p, &mut pts) };
+            if n <= 0 {
+                break;
+            }
+            let g = s.ctl.lock().unwrap();
+            if g.turn != turn {
+                break;
+            }
+            let mut a = s.sound();
+            let data = unsafe { std::slice::from_raw_parts(p, n as usize * a.channels()) };
+            a.push(pts, data, live);
         }
-        s.ctl.lock().unwrap().frame = Some(Arc::new(VideoFrame { width: w as u32, height: h as u32, rgba, serial: SERIAL.fetch_add(1, Ordering::Relaxed) }));
-        s.redraw();
-        if (pts - last_pos).abs() >= 0.1 {
-            last_pos = pts;
-            sink(Event::Position(pts));
+        if ended {
+            let g = s.ctl.lock().unwrap();
+            if g.turn == turn {
+                s.sound().finish();
+            }
+            drop(g);
+            s.wake.notify_all();
         }
     }
 }
 
-/// 보여 줄 때까지 기다린다. 멈춘 동안은 시계도 멈춘다. false = 그만두라
-fn wait_until(s: &Shared, sink: &EventSink, mut due: Instant, base: &mut Option<Instant>) -> bool {
-    let mut g = s.ctl.lock().unwrap();
-    loop {
-        if s.stop.load(Ordering::SeqCst) != 0 {
-            return false;
+enum Got {
+    Packet(Packet),
+    /// 더 없다
+    End(c_int),
+    /// 자리를 옮겼다
+    Moved,
+    Stop,
+}
+/// 영상을 풀고 제때 보인다. 상태와 위치도 여기서 알린다
+struct Show<'a> {
+    s: &'a Shared,
+    sink: &'a EventSink,
+    told: Option<State>,
+    turn: u64,
+    last: f64,
+    /// 마지막으로 본 시계와 그때
+    clock: (f64, Instant),
+}
+impl Show<'_> {
+    fn tell(&mut self, state: State) {
+        if self.told != Some(state) {
+            self.told = Some(state);
+            (self.sink)(Event::State(state));
         }
-        if g.paused {
-            let since = Instant::now();
-            sink(Event::State(State::Paused));
-            while g.paused && s.stop.load(Ordering::SeqCst) == 0 {
-                g = s.wake.wait(g).unwrap();
+    }
+    fn position(&mut self, p: f64) {
+        if (p - self.last).abs() >= 0.1 {
+            self.last = p;
+            (self.sink)(Event::Position(p.max(0.0)));
+        }
+    }
+    /// 다음 조각. 늦으면 기다리는 중이라고 알린다. 영상이 없는 것이면 그동안 시계를 따라 위치만 알린다
+    fn next(&mut self, video: bool) -> Got {
+        let since = Instant::now();
+        let mut g = self.s.ctl.lock().unwrap();
+        loop {
+            if self.s.stopped() {
+                return Got::Stop;
             }
-            if s.stop.load(Ordering::SeqCst) != 0 {
+            if g.turn != self.turn {
+                self.turn = g.turn;
+                return Got::Moved;
+            }
+            if let Some(k) = g.video.pop_front() {
+                g.bytes -= k.size;
+                self.s.wake.notify_all();
+                return Got::Packet(k);
+            }
+            if let Some(r) = g.end {
+                return Got::End(r);
+            }
+            let paused = g.paused;
+            let going = {
+                let mut a = self.s.sound();
+                // 소리만 있거나 그림이 한참 뒤에 나오면 소리부터 낸다
+                if !a.going() && if video { g.full(true, true) } else { a.stored() > 0.1 } {
+                    a.go(0.0);
+                }
+                a.going()
+            };
+            drop(self.s.wake.wait_timeout(g, Duration::from_millis(if video { 100 } else { 50 })).unwrap());
+            let late = since.elapsed() > Duration::from_millis(500);
+            if paused {
+                self.tell(State::Paused);
+            } else if going && (!video || late) && self.moving() {
+                self.follow();
+            } else if late {
+                self.tell(State::Buffering);
+            }
+            g = self.s.ctl.lock().unwrap();
+        }
+    }
+    /// 시계가 가고 있나(0.5초 넘게 서 있으면 아니다)
+    fn moving(&mut self) -> bool {
+        let p = self.s.sound().now();
+        if p != self.clock.0 {
+            self.clock = (p, Instant::now());
+        }
+        self.clock.1.elapsed() < Duration::from_millis(500)
+    }
+    fn follow(&mut self) {
+        let p = self.s.sound().now();
+        self.tell(State::Playing);
+        self.position(p);
+    }
+    /// 시계가 `pts` 에 올 때까지. 멈춘 동안은 시계도 멈춘다. false = 옮기거나 그만두라
+    fn wait_until(&mut self, pts: f64, most: Duration) -> bool {
+        let mut left_most = most;
+        let mut g = self.s.ctl.lock().unwrap();
+        loop {
+            if self.s.stopped() || g.turn != self.turn {
                 return false;
             }
-            sink(Event::State(State::Playing));
-            due += since.elapsed();
-            *base = base.map(|b| b + since.elapsed());
+            let paused = g.paused;
+            let now = Instant::now();
+            if paused || self.told == Some(State::Paused) {
+                drop(g);
+                self.tell(if paused { State::Paused } else { State::Playing });
+                g = self.s.ctl.lock().unwrap();
+                if g.paused && g.turn == self.turn && !self.s.stopped() {
+                    g = self.s.wake.wait(g).unwrap();
+                }
+                self.clock.1 = Instant::now();
+                continue;
+            }
+            let left = Duration::from_secs_f64((pts - self.s.sound().now()).clamp(0.0, 0.1)).min(left_most);
+            if left.is_zero() {
+                return true;
+            }
+            if !self.moving() {
+                drop(g);
+                self.tell(State::Buffering); // 소리가 늦어 시계가 서 있다
+                g = self.s.ctl.lock().unwrap();
+            }
+            g = self.s.wake.wait_timeout(g, left).unwrap().0;
+            left_most = left_most.saturating_sub(now.elapsed());
         }
-        let left = due.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return true;
-        }
-        g = s.wake.wait_timeout(g, left).unwrap().0;
     }
+}
+
+fn show(s: &Shared, sink: &EventSink, d: &Decoder, live: bool, video: bool, audio: bool) -> Result<(), PlayError> {
+    static SERIAL: AtomicU64 = AtomicU64::new(1);
+    let mut me = Show { s, sink, told: None, turn: 0, last: -1.0, clock: (-1.0, Instant::now()) };
+    let (mut size, mut pts, mut shown, mut first) = ((0, 0), 0.0, Instant::now(), true);
+    let (mut from, mut asked) = (0.0, Instant::now());
+    loop {
+        let end = match me.next(video) {
+            Got::Stop => return Ok(()),
+            Got::Moved => {
+                let kept;
+                (from, kept) = {
+                    let g = s.ctl.lock().unwrap();
+                    (g.from, g.kept)
+                };
+                if video && !kept {
+                    d.flush(false);
+                }
+                (first, pts, me.last, asked) = (true, from.max(0.0), -1.0, Instant::now());
+                continue;
+            }
+            Got::Packet(k) => {
+                d.send(false, Some(&k));
+                None
+            }
+            Got::End(r) => {
+                if video {
+                    d.send(false, None);
+                }
+                Some(r)
+            }
+        };
+        // 옮긴 자리가 마지막 그림 뒤면 마지막 것이라도 보인다
+        let mut spare: Option<(f64, c_int, c_int, Vec<u8>)> = None;
+        let mut moved = false;
+        while video {
+            let (mut t, mut w, mut h) = (0.0, 0, 0);
+            if unsafe { lpff_picture(d.0, &mut t, &mut w, &mut h) } == 0 {
+                break;
+            }
+            pts = if t >= 0.0 { t } else { pts + 0.04 };
+            s.ctl.lock().unwrap().front = pts;
+            let picture = || {
+                let mut rgba = vec![0; w as usize * h as usize * 4];
+                let r = unsafe { lpff_rgba(d.0, rgba.as_mut_ptr()) };
+                if r < 0 { Err(error(r)) } else { Ok(rgba) }
+            };
+            if pts < from - 0.001 && !live {
+                if end.is_some() && first {
+                    spare = Some((pts, w, h, picture()?));
+                }
+                if s.stopped() || s.ctl.lock().unwrap().turn != me.turn {
+                    moved = true;
+                    break;
+                }
+                if asked.elapsed() > Duration::from_millis(500) && !s.ctl.lock().unwrap().paused {
+                    me.tell(State::Buffering);
+                }
+                continue;
+            }
+            // 밀렸으면 보이지 않고 따라간다. 그래도 가끔은 보인다
+            let (late, going) = {
+                let a = s.sound();
+                (a.now() - pts, a.going())
+            };
+            let behind = if live { s.ctl.lock().unwrap().video.len() > 10 } else { audio && late > 0.08 };
+            if !first && behind && shown.elapsed() < Duration::from_millis(400) {
+                continue;
+            }
+            let rgba = picture()?;
+            // 첫 그림부터 시계가 간다. 멈춘 채로 옮겼어도 그림은 바뀐다. 실시간의 소리는 조금 모아서 낸다
+            if !going && (!(live && audio) || s.sound().stored() > 0.1) {
+                s.sound().go(pts);
+            }
+            if !first {
+                if !audio && late > 0.3 {
+                    s.sound().set(pts); // 느린 네트워크 — 몰아서 빨리 감지 않는다
+                }
+                // 실시간은 온 대로 보인다. 소리가 있으면 조금은 맞춘다
+                let most = if !live { Duration::MAX } else { Duration::from_millis(if audio && going { 400 } else { 0 }) };
+                if !me.wait_until(pts, most) {
+                    moved = true;
+                    break;
+                }
+            }
+            put(&mut me, &mut size, &SERIAL, (pts, w, h, rgba));
+            (first, shown) = (false, Instant::now());
+        }
+        if let (Some(p), true) = (spare, first) {
+            s.sound().go(p.0.max(from));
+            put(&mut me, &mut size, &SERIAL, p);
+        }
+        let Some(r) = end.filter(|_| !moved) else { continue };
+        if r < 0 {
+            return Err(error(r));
+        }
+        // 그림은 끝났다. 소리가 남았으면 마저 듣는다
+        s.sound().go(pts);
+        while audio {
+            let (done, at) = {
+                let a = s.sound();
+                (a.heard_all(), a.now())
+            };
+            if done || !me.wait_until(at + 0.1, Duration::from_millis(100)) {
+                break;
+            }
+            me.follow();
+        }
+        if s.ctl.lock().unwrap().turn == me.turn && !s.stopped() {
+            me.tell(State::Ended);
+        }
+        // 마지막 그림을 남기고 다음 명령을 기다린다
+        let mut g = s.ctl.lock().unwrap();
+        while g.turn == me.turn && !s.stopped() {
+            g = s.wake.wait(g).unwrap();
+        }
+    }
+}
+
+fn put(me: &mut Show, size: &mut (c_int, c_int), serial: &AtomicU64, (pts, w, h, rgba): (f64, c_int, c_int, Vec<u8>)) {
+    let paused;
+    {
+        let mut g = me.s.ctl.lock().unwrap();
+        if g.turn != me.turn {
+            return; // 옮기는 중에 앞의 그림이 끼어들지 않게
+        }
+        paused = g.paused;
+        g.frame = Some(Arc::new(VideoFrame { width: w as u32, height: h as u32, rgba, serial: serial.fetch_add(1, Ordering::Relaxed) }));
+    }
+    me.tell(if paused { State::Paused } else { State::Playing });
+    if *size != (w, h) {
+        *size = (w, h);
+        (me.sink)(Event::Video(VideoInfo { width: w as u32, height: h as u32, hardware: None }));
+    }
+    me.s.redraw();
+    me.position(pts);
 }
 
 #[cfg(test)]
@@ -259,7 +759,230 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let clip = dir.join(odd_name(".y4m"));
         std::fs::write(&clip, y4m(64, 36, 75)).unwrap();
-        testkit::conformance(|s| Box::new(FfmpegEngine::new(s).unwrap()), &Media::file(&clip), &Media::file(dir.join("없는.mp4")));
+        testkit::conformance(|s| Box::new(FfmpegEngine::new(s, None).unwrap()), &Media::file(&clip), &Media::file(dir.join("없는.mp4")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 20ms 마다 가져가고 60ms 뒤에 들리는 장치. 들린 순간과 크기를 적는다
+    #[derive(Clone, Default)]
+    struct Speaker(Arc<Mutex<Vec<(Instant, f32)>>>);
+    struct Playing(Arc<AtomicI32>);
+    impl AudioStream for Playing {}
+    impl Drop for Playing {
+        fn drop(&mut self) {
+            self.0.store(1, Ordering::SeqCst);
+        }
+    }
+    impl AudioOutput for Speaker {
+        fn open(&self, source: &mut dyn FnMut(AudioFormat) -> AudioFill) -> Result<Box<dyn AudioStream>, PlayError> {
+            let (mut fill, log, off) = (source(AudioFormat { rate: 48000, channels: 2 }), self.0.clone(), Arc::new(AtomicI32::new(0)));
+            let off2 = off.clone();
+            std::thread::spawn(move || {
+                let (mut next, mut buf) = (Instant::now(), [0.0; 1920]);
+                while off2.load(Ordering::SeqCst) == 0 {
+                    let delay = next + Duration::from_millis(60) - Instant::now();
+                    fill(&mut buf, delay);
+                    let mut g = log.lock().unwrap();
+                    for (i, c) in buf.chunks(96).enumerate() {
+                        let loud = c.iter().fold(0f32, |m, s| m.max(s.abs()));
+                        g.push((next + Duration::from_millis(60 + i as u64), loud));
+                    }
+                    drop(g);
+                    next += Duration::from_millis(20);
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                }
+            });
+            Ok(Box::new(Playing(off)))
+        }
+    }
+
+    fn make(path: &std::path::Path, args: &str) {
+        let r = std::process::Command::new("ffmpeg").args(["-v", "error", "-y"]).args(args.split_whitespace()).arg(path).status();
+        assert!(r.expect("ffmpeg 명령이 없음").success());
+    }
+    type Seen<T> = Arc<Mutex<Vec<(Instant, T)>>>;
+    struct Stage {
+        e: FfmpegEngine,
+        speaker: Speaker,
+        lights: Seen<bool>,
+        events: Seen<Event>,
+    }
+    impl Stage {
+        fn new() -> Self {
+            let (speaker, lights, events) = (Speaker::default(), Seen::default(), Seen::default());
+            let ev = events.clone();
+            let mut e = FfmpegEngine::new(Arc::new(move |x| ev.lock().unwrap().push((Instant::now(), x))), Some(Arc::new(speaker.clone()))).unwrap();
+            let Some(VideoOutput::Frames(f)) = e.take_video() else { panic!() };
+            let (f2, l) = (f.clone(), lights.clone());
+            f.on_redraw(Arc::new(move || {
+                if let Some(v) = f2.current() {
+                    l.lock().unwrap().push((Instant::now(), v.rgba[0] > 128));
+                }
+            }));
+            Self { e, speaker, lights, events }
+        }
+        fn wait(&self, what: &str, f: impl Fn(&Event) -> bool) {
+            let end = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < end {
+                if self.events.lock().unwrap().iter().any(|(_, e)| f(e)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("'{what}' 이 오지 않음: {:?}", self.events.lock().unwrap());
+        }
+        fn clear(&self) {
+            self.events.lock().unwrap().clear();
+            self.lights.lock().unwrap().clear();
+            self.speaker.0.lock().unwrap().clear();
+        }
+        /// 조용하다가 소리가 난 순간들
+        fn beeps(&self) -> Vec<Instant> {
+            let g = self.speaker.0.lock().unwrap();
+            let mut quiet = 0;
+            g.iter().filter(|(_, v)| { let on = *v > 0.05 && quiet > 100; quiet = if *v > 0.05 { 0 } else { quiet + 1 }; on }).map(|x| x.0).collect()
+        }
+        fn flashes(&self) -> Vec<Instant> {
+            let g = self.lights.lock().unwrap();
+            g.windows(2).filter(|w| w[1].1 && !w[0].1).map(|w| w[1].0).collect()
+        }
+        fn in_step(&self, at_least: usize) {
+            let (a, b) = (self.flashes(), self.beeps());
+            assert!(a.len() >= at_least && b.len() >= at_least, "번쩍임 {} 번, 소리 {} 번", a.len(), b.len());
+            for f in a {
+                let d = b.iter().map(|b| if *b > f { *b - f } else { f - *b }).min().unwrap();
+                assert!(d < Duration::from_millis(60), "소리와 그림이 {d:?} 어긋남");
+            }
+        }
+    }
+
+    /// 번쩍이며 소리가 나는 5초짜리. 폴더와 파일
+    fn blinking(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("lp-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 1초마다 0.1초 동안 하얘지며 소리가 난다. 온전한 그림은 맨 앞 하나뿐
+        let clip = dir.join("av.mkv");
+        const LIGHT: &str = "geq=lum='if(lt(mod(T+0.001,1),0.1)*gte(T,0.5),235,16)':cb=128:cr=128";
+        const SOUND: &str = "aevalsrc='if(lt(mod(t,1),0.1)*gte(t,0.5),0.5*sin(6283*t),0)':s=44100:d=5";
+        make(&clip, &format!("-f lavfi -i color=s=64x36:r=25:d=5,{LIGHT} -f lavfi -i {SOUND} -c:v mpeg4 -g 250 -sc_threshold 1000000000 -bf 2 -c:a pcm_s16le"));
+        (dir, clip)
+    }
+
+    #[test]
+    fn sound_and_picture_keep_step() {
+        let (dir, clip) = blinking("step");
+        let mut s = Stage::new();
+        s.e.open(&Media::file(&clip), 0.0).unwrap();
+        s.wait("2.3초", |e| matches!(e, Event::Position(p) if *p > 2.3));
+        s.in_step(2);
+
+        // 멈춘 채로 옮기면 그림만 바뀌고 조용하다
+        s.e.set_paused(true).unwrap();
+        s.wait("멈춤", |e| *e == Event::State(State::Paused));
+        std::thread::sleep(Duration::from_millis(100));
+        s.clear();
+        s.e.seek(1.04).unwrap();
+        s.wait("1.04초", |e| matches!(e, Event::Position(p) if (1.03..1.09).contains(p)));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(s.lights.lock().unwrap().iter().map(|x| x.1).collect::<Vec<_>>(), [true], "바로 앞의 온전한 그림이 아니라 그 자리의 그림");
+        assert!(s.speaker.0.lock().unwrap().iter().all(|x| x.1 == 0.0));
+        s.e.set_paused(false).unwrap();
+        s.clear();
+        s.wait("2.3초", |e| matches!(e, Event::Position(p) if *p > 2.3));
+        s.in_step(1);
+
+        // 연달아 옮겨도 마지막 자리로 가고, 끝난 뒤에도 옮길 수 있다
+        for t in [0.2, 4.0, 1.0, 3.5] {
+            s.e.seek(t).unwrap();
+        }
+        s.clear();
+        s.wait("끝", |e| *e == Event::State(State::Ended));
+        s.in_step(1);
+        s.clear();
+        s.e.seek(3.5).unwrap();
+        s.wait("다시 재생", |e| *e == Event::State(State::Playing));
+        s.wait("다시 끝", |e| *e == Event::State(State::Ended));
+        s.in_step(1);
+        // 음소거
+        s.e.set_volume(0.0).unwrap();
+        s.clear();
+        s.e.seek(3.5).unwrap();
+        s.wait("끝", |e| *e == Event::State(State::Ended));
+        assert!(s.beeps().is_empty());
+        s.e.set_volume(1.0).unwrap();
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn seeks_on_a_server_without_ranges() {
+        let (dir, clip) = blinking("web");
+        let mut s = Stage::new();
+        // 뒤로도 앞으로도 가고, 멈춘 것은 멈춘 채다
+        let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a.mkv", web.local_addr().unwrap());
+        let body = std::fs::read(&clip).unwrap();
+        std::thread::spawn(move || {
+            for c in web.incoming() {
+                let (mut c, body) = (c.unwrap(), body.clone());
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let _ = c.read(&mut [0; 4096]);
+                    let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    for b in body.chunks(20000) {
+                        if c.write_all(b).is_err() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                });
+            }
+        });
+        s.e.open(&Media::parse(&url).unwrap(), 0.0).unwrap();
+        s.wait("1.5초", |e| matches!(e, Event::Position(p) if *p > 1.5));
+        s.e.set_paused(true).unwrap();
+        s.clear();
+        s.e.seek(1.04).unwrap();
+        s.wait("뒤로", |e| matches!(e, Event::Position(p) if (1.03..1.09).contains(p)));
+        s.e.seek(3.04).unwrap();
+        s.wait("앞으로", |e| matches!(e, Event::Position(p) if (3.03..3.09).contains(p)));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!s.events.lock().unwrap().iter().any(|(_, e)| matches!(e, Event::State(State::Playing | State::Opening | State::Idle) | Event::Error(_))), "{:?}", s.events.lock().unwrap());
+        s.e.seek(0.9).unwrap();
+        s.e.set_paused(false).unwrap();
+        s.clear();
+        s.wait("2.3초", |e| matches!(e, Event::Position(p) if *p > 2.3));
+        s.in_step(2);
+
+        // 다음 온전한 그림까지 화면이 비지 않는다
+        s.e.seek(3.5).unwrap();
+        s.clear();
+        s.wait("끝", |e| *e == Event::State(State::Ended));
+        s.in_step(1);
+        assert!(s.lights.lock().unwrap().len() > 25, "그림 {} 장", s.lights.lock().unwrap().len());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sound_and_picture_of_different_lengths() {
+        let dir = std::env::temp_dir().join(format!("lp-len-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Stage::new();
+        // 소리만 있는 것, 소리가 더 긴 것, 소리가 더 짧은 것
+        make(&dir.join("a.flac"), "-f lavfi -i sine=1000:d=1.5");
+        make(&dir.join("long.mkv"), "-f lavfi -i color=s=64x36:r=25:d=0.5 -f lavfi -i sine=1000:d=1.5 -c:v mpeg4 -c:a pcm_s16le");
+        make(&dir.join("short.mkv"), "-f lavfi -i color=s=64x36:r=25:d=1.5 -f lavfi -i sine=1000:d=0.5 -c:v mpeg4 -c:a pcm_s16le");
+        for (name, heard) in [("a.flac", 1.5), ("long.mkv", 1.5), ("short.mkv", 0.5)] {
+            s.clear();
+            let t = Instant::now();
+            s.e.open(&Media::file(dir.join(name)), 0.0).unwrap();
+            s.wait("끝", |e| *e == Event::State(State::Ended));
+            assert!((1.3..2.2).contains(&t.elapsed().as_secs_f64()), "{name}: {:?} 만에 끝남", t.elapsed());
+            let loud = s.speaker.0.lock().unwrap().iter().filter(|x| x.1 > 0.05).count() as f64 / 1000.0;
+            assert!((loud - heard).abs() < 0.1, "{name}: 소리가 {loud} 초");
+            assert!(s.events.lock().unwrap().iter().any(|(_, e)| matches!(e, Event::Position(p) if *p > 1.2)), "{name}: 위치가 멎음");
+            assert!(!s.events.lock().unwrap().iter().any(|(_, e)| *e == Event::State(State::Buffering)), "{name}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

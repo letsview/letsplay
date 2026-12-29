@@ -1,0 +1,10 @@
+[package]
+name = "lp-audio-cpal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+lp-core.workspace = true
+cpal = { version = "0.18", features = ["pulseaudio"] }

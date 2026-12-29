@@ -20,7 +20,7 @@ fn make_engine(name: &str, sink: EventSink) -> Result<Box<dyn MediaEngine>, Play
     match forced.as_deref().unwrap_or(if ENGINES.contains(&name) { name } else { ENGINES[0] }) {
         "fake" => Ok(Box::new(fake::FakeEngine::new(sink))),
         #[cfg(feature = "ffmpeg")]
-        "ffmpeg" => Ok(Box::new(lp_engine_ffmpeg::FfmpegEngine::new(sink)?)),
+        "ffmpeg" => Ok(Box::new(lp_engine_ffmpeg::FfmpegEngine::new(sink, Some(Arc::new(lp_audio_cpal::DefaultDevice)))?)),
         "mpv" => Ok(Box::new(lp_engine_mpv::MpvEngine::new(sink)?)),
         other => Err(PlayError::new(ErrorKind::Engine, format!("이 빌드에 없는 재생 엔진: {other}"))),
     }
@@ -391,7 +391,7 @@ mod tests {
             drop(lp_engine_mpv::MpvEngine::new(Arc::new(|_| {})).unwrap());
             let (tx, rx) = std::sync::mpsc::channel();
             let tx = Mutex::new(tx);
-            let mut e = lp_engine_ffmpeg::FfmpegEngine::new(Arc::new(move |e| drop(tx.lock().unwrap().send(e)))).unwrap();
+            let mut e = lp_engine_ffmpeg::FfmpegEngine::new(Arc::new(move |e| drop(tx.lock().unwrap().send(e))), None).unwrap();
             e.open(&Media::file(&f), 0.0).unwrap(); // 무슨 형식인지 모든 것과 견줘 본다
             while !matches!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), Event::Error(_)) {}
         }

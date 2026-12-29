@@ -1,0 +1,267 @@
+//! 장치로 갈 소리와 재생 시계. 소리가 있으면 실제로 들리는 자리가 곧 시계고, 없으면 PC 의 시계로 간다
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+pub struct Sound {
+    ring: VecDeque<f32>,
+    /// ring 맨 앞 표본의 시각
+    next: f64,
+    rate: f64,
+    channels: usize,
+    /// 장치로 나가고 있나. 아니면 시계만 쓴다
+    pub device: bool,
+    /// 더 올 소리가 없다. 남은 것이 떨어져도 시계는 간다
+    ended: bool,
+    /// 끝난 소리의 마지막 시각
+    last: f64,
+    paused: bool,
+    /// 첫 그림이 준비되기 전에는 소리를 내지 않는다
+    go: bool,
+    gain: f32,
+    ramp: f32,
+    /// `at` 에 `pos` 를 지난다. 멈췄으면 늘 pos
+    pos: f64,
+    at: Instant,
+    running: bool,
+    filled: Instant,
+}
+
+/// 장치가 이만큼 소리를 가져가지 않으면(뽑힌 장치) PC 의 시계로 간다
+const LOST: Duration = Duration::from_millis(700);
+
+impl Default for Sound {
+    fn default() -> Self {
+        let t = Instant::now();
+        Self { ring: VecDeque::new(), next: 0.0, rate: 48000.0, channels: 2, device: false, ended: false, last: 0.0, paused: false, go: false, gain: 1.0, ramp: 1.0, pos: 0.0, at: t, running: false, filled: t }
+    }
+}
+
+impl Sound {
+    pub fn format(&mut self, rate: u32, channels: u16) {
+        (self.rate, self.channels) = (rate as f64, channels.max(1) as usize);
+    }
+    /// 0..1 을 귀에 고르게 들리는 크기로(libmpv 와 같은 곡선)
+    pub fn volume(&mut self, v: f64) {
+        self.gain = v.clamp(0.0, 1.0).powi(3) as f32;
+    }
+    /// 다른 자리에서 다시 시작한다. 첫 그림이 나올 때까지 멈춰 있는다
+    pub fn restart(&mut self, at: f64) {
+        self.ring.clear();
+        (self.next, self.pos, self.running, self.go, self.ended) = (at, at, false, false, false);
+    }
+    /// 첫 그림이 `pts` 에 준비됐다
+    pub fn go(&mut self, pts: f64) {
+        if !self.go {
+            self.go = true;
+            self.filled = Instant::now();
+            self.set(pts);
+        }
+    }
+    /// 시계를 여기로. 소리가 있으면 소리가 정한다
+    pub fn set(&mut self, pts: f64) {
+        if !self.device {
+            (self.pos, self.at, self.running) = (pts, Instant::now(), !self.paused);
+        }
+    }
+    pub fn pause(&mut self, paused: bool) {
+        if self.paused != paused {
+            self.pos = self.now();
+            (self.at, self.filled) = (Instant::now(), Instant::now());
+            self.paused = paused;
+            self.running = !paused && self.go && !self.device;
+        }
+    }
+    pub fn now(&self) -> f64 {
+        if !self.running {
+            return self.pos;
+        }
+        let n = Instant::now();
+        let p = self.pos + n.saturating_duration_since(self.at).as_secs_f64() - self.at.saturating_duration_since(n).as_secs_f64();
+        // 장치가 살아 있으면 건넨 소리보다 앞서가지 않는다
+        if self.device && self.filled.elapsed() < LOST { p.min(self.next.max(self.pos)) } else { p }
+    }
+    /// 더 올 소리가 없다
+    pub fn finish(&mut self) {
+        (self.ended, self.last) = (true, self.end());
+    }
+    /// 끝까지 들렸다
+    pub fn heard_all(&self) -> bool {
+        self.ended && self.now() >= self.last - 0.01
+    }
+    /// 장치가 소리를 가져가지 않으면 그만큼 버려 영상은 이어지게 한다
+    pub fn rescue(&mut self) {
+        if !self.device || !self.go || self.paused || self.filled.elapsed() < LOST {
+            return;
+        }
+        if !self.running {
+            (self.at, self.running) = (Instant::now(), true);
+        }
+        let n = ((self.now() - self.next).max(0.0) * self.rate) as usize;
+        self.ring.drain(..(n * self.channels).min(self.ring.len()));
+        self.next += n as f64 / self.rate;
+    }
+    pub fn going(&self) -> bool {
+        self.go
+    }
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+    /// 쌓인 소리의 초
+    pub fn stored(&self) -> f64 {
+        (self.ring.len() / self.channels) as f64 / self.rate
+    }
+    /// 다음에 올 소리의 시각
+    pub fn end(&self) -> f64 {
+        self.next + self.stored()
+    }
+    /// 소리를 잇는다. 시각이 비면 조용한 소리로 채우고, 겹치면 버린다
+    pub fn push(&mut self, pts: f64, data: &[f32], live: bool) {
+        let mut data = data;
+        let gap = if pts < 0.0 { 0.0 } else { pts - self.end() };
+        if live || gap > 30.0 {
+            if gap.abs() > 0.3 {
+                self.ring.clear();
+                self.next = pts;
+            }
+        } else if gap > 0.05 {
+            self.silence(gap);
+        } else if gap < -0.05 {
+            data = &data[(((-gap * self.rate).round() as usize) * self.channels).min(data.len())..];
+        }
+        self.ring.extend(data);
+        // 실시간은 밀리면 지난 것을 버리고 따라간다
+        if live && self.stored() > 0.6 {
+            let n = ((self.stored() - 0.2) * self.rate) as usize;
+            self.ring.drain(..n * self.channels);
+            self.next += n as f64 / self.rate;
+        }
+    }
+    pub fn silence(&mut self, seconds: f64) {
+        let n = (seconds * self.rate).round() as usize * self.channels;
+        self.ring.extend(std::iter::repeat_n(0.0, n));
+    }
+    /// 장치가 달라는 만큼. `delay` 뒤에 들린다
+    pub fn fill(&mut self, out: &mut [f32], delay: Duration) {
+        self.filled = Instant::now();
+        out.fill(0.0);
+        if self.paused || !self.go {
+            return;
+        }
+        let n = out.len().min(self.ring.len());
+        if n == 0 && !self.ended {
+            // 소리가 늦는다 — 시계도 기다린다
+            self.pos = self.now();
+            self.running = false;
+            return;
+        }
+        (self.pos, self.at, self.running) = (self.next, self.filled + delay, true);
+        // 크기가 확 바뀌면 딱 소리가 난다
+        let step = (self.gain - self.ramp) / n.max(1) as f32;
+        for (o, s) in out.iter_mut().zip(self.ring.drain(..n)) {
+            self.ramp += step;
+            *o = s * self.ramp;
+        }
+        self.ramp = self.gain;
+        let used = if self.ended { out.len() } else { n };
+        self.next += (used / self.channels) as f64 / self.rate;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sound() -> Sound {
+        let mut s = Sound { device: true, ..Default::default() };
+        s.format(1000, 1);
+        s
+    }
+    const NOW: Duration = Duration::ZERO;
+
+    #[test]
+    fn the_clock_is_what_is_heard() {
+        let mut s = sound();
+        s.restart(10.0);
+        s.push(10.0, &[0.5; 200], false);
+        let mut out = [9.0; 100];
+        s.fill(&mut out, NOW);
+        assert_eq!((out[0], s.now()), (0.0, 10.0), "그림보다 소리가 먼저 나감");
+        s.go(10.0);
+        s.fill(&mut out, Duration::from_millis(50));
+        assert_eq!(out[99], 0.5);
+        assert!(s.now() < 9.96, "아직 들리지 않는 것을 들린다고 함: {}", s.now());
+        s.fill(&mut out, NOW);
+        assert!((10.09..10.15).contains(&s.now()));
+        // 소리가 떨어지면 시계도 선다
+        s.fill(&mut out, NOW);
+        let p = s.now();
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!((out[0], s.now()), (0.0, p));
+        // 끝난 것이면 계속 간다
+        s.finish();
+        s.fill(&mut out, NOW);
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(s.now() > p);
+    }
+    #[test]
+    fn fills_gaps_and_drops_overlaps() {
+        let mut s = sound();
+        s.restart(0.0);
+        s.push(0.5, &[1.0; 100], false); // 소리가 0.5초 늦게 시작하는 영상
+        assert!((s.end() - 0.6).abs() < 1e-6 && s.ring[499] == 0.0 && s.ring[500] == 1.0);
+        s.push(0.4, &[1.0; 300], false);
+        assert!((s.end() - 0.7).abs() < 1e-6, "겹친 것을 두 번 냄: {}", s.end());
+        s.push(-1.0, &[1.0; 100], false); // 시각을 모르면 그냥 잇는다
+        assert!((s.end() - 0.8).abs() < 1e-6);
+    }
+    #[test]
+    fn pauses_and_changes_volume() {
+        let mut s = sound();
+        s.restart(0.0);
+        s.go(0.0);
+        s.push(0.0, &[1.0; 300], false);
+        s.volume(0.5);
+        let mut out = [0.0; 100];
+        s.fill(&mut out, NOW);
+        assert!((out[99] - 0.125).abs() < 1e-4 && out[0] > 0.9, "한 번에 바뀌면 딱 소리가 난다");
+        s.pause(true);
+        let p = s.now();
+        s.fill(&mut out, NOW);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!((out[50], s.now(), s.stored()), (0.0, p, 0.2));
+        s.pause(false);
+        s.fill(&mut out, NOW);
+        assert!((out[50] - 0.125).abs() < 1e-4);
+    }
+    #[test]
+    fn goes_on_when_the_device_is_gone() {
+        let mut s = sound();
+        s.restart(0.0);
+        s.push(0.0, &[1.0; 1000], false);
+        s.go(0.0);
+        s.rescue();
+        assert_eq!((s.now(), s.stored()), (0.0, 1.0));
+        s.filled -= LOST;
+        s.rescue();
+        std::thread::sleep(Duration::from_millis(60));
+        s.rescue();
+        assert!(s.now() > 0.05 && s.stored() < 0.95);
+        s.finish();
+        assert!(!s.heard_all());
+        s.at -= Duration::from_secs(1);
+        assert!(s.heard_all());
+    }
+    #[test]
+    fn runs_by_itself_without_a_device() {
+        let mut s = Sound::default();
+        s.restart(5.0);
+        assert_eq!(s.now(), 5.0);
+        s.go(5.0);
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(s.now() >= 5.03);
+        s.pause(true);
+        let p = s.now();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(s.now(), p);
+    }
+}

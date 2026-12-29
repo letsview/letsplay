@@ -11,6 +11,7 @@ repository = "https://github.com/letsview/letsplay"
 [workspace.dependencies]
 lp-core = { path = "crates/core" }
 lp-render-gl = { path = "crates/render-gl" }
+lp-audio-cpal = { path = "crates/audio-cpal" }
 lp-session = { path = "crates/session" }
 lp-webdav = { path = "crates/webdav" }
 lp-engine-mpv = { path = "crates/engine-mpv" }

@@ -11,7 +11,7 @@ fi
 if cat ui/app.css ui/kit/kit.css | tr '}' '\n' | sed 's/.*{//' | grep -E '#[0-9a-fA-F]{3,8}|(rgb|hsl)a?\('; then echo "색은 ui/theme 에" >&2; exit 1; fi
 # 중립 계층에 엔진·플랫폼·화면 라이브러리가 섞이지 않았는지
 for c in lp-core lp-session; do
-  if cargo tree -p $c -e normal --prefix none | grep -E '^(tauri|gtk|gdk|glow|libloading|windows|lp-(engine|platform|render))'; then
+  if cargo tree -p $c -e normal --prefix none | grep -E '^(tauri|gtk|gdk|glow|cpal|libloading|windows|lp-(engine|platform|render|audio))'; then
     echo "$c 가 위 크레이트에 의존함" >&2; exit 1
   fi
 done
