@@ -17,6 +17,8 @@ ui-button svg{width:20px;height:20px}
 ui-button[variant=primary] button{background:var(--cta);color:var(--cta-fg)}ui-button[variant=primary] button:hover{background:var(--cta-hover)}
 ui-button[variant=quiet] button{background:none}ui-button[variant=quiet] button:hover{background:var(--hover)}
 ui-button[variant=link] button{background:none;color:var(--link);height:32px;padding:0 12px}ui-button[variant=link] button:hover{background:var(--hover)}
+/* 크게 고르는 것. 글 뒤의 <small> 은 설명 */
+ui-button[variant=card] button{flex-direction:column;gap:10px;width:100%;height:auto;padding:26px 16px;border-radius:var(--round-pop);font-size:16px}ui-button[variant=card] svg{width:36px;height:36px}ui-button[variant=card] small{display:block;margin-top:2px;color:var(--dim);font-size:12px;font-weight:400;white-space:normal}
 ui-button[variant=icon] button{background:none;width:36px;padding:0;border-radius:50%}ui-button[variant=icon] button:hover{background:var(--hover)}
 
 ui-item button{display:flex;align-items:center;gap:14px;width:100%;min-height:40px;padding:6px 12px;border-radius:var(--round-note);text-align:left}

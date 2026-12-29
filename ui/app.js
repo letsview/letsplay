@@ -3,7 +3,7 @@ import { h, dialog, typing, editMenu, unhint } from "./kit/kit.js";
 const $ = (id) => document.getElementById(id);
 const when = (id, type, f) => $(id).addEventListener(type, f);
 
-let caps = {}, state = "idle", pos = 0, dur = null, list = [], current = null, at = null, live = false, speed = 1, fit = 0, seen = false, loud = 100, hideAt, prefs = { skip_seconds: 5 };
+let caps = {}, state = "idle", pos = 0, dur = null, list = [], current = null, net = false, at = null, live = false, speed = 1, fit = 0, seen = false, loud = 100, hideAt, prefs = { skip_seconds: 5 };
 let own = { audio: [], subtitle: [] }, lastSubtitle = null;
 
 const call = (cmd, args) => host.call(cmd, args).catch((e) => toast(e?.kind === "subtitle" ? why(e) : e?.message ?? String(e)));
@@ -44,13 +44,14 @@ function retry(v) {
 async function recent() {
   const r = (await call("recent_list")) ?? [];
   $("recent").hidden = !r.length;
-  $("recents").replaceChildren(...r.map((x) => h("ui-item", {
+  $("recents").replaceChildren(...r.slice(0, 5).map((x) => h("ui-item", {
     icon: "film", name: x.name, note: x.position ? `${clock(x.position)} 부터` : x.duration ? clock(x.duration) : "", onpress: () => call("recent_open", { index: x.index }),
   })));
 }
 
 function draw() {
   document.body.classList.toggle("empty", state === "idle");
+  document.body.classList.toggle("networking", state === "idle" && net && at == null);
   document.body.classList.toggle("browsing", state === "idle" && at != null);
   $("busy").hidden = !$("retry").hidden || (state !== "opening" && state !== "buffering"); // 재연결 안내와 겹치지 않게
   $("live").hidden = !live;
@@ -232,6 +233,7 @@ async function browse(s, folder, trail) {
   if (mine !== asked) return; // 그 사이 다른 곳을 눌렀다
   $("busy").hidden = true;
   if (!l) return;
+  unhint();
   at = { id: s.id, folder, server: s };
   const steps = [{ name: s.name, path: "" }, ...trail];
   $("crumbs").replaceChildren(...steps.flatMap((p, i) => {
@@ -244,7 +246,17 @@ async function browse(s, folder, trail) {
   if (!l.length) $("entries").textContent = "영상이나 폴더가 없습니다";
   draw();
 }
-when("br-back", "press", () => { asked++; at = null; $("busy").hidden = true; draw(); });
+/// 처음 ← 네트워크 ← 서버의 폴더
+function back() {
+  asked++; // 여는 중이던 것은 버린다
+  at ? (at = null) : (net = false);
+  $("busy").hidden = true;
+  unhint();
+  draw();
+}
+when("net-b", "press", () => { net = true; draw(); });
+when("net-back", "press", back);
+when("br-back", "press", back);
 const srv = Object.fromEntries(["url", "name", "user", "password", "scheme", "port", "path", "hidden"].map((n) => [n, $("srv-form").querySelector(`[name=${n}]`)]));
 const note = (m) => { $("srv-msg").textContent = m ?? (srv.scheme.value === "http" ? "http 는 비밀번호가 암호화되지 않은 채 오갑니다. 집 안 서버가 아니면 https 를 쓰세요." : ""); };
 // 주소가 정본이고 고급 옵션은 그것을 나누어 보인 것이다. 어느 쪽을 고쳐도 다른 쪽이 따라온다
@@ -442,7 +454,6 @@ when("set-sub-reset", "press", async () => {
 when("set-b", "press", settings);
 const forget = async () => { await call("recent_clear"); recent(); note1("기록을 지웠습니다"); };
 when("set-clear", "press", forget);
-when("clear", "press", forget);
 
 // 제목 줄 끌기. 누르자마자 시작하면 창 관리자가 마우스를 가져가 두 번 누르기를 알 수 없다 — 움직인 뒤에 시작한다
 let grab = null;
@@ -541,6 +552,7 @@ addEventListener("keydown", (e) => {
   if (typing(e)) return;
   if (e.key === "Tab") show(); // 숨은 단추로 옮겨 가지 않게
   if (e.key === ",") return settings();
+  if (e.key === "Escape" && state === "idle" && net) return back();
   if (dialog() || state === "idle" || e.ctrlKey || e.altKey || e.metaKey) return;
   const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - prefs.skip_seconds), ArrowRight: () => seekTo(pos + prefs.skip_seconds), ArrowUp: () => volume($("vol").value + 5, true), ArrowDown: () => volume($("vol").value - 5, true), f: full, F: full, ㄹ: full, m: mute, M: mute, ㅡ: mute, a: () => reshape(fit + 1), A: () => keys.a(), ㅁ: () => keys.a(), c: captions, C: captions, ㅊ: captions, PageUp: () => step(-1), PageDown: () => step(1), z: () => shift("subtitle", delay.subtitle - 0.1), x: () => shift("subtitle", delay.subtitle + 0.1), ㅋ: () => keys.z(), ㅌ: () => keys.x(), Z: () => keys.z(), X: () => keys.x(), l: panel, L: panel, ㅣ: panel, Escape: () => whole() && turn(() => host.fullscreen(false)) };
   if (keys[e.key]) { e.preventDefault(); show(); keys[e.key](); }
