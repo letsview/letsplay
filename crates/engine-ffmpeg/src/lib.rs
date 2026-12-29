@@ -410,14 +410,27 @@ fn measure(media: &Media, stop: &AtomicI32) -> Option<Loudness> {
     (r > 0).then(|| Loudness { lufs, peak: 20.0 * peak.max(1e-6).log10() })
 }
 
+/// 끊은 소리가 다 들린 뒤에 장치를 닫는다. 바로 닫으면 뚝 끊겨 딱 소리가 난다. 장치가 멎었으면 오래 기다리지 않는다
+fn close(s: &Shared, stream: &mut Option<Box<dyn AudioStream>>) {
+    if let Some(stream) = stream.take() {
+        let end = Instant::now() + Duration::from_millis(300);
+        while !s.sound().silent() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(stream);
+    }
+}
+
 fn work(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>) {
     let mut again = false;
+    let mut old = None;
     loop {
         let media = {
             let mut g = s.ctl.lock().unwrap();
             loop {
                 if g.quit {
-                    return;
+                    drop(g);
+                    return close(s, &mut old);
                 }
                 s.stop.store(0, Ordering::SeqCst); // 잠근 채로 — 새 요청을 지우지 않는다
                 if let Some((media, at)) = g.next.take() {
@@ -427,6 +440,12 @@ fn work(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>) {
                     s.sound().restart(at);
                     break media;
                 }
+                if old.is_some() {
+                    drop(g);
+                    close(s, &mut old);
+                    g = s.ctl.lock().unwrap();
+                    continue; // 그 사이 온 것이 있을 수 있다
+                }
                 g = s.wake.wait(g).unwrap();
             }
         };
@@ -434,7 +453,7 @@ fn work(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>) {
             s.subs.lock().unwrap().clear();
         }
         sink(Event::State(if again { State::Buffering } else { State::Opening }));
-        again = play(s, sink, out, &media).unwrap_or_else(|e| {
+        again = play(s, sink, out, &media, &mut old).unwrap_or_else(|e| {
             sink(Event::Error(e));
             false
         });
@@ -458,7 +477,8 @@ fn work(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>) {
 }
 
 /// 그만두라고 할 때까지. 오류는 그만두라고 해서 난 것이 아닐 때만 돌려준다. true = 다시 열어야 한다
-fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media: &Media) -> Result<bool, PlayError> {
+/// `old` 는 앞의 것이 쓰던 소리 장치. 여는 동안 마저 들리게 두었다가 새 장치를 열기 전에 닫고, 끝나면 쓰던 것을 넣어 둔다
+fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media: &Media, old: &mut Option<Box<dyn AudioStream>>) -> Result<bool, PlayError> {
     let live = media.is_live();
     let uri = address(media)?;
     let mut p = std::ptr::null_mut();
@@ -485,6 +505,7 @@ fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media:
 
     // 장치를 열지 못하면 소리는 풀지도 않는다
     let mut format = None;
+    close(s, old);
     s.sound().device = false;
     let stream = out.filter(|_| audio).and_then(|o| {
         let opened = o.open(&mut |f| {
@@ -528,8 +549,12 @@ fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media:
         s.wake.notify_all();
         if why != 0 { Ok(why == AGAIN) } else { r.map(|_| false) }
     });
-    s.sound().device = false;
-    drop(stream);
+    {
+        let mut a = s.sound();
+        a.hush();
+        a.device = false;
+    }
+    *old = stream;
     r
 }
 
@@ -1064,11 +1089,15 @@ mod tests {
     /// 20ms 마다 가져가고 60ms 뒤에 들리는 장치. 들린 순간과 크기를 적는다
     #[derive(Clone, Default)]
     struct Speaker(Arc<Mutex<Vec<(Instant, f32)>>>);
-    struct Playing(Arc<AtomicI32>);
+    struct Playing(Arc<AtomicI32>, Speaker);
     impl AudioStream for Playing {}
     impl Drop for Playing {
         fn drop(&mut self) {
+            // 진짜 장치처럼 건넸어도 아직 들리지 않은 것은 버린다
+            let mut g = self.1.0.lock().unwrap();
             self.0.store(1, Ordering::SeqCst);
+            let now = Instant::now();
+            g.retain(|x| x.0 <= now);
         }
     }
     impl AudioOutput for Speaker {
@@ -1081,6 +1110,9 @@ mod tests {
                     let delay = next + Duration::from_millis(60) - Instant::now();
                     fill(&mut buf, delay);
                     let mut g = log.lock().unwrap();
+                    if off2.load(Ordering::SeqCst) != 0 {
+                        break;
+                    }
                     for (i, c) in buf.chunks(96).enumerate() {
                         let loud = c.iter().fold(0f32, |m, s| m.max(s.abs()));
                         g.push((next + Duration::from_millis(60 + i as u64), loud));
@@ -1090,7 +1122,7 @@ mod tests {
                     std::thread::sleep(next.saturating_duration_since(Instant::now()));
                 }
             });
-            Ok(Box::new(Playing(off)))
+            Ok(Box::new(Playing(off, self.clone())))
         }
     }
 
@@ -1254,6 +1286,67 @@ mod tests {
         assert!(s.beeps().is_empty());
         s.e.set_volume(1.0).unwrap();
 
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 그만두거나 다음 것을 열거나 앱을 꺼도 소리가 줄어든 뒤에 장치를 닫는다
+    #[test]
+    fn leaves_without_a_click() {
+        let dir = std::env::temp_dir().join(format!("lp-leave-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("t.wav");
+        make(&clip, "-f lavfi -i aevalsrc=0.5*sin(6283*t):s=48000:d=20");
+        for what in ["그만두기", "다음 것", "멈춘 뒤 그만두기", "끄기"] {
+            let mut s = Stage::new();
+            s.e.open(&Media::file(&clip), 0.0).unwrap();
+            s.wait("재생", |e| matches!(e, Event::Position(p) if *p > 0.5));
+            let (log, asked) = (s.speaker.clone(), Instant::now());
+            let gone = |took: Duration| {
+                let g = log.0.lock().unwrap();
+                let last: Vec<f32> = g.iter().rev().skip_while(|x| x.1 == 0.0).take(10).map(|x| x.1).collect();
+                assert!(last[0] < 0.1 && last[9] > 0.4, "{what}: 뚝 끊김 {last:?}");
+                assert!(took < Duration::from_millis(250), "{what}: {took:?} 걸림");
+            };
+            match what {
+                "다음 것" => {
+                    s.events.lock().unwrap().clear();
+                    s.e.open(&Media::file(dir.join("없는.wav")), 0.0).unwrap();
+                    s.wait("못 엶", |e| matches!(e, Event::Error(_)));
+                    std::thread::sleep(Duration::from_millis(200));
+                    gone(Duration::ZERO);
+                    // 바로 이어서 열어도
+                    s.e.open(&Media::file(&clip), 0.0).unwrap();
+                    s.wait("다시 재생", |e| matches!(e, Event::Position(p) if *p > 0.5));
+                    let (at, before) = (Instant::now(), log.0.lock().unwrap().len());
+                    s.events.lock().unwrap().clear();
+                    s.e.open(&Media::file(&clip), 3.0).unwrap();
+                    s.wait("이어서 재생", |e| *e == Event::State(State::Playing));
+                    assert!(at.elapsed() < Duration::from_millis(400), "다음 것이 늦음 {:?}", at.elapsed());
+                    std::thread::sleep(Duration::from_millis(200));
+                    let g = log.0.lock().unwrap();
+                    let v: Vec<f32> = g[before - 100..].iter().map(|x| x.1).collect();
+                    let quiet = v.iter().position(|x| *x == 0.0).expect("사이에 조용한 때가 없음");
+                    assert!(v[quiet - 1] < 0.1 && v[quiet - 5] > 0.1, "이어 열 때 뚝 끊김 {:?}", &v[quiet - 10..quiet]);
+                    continue;
+                }
+                "끄기" => {
+                    let Stage { e, .. } = s;
+                    drop(e);
+                    gone(asked.elapsed());
+                    continue;
+                }
+                "멈춘 뒤 그만두기" => {
+                    s.e.set_paused(true).unwrap();
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                _ => {}
+            }
+            s.e.stop().unwrap();
+            s.wait("그만", |e| *e == Event::State(State::Idle));
+            std::thread::sleep(Duration::from_millis(200));
+            gone(Duration::ZERO);
+            assert_eq!(log.0.lock().unwrap().last().map(|x| x.0.elapsed() > Duration::from_millis(50)), Some(true), "{what}: 장치를 닫지 않음");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

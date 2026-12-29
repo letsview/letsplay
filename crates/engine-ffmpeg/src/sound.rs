@@ -27,6 +27,8 @@ pub struct Sound {
     fade: f32,
     /// 뚝 끊은 자리에서 이어질 소리를 0 까지 줄인 것. 끊은 뒤에 이것만 더 나간다
     rest: VecDeque<f32>,
+    /// rest 가 다 들리는 때
+    quiet: Instant,
     /// `at` 에 `pos` 를 지나 `pace` 빠르기로 간다. 멈췄으면 늘 pos
     pos: f64,
     at: Instant,
@@ -49,7 +51,7 @@ const FADE: f64 = 0.01;
 impl Default for Sound {
     fn default() -> Self {
         let t = Instant::now();
-        Self { ring: VecDeque::new(), next: 0.0, rate: 48000.0, channels: 2, device: false, ended: false, last: 0.0, paused: false, go: false, volume: 1.0, even: 1.0, ramp: 1.0, fade: 0.0, rest: VecDeque::new(), pos: 0.0, at: t, pace: 1.0, coming: VecDeque::new(), running: false, filled: t, speed: 1.0, tempo: Tempo::new(48000.0, 2), delay: 0.0 }
+        Self { ring: VecDeque::new(), next: 0.0, rate: 48000.0, channels: 2, device: false, ended: false, last: 0.0, paused: false, go: false, volume: 1.0, even: 1.0, ramp: 1.0, fade: 0.0, rest: VecDeque::new(), quiet: t, pos: 0.0, at: t, pace: 1.0, coming: VecDeque::new(), running: false, filled: t, speed: 1.0, tempo: Tempo::new(48000.0, 2), delay: 0.0 }
     }
 }
 
@@ -106,6 +108,15 @@ impl Sound {
             let ch = self.channels;
             self.rest = self.tempo.peek(&self.ring).take(n * ch).enumerate().map(|(i, s)| s * from * (1.0 - (i / ch + 1) as f32 / n as f32)).collect();
         }
+    }
+    /// 그만둔다. 장치는 [`Self::silent`] 뒤에 닫는다
+    pub fn hush(&mut self) {
+        self.cut();
+        self.go = false;
+    }
+    /// 끊은 소리가 끝까지 들렸다
+    pub fn silent(&self) -> bool {
+        self.rest.is_empty() && self.quiet <= Instant::now()
     }
     /// 첫 그림이 `pts` 에 준비됐다
     pub fn go(&mut self, pts: f64) {
@@ -209,7 +220,10 @@ impl Sound {
     pub fn fill(&mut self, out: &mut [f32], delay: Duration) {
         self.make(out, delay);
         let n = out.len().min(self.rest.len());
-        out.iter_mut().zip(self.rest.drain(..n)).for_each(|(o, s)| *o += s);
+        if n > 0 {
+            out.iter_mut().zip(self.rest.drain(..n)).for_each(|(o, s)| *o += s);
+            self.quiet = self.filled + delay + Duration::from_secs_f64((n / self.channels) as f64 / self.rate);
+        }
     }
     fn make(&mut self, out: &mut [f32], delay: Duration) {
         self.filled = Instant::now();
