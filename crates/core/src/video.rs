@@ -1,3 +1,4 @@
+use crate::Fit;
 use std::ffi::c_void;
 use std::sync::Arc;
 
@@ -55,6 +56,9 @@ pub trait FrameStream: Send + Sync {
     /// 지금 보여야 할 프레임. 없으면 검은 화면
     fn current(&self) -> Option<Arc<VideoFrame>>;
     fn on_redraw(&self, f: RedrawFn);
+    fn fit(&self) -> Fit {
+        Fit::Original
+    }
     /// 영상 위에 겹칠 것(자막)
     fn overlay(&self) -> Option<Arc<Overlay>> {
         None
@@ -80,8 +84,35 @@ pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// 보일 때의 폭과 높이. 화소가 정사각형이 아니거나 돌려서 찍은 영상은 위와 다르다
+    pub shown: (u32, u32),
+    /// 시계 방향으로 90도씩 몇 번 돌려 보일지
+    pub turn: u8,
     /// 프레임마다 다른 번호 — 같은 것을 다시 올리지 않는다
     pub serial: u64,
+}
+
+/// 보일 크기가 `shown` 인 영상을 놓을 자리. 넘치면 화면 밖까지 나간다. 고른 비율은 돌리기(`turn`) 전의 것이다
+pub fn place(shown: (u32, u32), turn: u8, how: Fit, dst: (i32, i32)) -> (i32, i32, i32, i32) {
+    match how {
+        Fit::Original => fit(shown, dst),
+        Fit::Ratio(r) => {
+            let r = r.clamp(0.1, 10.0);
+            let (r, dw, dh) = (if turn % 2 == 1 { 1.0 / r } else { r }, dst.0.max(0) as f64, dst.1.max(0) as f64);
+            let (w, h) = if dw <= dh * r { (dw, dw / r) } else { (dh * r, dh) };
+            let (w, h) = ((w + 1e-6) as i32, (h + 1e-6) as i32);
+            ((dst.0 - w) / 2, (dst.1 - h) / 2, w, h)
+        }
+        Fit::Stretch => (0, 0, dst.0.max(0), dst.1.max(0)),
+        Fit::Crop => {
+            let (sw, sh, dw, dh) = (shown.0 as i64, shown.1 as i64, dst.0.max(0) as i64, dst.1.max(0) as i64);
+            if sw == 0 || sh == 0 {
+                return (0, 0, 0, 0);
+            }
+            let (w, h) = if dw * sh >= dh * sw { (dw, dw * sh / sw) } else { (dh * sw / sh, dh) };
+            (((dw - w) / 2) as i32, ((dh - h) / 2) as i32, w as i32, h as i32)
+        }
+    }
 }
 
 /// 비율을 지켜 가운데에 맞춘 자리 (x, y, 폭, 높이)
@@ -96,7 +127,7 @@ pub fn fit(src: (u32, u32), dst: (i32, i32)) -> (i32, i32, i32, i32) {
 
 #[cfg(test)]
 mod tests {
-    use super::fit;
+    use super::*;
 
     #[test]
     fn keeps_aspect_ratio() {
@@ -105,5 +136,15 @@ mod tests {
         assert_eq!(fit((100, 200), (400, 200)), (150, 0, 100, 200));
         assert_eq!(fit((0, 10), (400, 200)), (0, 0, 0, 0));
         assert_eq!(fit((10, 10), (-1, 5)), (0, 2, 0, 0));
+    }
+    #[test]
+    fn places_the_way_that_was_chosen() {
+        let at = |how| place((1920, 1080), 0, how, (1200, 900));
+        assert_eq!(at(Fit::Original), (0, 112, 1200, 675));
+        assert_eq!(at(Fit::Ratio(4.0 / 3.0)), (0, 0, 1200, 900));
+        assert_eq!(place((1080, 1920), 1, Fit::Ratio(16.0 / 9.0), (1600, 1600)), (350, 0, 900, 1600));
+        assert_eq!(at(Fit::Crop), (-200, 0, 1600, 900));
+        assert_eq!(at(Fit::Stretch), (0, 0, 1200, 900));
+        assert_eq!(place((0, 0), 0, Fit::Crop, (10, 10)), (0, 0, 0, 0));
     }
 }

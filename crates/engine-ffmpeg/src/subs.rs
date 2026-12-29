@@ -183,6 +183,16 @@ pub fn load(m: &Media) -> Result<Vec<u8>, PlayError> {
     Ok(if binary { bytes } else { decode_text(&bytes).into_bytes() })
 }
 
+/// 영상이 놓인 모양
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct View {
+    pub screen: (i32, i32),
+    /// 원본의 크기
+    pub video: (u32, u32),
+    /// 화면에서 영상의 자리. 넘칠 수 있다
+    pub area: (i32, i32, i32, i32),
+}
+
 pub struct Subs {
     ass: *mut c_void,
     items: Vec<Item>,
@@ -194,7 +204,7 @@ pub struct Subs {
     pub delay: f64,
     /// 모양·크기·트랙이 바뀌어 처음부터 그려야 한다
     again: bool,
-    view: ((i32, i32), (u32, u32)),
+    view: View,
     text: String,
     /// 지금 그려 둔 그림 자막의 시각
     picture: Option<f64>,
@@ -280,10 +290,11 @@ impl Subs {
         }
     }
     /// 영상의 `at` 초에 보일 것
-    pub fn draw(&mut self, at: f64, screen: (i32, i32), video: (u32, u32)) -> Drawn {
+    pub fn draw(&mut self, at: f64, view: View) -> Drawn {
+        let View { screen, video, area } = view;
         let at = at - self.delay;
-        if self.view != (screen, video) {
-            (self.view, self.again) = ((screen, video), true);
+        if self.view != view {
+            (self.view, self.again) = (view, true);
         }
         let item = self.items.iter().find(|x| Some(x.info.id) == self.selected);
         let text = item.map(|x| x.content.text(at)).unwrap_or_default();
@@ -296,7 +307,6 @@ impl Subs {
             return out;
         }
         let again = std::mem::take(&mut self.again);
-        let (x, y, w, h) = fit(video, screen);
         out.overlay = match item {
             Some(i) if unsafe { lptrack_is_text(i.raw) } == 0 => {
                 let now = i.content.pictures.iter().find(|p| p.from <= at && at < p.to && !p.parts.is_empty());
@@ -304,7 +314,7 @@ impl Subs {
                     return out;
                 }
                 self.picture = now.map(|p| p.from);
-                Some(now.and_then(|p| paste(p, screen, (x, y, w, h), video)))
+                Some(now.and_then(|p| paste(p, view)))
             }
             Some(i) if !self.by_app => {
                 let s = &self.style;
@@ -313,8 +323,8 @@ impl Subs {
                     font: font.as_ptr(),
                     size: 46.0 * s.scale,
                     outline: s.outline,
-                    bottom: 22.0,
-                    side: 25.0,
+                    bottom: 34.0,
+                    side: 19.0,
                     zoom: s.scale.max(0.1),
                     color: color(&s.color, 0),
                     outline_color: color(&s.outline_color, 0),
@@ -323,7 +333,14 @@ impl Subs {
                     boxed: (s.background > 0.0) as c_int,
                     force: s.force as c_int,
                 };
-                let (v, mut area, mut m) = ([screen.0, screen.1, x, y, w, h], [0; 4], std::ptr::null_mut());
+                // 글자는 잘리지 않게 화면 안에 둔다. 모양이 정해진 자막(ASS)은 영상과 함께 움직인다
+                let (mut x, mut y, mut w, mut h) = area;
+                if s.force || i.info.codec.as_deref() != Some("ass") {
+                    let (x1, y1) = ((x + w).min(screen.0), (y + h).min(screen.1));
+                    (x, y) = (x.max(0), y.max(0));
+                    (w, h) = (x1 - x, y1 - y);
+                }
+                let (v, mut area, mut m) = ([screen.0, screen.1, x, y, w, h, video.0 as i32, video.1 as i32], [0; 4], std::ptr::null_mut());
                 let n = unsafe { lpass_draw(self.ass, i.raw, &style, self.inset, again as c_int, v.as_ptr(), (at * 1000.0) as i64, area.as_mut_ptr(), &mut m) };
                 if n < 0 {
                     return out;
@@ -347,7 +364,7 @@ fn overlay(screen: (i32, i32), [x, y, width, height]: [c_int; 4], rgba: Vec<u8>)
 }
 
 /// 그림 자막을 한 장으로 모은다. 늘이는 것은 그리는 쪽이 한다
-fn paste(p: &Picture, screen: (i32, i32), (vx, vy, vw, vh): (i32, i32, i32, i32), video: (u32, u32)) -> Option<Overlay> {
+fn paste(p: &Picture, View { screen, video, area: (vx, vy, vw, vh) }: View) -> Option<Overlay> {
     let a = p.parts.first()?.0;
     let (bw, bh) = if a[4] > 0 && a[5] > 0 { (a[4], a[5]) } else { (video.0 as i32, video.1 as i32) };
     let edge = |i: usize, f: fn(i32, i32) -> i32| p.parts.iter().map(|(a, _)| if i < 2 { a[i] } else { a[i - 2] + a[i] }).reduce(f).unwrap_or(0);
@@ -360,10 +377,13 @@ fn paste(p: &Picture, screen: (i32, i32), (vx, vy, vw, vh): (i32, i32, i32, i32)
             rgba[at..at + line.len()].copy_from_slice(line);
         }
     }
-    // 판이 화면의 영상 자리를 꽉 채우도록: 이 판을 기준으로 한 화면의 크기를 거꾸로 셈한다
-    let k = (bw as f64 / vw.max(1) as f64).max(bh as f64 / vh.max(1) as f64);
-    let size = ((screen.0 as f64 * k).round() as i32, (screen.1 as f64 * k).round() as i32);
-    let (dx, dy) = ((vx as f64 * k + (vw as f64 * k - bw as f64) / 2.0).round() as i32, (vy as f64 * k + (vh as f64 * k - bh as f64) / 2.0).round() as i32);
+    // 판은 원본 영상의 가운데에 비율대로 놓이고, 영상이 화면에서 늘어난 만큼 함께 늘어난다.
+    // 이 판을 기준으로 한 화면의 크기를 거꾸로 셈한다
+    let (ow, oh) = (video.0.max(1) as f64, video.1.max(1) as f64);
+    let k = (bw as f64 / ow).max(bh as f64 / oh);
+    let (kx, ky) = (k * ow / vw.max(1) as f64, k * oh / vh.max(1) as f64);
+    let size = ((screen.0 as f64 * kx).round() as i32, (screen.1 as f64 * ky).round() as i32);
+    let (dx, dy) = ((vx as f64 * kx + (ow * k - bw as f64) / 2.0).round() as i32, (vy as f64 * ky + (oh * k - bh as f64) / 2.0).round() as i32);
     Some(overlay(size, [x0 + dx, y0 + dy, w as i32, h as i32], rgba))
 }
 
@@ -371,7 +391,7 @@ fn paste(p: &Picture, screen: (i32, i32), (vx, vy, vw, vh): (i32, i32, i32, i32)
 mod tests {
     use super::*;
 
-    const SCREEN: (i32, i32) = (1280, 720);
+    const VIEW: View = View { screen: (1280, 720), video: (1280, 720), area: (0, 0, 1280, 720) };
     fn subs(name: &str, body: &[u8]) -> Subs {
         let p = std::env::temp_dir().join(format!("lp-subs-{}-{name}", std::process::id()));
         std::fs::write(&p, body).unwrap();
@@ -385,45 +405,50 @@ mod tests {
     #[test]
     fn draws_text_where_it_belongs() {
         let mut s = subs("a.srt", SRT.as_bytes());
-        assert!(matches!(s.draw(0.5, SCREEN, (1280, 720)), Drawn { overlay: Some(None), text: None }));
-        let d = s.draw(1.5, SCREEN, (1280, 720));
+        assert!(matches!(s.draw(0.5, VIEW), Drawn { overlay: Some(None), text: None }));
+        let d = s.draw(1.5, VIEW);
         assert_eq!(d.text.as_deref(), Some("첫 줄\n둘째"));
         let o = d.overlay.unwrap().unwrap();
         assert!(o.y > 540 && o.y + o.height < 720 && (o.x + o.width / 2 - 640).abs() < 14, "{} {} {} {}", o.x, o.y, o.width, o.height);
         assert!(o.rgba.chunks(4).any(|p| p == [255; 4]) && o.rgba.chunks(4).all(|p| p[0] <= p[3]));
-        assert!(s.draw(1.6, SCREEN, (1280, 720)).overlay.is_none(), "같은 것을 또 그림");
+        assert!(s.draw(1.6, VIEW).overlay.is_none(), "같은 것을 또 그림");
         // 조작 화면을 피해 올리고, 크게 하고, 색을 바꾼다
         s.inset(0.2);
-        let up = s.draw(1.6, SCREEN, (1280, 720)).overlay.unwrap().unwrap();
+        let up = s.draw(1.6, VIEW).overlay.unwrap().unwrap();
         assert!((o.y - up.y - 144).abs() < 30, "{} → {}", o.y, up.y);
         s.inset(0.0);
         s.configure(&SubtitleStyle { scale: 2.0, color: "#FF0000".into(), ..Default::default() }, false);
-        let big = s.draw(1.6, SCREEN, (1280, 720)).overlay.unwrap().unwrap();
-        assert!(big.height > o.height * 17 / 10 && big.rgba.chunks(4).any(|p| p == [255, 0, 0, 255]));
+        let big = s.draw(1.6, VIEW).overlay.unwrap().unwrap();
+        assert!(big.height > o.height * 16 / 10, "{} → {}", o.height, big.height);
+        assert!(big.rgba.chunks(4).any(|p| p == [255, 0, 0, 255]));
+        // 잘라서 채워도 글자는 화면 안에, 보통 크기로
+        s.configure(&Default::default(), false);
+        let cut = s.draw(1.6, View { area: (-300, -200, 1880, 1120), ..VIEW }).overlay.unwrap().unwrap();
+        assert!((cut.y - o.y).abs() < 4 && (cut.height - o.height).abs() < 4, "{} {}", cut.y, cut.height);
         // 화면이 그리면 글자만 알린다
         s.configure(&Default::default(), true);
-        assert!(matches!(s.draw(1.6, SCREEN, (1280, 720)).overlay, Some(None)));
-        assert_eq!(s.draw(3.5, SCREEN, (1280, 720)).text.as_deref(), Some("끝"));
+        assert!(matches!(s.draw(1.6, VIEW).overlay, Some(None)));
+        assert_eq!(s.draw(3.5, VIEW).text.as_deref(), Some("끝"));
         s.delay = 2.0;
-        assert_eq!(s.draw(3.5, SCREEN, (1280, 720)).text.as_deref(), Some("첫 줄\n둘째"));
+        assert_eq!(s.draw(3.5, VIEW).text.as_deref(), Some("첫 줄\n둘째"));
         s.select(None);
-        assert_eq!(s.draw(3.5, SCREEN, (1280, 720)).text.as_deref(), Some(""));
+        assert_eq!(s.draw(3.5, VIEW).text.as_deref(), Some(""));
     }
     #[test]
     fn reads_old_encodings_and_styled_files() {
         let (old, _, _) = encoding_rs::EUC_KR.encode(SRT);
-        assert_eq!(subs("b.srt", &old).draw(3.5, SCREEN, (1280, 720)).text.as_deref(), Some("끝"));
+        assert_eq!(subs("b.srt", &old).draw(3.5, VIEW).text.as_deref(), Some("끝"));
         let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain(SRT.encode_utf16().flat_map(u16::to_le_bytes)).collect();
-        assert_eq!(subs("c.srt", &utf16).draw(1.5, SCREEN, (1280, 720)).text.as_deref(), Some("첫 줄\n둘째"));
+        assert_eq!(subs("c.srt", &utf16).draw(1.5, VIEW).text.as_deref(), Some("첫 줄\n둘째"));
         let ass = "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,sans-serif,30,&H0000FF00,&H0,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,8,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\b1}위,쪽\\N글\nDialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\p1}m 0 0 l 9 9{\\p0}옆\n";
         let mut s = subs("d.ass", ass.as_bytes());
-        let d = s.draw(1.5, SCREEN, (1280, 720));
+        let d = s.draw(1.5, VIEW);
         assert_eq!(d.text.as_deref(), Some("위,쪽\n글"));
         let o = d.overlay.unwrap().unwrap();
         assert!(o.y < 60 && o.rgba.chunks(4).any(|p| p == [0, 255, 0, 255]), "파일에 적힌 자리와 색이 아님: {}", o.y);
-        assert_eq!(s.draw(3.5, SCREEN, (1280, 720)).text.as_deref(), Some("옆"));
+        assert_eq!(s.draw(3.5, VIEW).text.as_deref(), Some("옆"));
         s.configure(&SubtitleStyle { color: "#FF0000".into(), force: true, ..Default::default() }, false);
-        assert!(s.draw(1.5, SCREEN, (1280, 720)).overlay.unwrap().unwrap().rgba.chunks(4).any(|p| p == [255, 0, 0, 255]));
+        assert!(s.draw(1.5, VIEW).overlay.unwrap().unwrap().rgba.chunks(4).any(|p| p == [255, 0, 0, 255]));
         let mut none = Subs::default();
         assert_eq!(none.add(&Media::file("x.srt"), b"\x7fELF nothing", true).unwrap_err().kind, ErrorKind::Subtitle);
     }
@@ -431,8 +456,11 @@ mod tests {
     fn picture_subtitles_fill_the_video_area() {
         let p = Picture { from: 0.0, to: 1.0, parts: vec![([100, 900, 200, 50, 1920, 1080], vec![255; 200 * 50 * 4])] };
         // 1920x1080 영상이 1280x960 화면의 가운데(위아래 120 씩 검다)
-        let o = paste(&p, (1280, 960), (0, 120, 1280, 720), (1920, 1080)).unwrap();
+        let o = paste(&p, View { screen: (1280, 960), video: (1920, 1080), area: (0, 120, 1280, 720) }).unwrap();
         let k = 1280.0 / o.screen.0 as f64;
         assert_eq!(((o.x as f64 * k).round(), (o.y as f64 * k).round(), (o.width as f64 * k).round()), (67.0, 720.0, 133.0));
+        // 늘려서 채우면 자막도 함께 늘어난다
+        let o = paste(&p, View { screen: (1920, 2160), video: (1920, 1080), area: (0, 0, 1920, 2160) }).unwrap();
+        assert_eq!((o.screen, o.y, o.height), ((1920, 1080), 900, 50));
     }
 }

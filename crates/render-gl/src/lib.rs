@@ -1,6 +1,6 @@
 //! 프레임만 내놓는 엔진(FFmpeg)을 OpenGL 로 그린다. 엔진과 플랫폼을 모두 모른다.
 use glow::HasContext;
-use lp_core::{fit, FrameRenderer, FrameStream, Graphics, RedrawFn, RenderTarget};
+use lp_core::{place, FrameRenderer, FrameStream, Graphics, RedrawFn, RenderTarget};
 use std::sync::Arc;
 
 pub struct GlFrameRenderer {
@@ -10,6 +10,7 @@ pub struct GlFrameRenderer {
 struct Gl {
     gl: glow::Context,
     program: glow::Program,
+    turn: Option<glow::UniformLocation>,
     vao: glow::VertexArray,
     video: Tex,
     over: Tex,
@@ -53,8 +54,10 @@ impl GlFrameRenderer {
 }
 
 // 큰 삼각형 하나로 화면을 덮는다. 텍스처는 위에서 아래로라 y 를 뒤집는다
+/// 보이는 자리에서 원본의 자리로: 시계 방향으로 0·90·180·270도 돌려 보일 때
+const TURNS: [[f32; 4]; 4] = [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, -1.0, 0.0], [-1.0, 0.0, 0.0, -1.0], [0.0, -1.0, 1.0, 0.0]];
 const VS: &str = "out vec2 uv; void main(){ vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2)); uv=vec2(p.x,1.0-p.y); gl_Position=vec4(p*2.0-1.0,0.0,1.0); }";
-const FS: &str = "in vec2 uv; out vec4 c; uniform sampler2D t; void main(){ c=texture(t,uv); }";
+const FS: &str = "in vec2 uv; out vec4 c; uniform sampler2D t; uniform vec4 m; void main(){ vec2 p=uv-0.5; c=texture(t,vec2(dot(m.xy,p),dot(m.zw,p))+0.5); }";
 
 unsafe fn build(gl: glow::Context) -> Result<Gl, String> {
     let es = gl.version().is_embedded;
@@ -76,7 +79,8 @@ unsafe fn build(gl: glow::Context) -> Result<Gl, String> {
     }
     let vao = gl.create_vertex_array()?;
     let (video, over) = (Tex::new(&gl)?, Tex::new(&gl)?);
-    Ok(Gl { gl, program, vao, video, over })
+    let turn = gl.get_uniform_location(program, "m");
+    Ok(Gl { gl, program, turn, vao, video, over })
 }
 
 impl FrameRenderer for GlFrameRenderer {
@@ -108,14 +112,16 @@ impl FrameRenderer for GlFrameRenderer {
             gl.use_program(Some(g.program));
             gl.bind_vertex_array(Some(g.vao));
             g.video.put(gl, f.serial, (f.width as i32, f.height as i32), &f.rgba);
-            let (x, y, w, h) = fit((f.width, f.height), (width, height));
-            gl.viewport(x, y, w, h);
+            let (x, y, w, h) = place(f.shown, f.turn, self.frames.fit(), (width, height));
+            gl.viewport(x, height - y - h, w, h);
+            gl.uniform_4_f32_slice(g.turn.as_ref(), &TURNS[f.turn as usize % 4]);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             if let Some(o) = self.frames.overlay() {
                 g.over.put(gl, o.serial, (o.width, o.height), &o.rgba);
                 let (sx, sy) = (width as f64 / o.screen.0 as f64, height as f64 / o.screen.1 as f64);
                 let (w, h) = ((o.width as f64 * sx).round() as i32, (o.height as f64 * sy).round() as i32);
                 gl.viewport((o.x as f64 * sx).round() as i32, height - (o.y as f64 * sy).round() as i32 - h, w, h);
+                gl.uniform_4_f32_slice(g.turn.as_ref(), &TURNS[0]);
                 gl.enable(glow::BLEND);
                 gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);

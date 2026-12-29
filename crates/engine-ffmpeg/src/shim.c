@@ -2,6 +2,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/display.h>
+#include <math.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
@@ -161,12 +162,32 @@ void lpff_flush(LpFf *s, int audio) {
     if (audio) swr_free(&s->swr);
 }
 // 풀린 그림. 1 = 있음, 0 = 조각이 더 필요하거나 끝
-int lpff_picture(LpFf *s, double *pts, int *w, int *h) {
+// shown = 보일 때의 폭과 높이, 그리고 시계 방향으로 90도씩 돌릴 횟수
+static int turns(AVStream *st) {
+    const int32_t *m = NULL;
+#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(60, 15, 100)
+    const AVPacketSideData *d = av_packet_side_data_get(st->codecpar->coded_side_data, st->codecpar->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+    if (d && d->size >= 9 * sizeof *m) m = (const int32_t *)d->data;
+#else
+    m = (const int32_t *)av_stream_get_side_data(st, AV_PKT_DATA_DISPLAYMATRIX, NULL);
+#endif
+    double a = m ? av_display_rotation_get(m) : 0; // 반시계 방향
+    return isnan(a) ? 0 : ((int)lround(-a / 90) % 4 + 4) % 4;
+}
+int lpff_picture(LpFf *s, double *pts, int *w, int *h, int shown[3]) {
     AVFrame *f = s->v.fr;
     if (avcodec_receive_frame(s->v.c, f) < 0) return 0;
     *pts = f->best_effort_timestamp == AV_NOPTS_VALUE ? -1 : f->best_effort_timestamp * s->v.unit - s->start;
     *w = f->width;
     *h = f->height;
+    AVStream *st = s->f->streams[s->v.i];
+    AVRational r = av_guess_sample_aspect_ratio(s->f, st, f);
+    double k = r.num > 0 && r.den > 0 ? av_q2d(r) : 1;
+    if (k < 0.05 || k > 20) k = 1; // 잘못 적힌 값
+    int sw = k > 1 ? (int)lround(*w * k) : *w, sh = k < 1 ? (int)lround(*h / k) : *h; // 늘이기만 한다
+    shown[2] = turns(st);
+    shown[0] = shown[2] % 2 ? sh : sw;
+    shown[1] = shown[2] % 2 ? sw : sh;
     return 1;
 }
 

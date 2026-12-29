@@ -215,9 +215,9 @@ static void dress(ASS_Style *d, const LpStyle *s, double k) {
     d->Alignment = 2;
 }
 
-// 화면(w x h) 안의 영상 자리(vx, vy, vw, vh) 위에 ms 때의 글자를 그린다. box 는 그림이 놓일 자리.
+// 화면(w x h) 안의 영상 자리(vx, vy, vw, vh) 위에, 원본의 크기(ow, oh)를 참고해 ms 때의 글자를 그린다. box 는 그림이 놓일 자리.
 // 돌려주는 것은 새로 그릴 바이트 수, 0 = 아무것도 없음, -1 = 앞과 같음
-int64_t lpass_draw(LpAss *a, LpTrack *t, const LpStyle *s, double inset, int again, const int v[6], int64_t ms, int box[4], ASS_Image **out) {
+int64_t lpass_draw(LpAss *a, LpTrack *t, const LpStyle *s, double inset, int again, const int v[8], int64_t ms, int box[4], ASS_Image **out) {
     if (!a->r) {
         if (!(a->r = ass_renderer_init(a->l))) return 0;
         ass_set_fonts(a->r, NULL, "sans-serif", ASS_FONTPROVIDER_AUTODETECT, NULL, 1);
@@ -228,6 +228,7 @@ int64_t lpass_draw(LpAss *a, LpTrack *t, const LpStyle *s, double inset, int aga
         ass_set_margins(a->r, v[3], v[1] - v[3] - v[5], v[2], v[0] - v[2] - v[4]);
         ass_set_use_margins(a->r, !t->native || s->force); // 영상 밖 검은 곳에도 글자를 둔다
         ass_set_line_position(a->r, inset * 100);
+        ass_set_storage_size(a->r, t->native ? v[6] : 0, t->native ? v[7] : 0); // 늘인 영상이면 글자도 그만큼 늘인다
         ASS_Style o = {0};
         double k = 288 / 720.0; // 크기는 높이 720 을 기준으로 받는다
         if (t->native) {
@@ -240,7 +241,7 @@ int64_t lpass_draw(LpAss *a, LpTrack *t, const LpStyle *s, double inset, int aga
             ass_set_font_scale(a->r, 1);
             ass_set_selective_style_override_enabled(a->r, 0);
             t->t->PlayResY = 288;
-            t->t->PlayResX = 288 * v[0] / FFMAX(v[1], 1);
+            t->t->PlayResX = 288 * v[4] / FFMAX(v[5], 1);
             t->t->ScaledBorderAndShadow = 1;
             // libass 는 영상의 높이를 기준으로 삼는다. 위아래가 검어도 글자 크기는 창을 따르게(libmpv 와 같다)
             k *= (double)v[1] / FFMAX(v[5], 1);

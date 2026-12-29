@@ -1,4 +1,4 @@
-//! FFmpeg 재생 엔진. 화면 비율·하드웨어 가속은 아직 없다. 중립 계층이 libmpv 모양으로 굳지 않게 하는 두 번째 구현이다.
+//! FFmpeg 재생 엔진. 하드웨어 가속은 아직 없다. 중립 계층이 libmpv 모양으로 굳지 않게 하는 두 번째 구현이다.
 //!
 //! 스레드 셋이 나눠 한다: 읽기(`read`) → 조각 줄 → 소리 풀기(`listen`)·영상 풀고 보이기(`show`). 영상은 [`sound::Sound`] 의 시계를 따른다.
 mod sound;
@@ -28,7 +28,7 @@ extern "C" {
     fn lpff_seek(s: *mut c_void, t: f64) -> c_int;
     fn lpff_send(s: *mut c_void, audio: c_int, k: *mut c_void);
     fn lpff_flush(s: *mut c_void, audio: c_int);
-    fn lpff_picture(s: *mut c_void, pts: *mut f64, w: *mut c_int, h: *mut c_int) -> c_int;
+    fn lpff_picture(s: *mut c_void, pts: *mut f64, w: *mut c_int, h: *mut c_int, shown: *mut c_int) -> c_int;
     fn lpff_rgba(s: *mut c_void, buf: *mut u8) -> c_int;
     fn lpff_sound_format(s: *mut c_void, rate: c_int, channels: c_int);
     fn lpff_sound(s: *mut c_void, out: *mut *mut f32, pts: *mut f64) -> c_int;
@@ -119,6 +119,7 @@ struct Ctl {
     retrack: bool,
     overlay: Option<Arc<Overlay>>,
     screen: (i32, i32),
+    fit: Option<Fit>,
 }
 impl Ctl {
     fn queue(&mut self, audio: bool) -> &mut VecDeque<Packet> {
@@ -180,6 +181,9 @@ impl FrameStream for Frames {
     fn on_redraw(&self, f: RedrawFn) {
         self.0.ctl.lock().unwrap().redraw = Some(f);
     }
+    fn fit(&self) -> Fit {
+        self.0.ctl.lock().unwrap().fit.unwrap_or(Fit::Original)
+    }
     fn overlay(&self) -> Option<Arc<Overlay>> {
         self.0.ctl.lock().unwrap().overlay.clone()
     }
@@ -235,7 +239,7 @@ impl MediaEngine for FfmpegEngine {
         "ffmpeg"
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities { audio: true, seek: true, speed: true, tracks: true, external_subtitles: true, delay: true, ..Default::default() }
+        Capabilities { audio: true, seek: true, speed: true, tracks: true, external_subtitles: true, delay: true, fit: true, ..Default::default() }
     }
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
@@ -293,6 +297,11 @@ impl MediaEngine for FfmpegEngine {
                 self.s.sound().speed(self.speed);
             }
         });
+        Ok(())
+    }
+    fn set_fit(&mut self, fit: Fit) -> Result<(), PlayError> {
+        self.tell(false, |c| (c.fit, c.redo) = (Some(fit), true));
+        self.s.redraw();
         Ok(())
     }
     fn select_track(&mut self, kind: TrackKind, id: Option<i64>) -> Result<(), PlayError> {
@@ -645,6 +654,16 @@ struct Show<'a> {
     /// 지금 보이는 그림의 시각
     at: f64,
     video: (u32, u32),
+    shown: (u32, u32),
+    quarter: u8,
+}
+/// 푼 그림
+struct Picture {
+    pts: f64,
+    size: (c_int, c_int),
+    /// 보일 때의 폭과 높이, 돌릴 횟수
+    shown: [c_int; 3],
+    rgba: Vec<u8>,
 }
 impl Show<'_> {
     fn tell(&mut self, state: State) {
@@ -655,8 +674,11 @@ impl Show<'_> {
     }
     /// 자막을 이 시각의 것으로 바꾼다. 그림이 바뀌었으면 true
     fn dress(&mut self, at: f64) -> bool {
-        let screen = self.s.ctl.lock().unwrap().screen;
-        let d = self.s.subs.lock().unwrap().draw(at, screen, self.video);
+        let view = {
+            let g = self.s.ctl.lock().unwrap();
+            subs::View { screen: g.screen, video: self.video, area: place(self.shown, self.quarter, g.fit.unwrap_or(Fit::Original), g.screen) }
+        };
+        let d = self.s.subs.lock().unwrap().draw(at, view);
         if let Some(t) = d.text {
             (self.sink)(Event::Subtitle(t));
         }
@@ -791,7 +813,7 @@ impl Show<'_> {
 
 fn show(s: &Shared, sink: &EventSink, d: &Decoder, live: bool, video: bool, audio: bool) -> Result<(), PlayError> {
     static SERIAL: AtomicU64 = AtomicU64::new(1);
-    let mut me = Show { s, sink, told: None, turn: 0, last: -1.0, clock: (-1.0, Instant::now()), at: 0.0, video: (0, 0) };
+    let mut me = Show { s, sink, told: None, turn: 0, last: -1.0, clock: (-1.0, Instant::now()), at: 0.0, video: (0, 0), shown: (0, 0), quarter: 0 };
     let (mut size, mut pts, mut shown, mut first) = ((0, 0), 0.0, Instant::now(), true);
     let (mut from, mut asked) = (0.0, Instant::now());
     loop {
@@ -821,11 +843,11 @@ fn show(s: &Shared, sink: &EventSink, d: &Decoder, live: bool, video: bool, audi
             }
         };
         // 옮긴 자리가 마지막 그림 뒤면 마지막 것이라도 보인다
-        let mut spare: Option<(f64, c_int, c_int, Vec<u8>)> = None;
+        let mut spare: Option<Picture> = None;
         let mut moved = false;
         while video {
-            let (mut t, mut w, mut h) = (0.0, 0, 0);
-            if unsafe { lpff_picture(d.0, &mut t, &mut w, &mut h) } == 0 {
+            let (mut t, mut w, mut h, mut shown_as) = (0.0, 0, 0, [0; 3]);
+            if unsafe { lpff_picture(d.0, &mut t, &mut w, &mut h, shown_as.as_mut_ptr()) } == 0 {
                 break;
             }
             pts = if t >= 0.0 { t } else { pts + 0.04 };
@@ -837,7 +859,7 @@ fn show(s: &Shared, sink: &EventSink, d: &Decoder, live: bool, video: bool, audi
             };
             if pts < from - 0.001 && !live {
                 if end.is_some() && first {
-                    spare = Some((pts, w, h, picture()?));
+                    spare = Some(Picture { pts, size: (w, h), shown: shown_as, rgba: picture()? });
                 }
                 if s.stopped() || s.ctl.lock().unwrap().turn != me.turn {
                     moved = true;
@@ -873,11 +895,11 @@ fn show(s: &Shared, sink: &EventSink, d: &Decoder, live: bool, video: bool, audi
                     break;
                 }
             }
-            put(&mut me, &mut size, &SERIAL, (pts, w, h, rgba));
+            put(&mut me, &mut size, &SERIAL, Picture { pts, size: (w, h), shown: shown_as, rgba });
             (first, shown) = (false, Instant::now());
         }
         if let (Some(p), true) = (spare, first) {
-            s.sound().go(p.0.max(from));
+            s.sound().go(p.pts.max(from));
             put(&mut me, &mut size, &SERIAL, p);
         }
         let Some(r) = end.filter(|_| !moved) else { continue };
@@ -913,8 +935,9 @@ fn show(s: &Shared, sink: &EventSink, d: &Decoder, live: bool, video: bool, audi
     }
 }
 
-fn put(me: &mut Show, size: &mut (c_int, c_int), serial: &AtomicU64, (pts, w, h, rgba): (f64, c_int, c_int, Vec<u8>)) {
-    (me.at, me.video) = (pts, (w as u32, h as u32));
+fn put(me: &mut Show, size: &mut (u32, u32), serial: &AtomicU64, Picture { pts, size: (w, h), shown: [sw, sh, turn], rgba }: Picture) {
+    let shown = (sw as u32, sh as u32);
+    (me.at, me.video, me.shown, me.quarter) = (pts, (w as u32, h as u32), shown, turn as u8);
     me.dress(pts);
     let paused;
     {
@@ -923,12 +946,12 @@ fn put(me: &mut Show, size: &mut (c_int, c_int), serial: &AtomicU64, (pts, w, h,
             return; // 옮기는 중에 앞의 그림이 끼어들지 않게
         }
         paused = g.paused;
-        g.frame = Some(Arc::new(VideoFrame { width: w as u32, height: h as u32, rgba, serial: serial.fetch_add(1, Ordering::Relaxed) }));
+        g.frame = Some(Arc::new(VideoFrame { width: w as u32, height: h as u32, rgba, shown, turn: turn as u8, serial: serial.fetch_add(1, Ordering::Relaxed) }));
     }
     me.tell(if paused { State::Paused } else { State::Playing });
-    if *size != (w, h) {
-        *size = (w, h);
-        (me.sink)(Event::Video(VideoInfo { width: w as u32, height: h as u32, hardware: None }));
+    if *size != shown {
+        *size = shown;
+        (me.sink)(Event::Video(VideoInfo { width: shown.0, height: shown.1, hardware: None }));
     }
     me.s.redraw();
     me.position(pts);

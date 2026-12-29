@@ -154,6 +154,8 @@ impl MpvEngine {
             ("osd-level", "0"),
             ("audio-client-name", "LetsPlay"),
             ("sub-font-size", "46"), // 기본값이 판마다 다르다
+            ("sub-margin-y", "34"),
+            ("sub-margin-x", "19"),
             ("sub-codepage", "cp949"), // UTF-8 이 아닌 자막은 한국어로 읽는다. 저절로 알아내기는 그 기능 없이 만든 mpv(AppImage)에서 깨진다
             ("sub-auto", "no"), // 옆에 있는 자막은 앱이 찾는다(언어별로 나눠야 하는 것이 있다)
             ("network-timeout", "10"),

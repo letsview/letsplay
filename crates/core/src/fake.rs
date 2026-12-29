@@ -51,7 +51,7 @@ impl FakeEngine {
                 }
                 g.pos = (g.pos + TICK).min(g.end);
                 let c = (g.pos / LENGTH * 255.0) as u8;
-                g.frame = Some(Arc::new(VideoFrame { width: 16, height: 9, rgba: [c, 128, 255 - c, 255].repeat(16 * 9), serial }));
+                g.frame = Some(Arc::new(VideoFrame { width: 16, height: 9, rgba: [c, 128, 255 - c, 255].repeat(16 * 9), shown: (16, 9), turn: 0, serial }));
                 let (pos, end, redraw) = (g.pos, g.end, g.redraw.clone());
                 g.open = pos < end;
                 drop(g);
