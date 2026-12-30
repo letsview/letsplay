@@ -2,6 +2,7 @@
 # 설치한 앱을 가짜 화면에 띄워 실제로 영상이 나오고 끄라는 신호에 꺼지는지 본다(xvfb, dbus, ffmpeg 필요). scripts/smoke.sh [실행 파일·AppImage]
 set -euo pipefail
 APP=${1:-letsplay}
+[[ $APP != */* ]] || APP=$(realpath "$APP")
 if [ -z "${SMOKE_INSIDE:-}" ]; then
   exec env SMOKE_INSIDE=1 timeout 90 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" "$0" "$APP"
 fi
@@ -20,7 +21,9 @@ F=$T/$(printf '\xbf\xb5\xbb\xf3').mp4
 # 소리도 넣는다 — libmpv 가 소리 장치를 찾다가 종료 신호를 빼앗긴 적이 있다
 make() { ffmpeg -loglevel error -y -f lavfi -i color=red:s=1280x720:r=30:d=30 -f lavfi -i sine=d=30 -c:a aac "$@" -pix_fmt yuv420p "$F"; }
 make -c:v libx264 -preset ultrafast 2>/dev/null || make -c:v mpeg4 -q:v 3 # x264 가 없는 배포판
-LETSPLAY_LOG=1 "$APP" "$F" > "$T/log" 2>&1 & P=$!
+# 상대 경로로 준다 — AppImage 는 작업 폴더를 옮긴다
+cd "$T"
+LETSPLAY_LOG=1 "$APP" "${F##*/}" > "$T/log" 2>&1 & P=$!
 red() { ffmpeg -loglevel error -f x11grab -video_size 1280x800 -i "$DISPLAY" -frames:v 1 -vf scale=32:20 -f rawvideo -pix_fmt rgb24 - | od -An -v -tu1 -w3 | awk '$1>180 && $2<70 && $3<70{n++} END{print n+0}'; }
 for _ in $(seq 40); do
   sleep 1

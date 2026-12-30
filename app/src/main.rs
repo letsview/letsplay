@@ -39,6 +39,19 @@ fn log(m: impl FnOnce() -> String) {
     }
 }
 
+/// 명령줄로 받은 것. AppImage 는 앱을 켜기 전에 작업 폴더를 자기 안(usr)으로 옮기므로, 상대 경로는 사용자가 있던 폴더에서 찾는다.
+/// 묶인 라이브러리가 그 자리를 쓰니 작업 폴더를 되돌리지는 않는다
+fn from_command_line() -> Vec<Media> {
+    let moved = || {
+        let inside = std::fs::canonicalize(std::env::var_os("APPDIR")?).ok()?;
+        std::env::current_dir().ok()?.starts_with(inside).then_some(())?;
+        // PWD 는 AppRun(bash)이 옮기기 전에 적은 것, OWD 는 AppImage 가 적은 것
+        ["PWD", "OWD"].iter().filter_map(std::env::var_os).map(std::path::PathBuf::from).find(|p| p.is_absolute())
+    };
+    let from = moved().unwrap_or_default();
+    from_os(std::env::args_os().skip(1).map(|a| if a.to_str().is_some_and(|s| s.contains("://")) { a } else { from.join(a).into() }))
+}
+
 /// 명령줄이나 끌어다 놓기로 받은 것. 주소처럼 보이면 주소, 아니면 파일(글자로 바꾸지 않는다)
 fn from_os(list: impl IntoIterator<Item = OsString>) -> Vec<Media> {
     list.into_iter()
@@ -69,7 +82,7 @@ fn player_ready(p: P) -> Result<Info, PlayError> {
     let mut r = Ok(());
     let mut opening = false;
     FIRST.call_once(|| {
-        let list = from_os(std::env::args_os().skip(1));
+        let list = from_command_line();
         opening = !list.is_empty();
         r = p.open(list);
     });
