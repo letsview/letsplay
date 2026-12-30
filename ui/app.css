@@ -51,4 +51,5 @@ h2{font-size:16px;margin:0;font-weight:600}
 #upright span{max-height:100%;padding:.2em .1em;white-space:pre-line;paint-order:stroke fill;-webkit-text-stroke-linejoin:round}
 #upright span,#sample.left span,#sample.right span{writing-mode:vertical-rl;line-height:1.35;word-break:keep-all;overflow-wrap:anywhere;letter-spacing:.04em}
 #sample.left{justify-content:flex-start;padding:0 16px}#sample.right{justify-content:flex-end;padding:0 16px}
-#set-lab p{margin:4px 0 8px;color:var(--dim);font-size:13px}
+#keys ui-button button{min-width:92px}#keys ui-button[aria-pressed=true] button{background:var(--on);color:var(--fg)}
+#set-lab p,#keys-msg{margin:4px 0 8px;color:var(--dim);font-size:13px}

@@ -1406,7 +1406,7 @@ mod tests {
         let paths = temp_paths("prefs");
         {
             let (p, rx) = player(&paths);
-            let set = p.set_preferences(Preferences { autoplay_next: false, keep_history: false, skip_seconds: -3.0, subtitle_scale: 1.5, ..Default::default() }).unwrap();
+            let set = p.set_preferences(Preferences { autoplay_next: false, keep_history: false, skip_seconds: -3.0, subtitle_scale: 1.5, keys: [("mute", "Ctrl+K"), ("bad", "\n")].map(|(k, v)| (k.into(), v.into())).into(), ..Default::default() }).unwrap();
             assert_eq!((set.skip_seconds, set.subtitle_scale), (1.0, 1.5));
             p.open(vec![Media::file("/가.mp4"), Media::file("/나.mp4")]).unwrap();
             wait(&rx, "끝", state(State::Ended));
@@ -1416,6 +1416,7 @@ mod tests {
         }
         let (p, _rx) = player(&paths);
         assert!(!p.preferences().autoplay_next && p.preferences().resume);
+        assert_eq!(p.preferences().keys, [("mute".to_string(), "Ctrl+K".to_string())].into());
     }
 
     /// 끝낼 때 엔진을 닫고, 그 뒤에 온 알림은 남긴 자리를 바꾸지 않는다

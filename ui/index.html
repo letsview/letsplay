@@ -10,7 +10,7 @@
   <ui-button id="stop" variant="icon" icon="back" label="그만 보기" hint="그만 보기"></ui-button>
   <span id="title">LetsPlay</span><span id="count"></span><span id="info"></span>
   <span class="gap"></span>
-  <ui-button id="set-b" variant="icon" icon="tune" label="설정" hint="설정 (,)"></ui-button>
+  <ui-button id="set-b" variant="icon" icon="tune" label="설정" hint="설정"></ui-button>
   <span id="win"><ui-button id="w-min" variant="icon" icon="min" label="최소화"></ui-button><ui-button id="w-max" variant="icon" icon="max" label="최대화"></ui-button><ui-button id="w-close" variant="icon" icon="close" label="닫기"></ui-button></span>
 </header>
 <div id="upright" aria-hidden="true" hidden><span></span></div>
@@ -83,6 +83,11 @@
     <ui-row label="모양이 정해진 자막에도 적용" note="ASS 자막의 글꼴과 색을 위의 것으로 바꿉니다. 화면 속 글자가 어색해질 수 있습니다"><ui-switch name="subtitle_force"></ui-switch></ui-row>
     <ui-row label="자막 모양"><ui-button id="set-sub-reset">처음으로</ui-button></ui-row>
   </ui-tab>
+  <ui-tab id="set-keys" name="단축키" icon="keys">
+    <p id="keys-msg" role="status"></p>
+    <div id="keys"></div>
+    <ui-row label="단축키 모두"><ui-button id="keys-reset">처음으로</ui-button></ui-row>
+  </ui-tab>
   <ui-tab name="기록" icon="history">
     <ui-row label="본 영상과 보던 자리 남기기" note="끄면 이어보기와 자막 싱크도 기억하지 않습니다"><ui-switch name="keep_history"></ui-switch></ui-row>
     <ui-row label="지금까지의 기록"><ui-button id="set-clear">모두 지우기</ui-button></ui-row>
@@ -98,17 +103,17 @@
 <footer id="bar">
   <ui-slider id="seek" max="1" label="재생 위치"></ui-slider>
   <div class="row">
-    <ui-button id="prev" variant="icon" icon="prev" label="이전" hint="이전 (Page Up)"></ui-button>
-    <ui-button id="play" variant="icon" icon="play" label="재생" hint="재생/일시정지 (Space)"></ui-button>
-    <ui-button id="next" variant="icon" icon="next" label="다음" hint="다음 (Page Down)"></ui-button>
-    <span id="sound"><ui-button id="mute" variant="icon" icon="volume" label="음소거" hint="음소거 (M)"></ui-button><ui-slider id="vol" max="100" value="100" step="5" label="음량"></ui-slider></span>
+    <ui-button id="prev" variant="icon" icon="prev" label="이전"></ui-button>
+    <ui-button id="play" variant="icon" icon="play" label="재생"></ui-button>
+    <ui-button id="next" variant="icon" icon="next" label="다음"></ui-button>
+    <span id="sound"><ui-button id="mute" variant="icon" icon="volume" label="음소거"></ui-button><ui-slider id="vol" max="100" value="100" step="5" label="음량"></ui-slider></span>
     <span id="live" hidden>실시간</span>
     <span id="time">0:00</span>
     <span class="gap"></span>
-    <ui-button id="cc" variant="icon" icon="captions" label="자막" hint="자막 켜기/끄기 (C)" aria-pressed="false" hidden></ui-button>
+    <ui-button id="cc" variant="icon" icon="captions" label="자막" aria-pressed="false" hidden></ui-button>
     <ui-button id="gear" variant="icon" icon="gear" label="재생 설정" hint="재생 설정" aria-expanded="false"></ui-button>
-    <ui-button id="menu" variant="icon" icon="list" label="재생 목록" hint="재생 목록 (L)" aria-expanded="false"></ui-button>
-    <ui-button id="full" variant="icon" icon="full" label="전체 화면" hint="전체 화면 (F)"></ui-button>
+    <ui-button id="menu" variant="icon" icon="list" label="재생 목록" aria-expanded="false"></ui-button>
+    <ui-button id="full" variant="icon" icon="full" label="전체 화면"></ui-button>
   </div>
 </footer>
 <ui-menu id="options"></ui-menu>

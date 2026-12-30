@@ -24,11 +24,8 @@ function playlist(v) {
   $("title").textContent = name ?? "LetsPlay";
   host.title(name ? `${name} — LetsPlay` : "LetsPlay");
   $("count").textContent = list.length > 1 ? `${current + 1}/${list.length}` : "";
-  // 목록의 끝에서는 반대쪽으로 돈다. 하나뿐이면 처음부터
-  for (const [by, id, name, key] of [[-1, "prev", "이전", "Page Up"], [1, "next", "다음", "Page Down"]]) {
-    $(id).hidden = live && list.length < 2;
-    $(id).setAttribute("hint", `${list.length > 1 ? `${name}: ${list.at((current + by) % list.length).name}` : "처음부터"} (${key})`);
-  }
+  $("prev").hidden = $("next").hidden = live && list.length < 2;
+  labels();
   $("items").replaceChildren(...list.map((it, i) => h("ui-item", { icon: i === current ? "play" : "film", name: it.name, current: i === current, onpress: () => call("player_play", { index: i }) })));
 }
 let retryAt;
@@ -205,24 +202,24 @@ const options = () => ({ items: [
   caps.speed && dur && { icon: "speed", label: "재생 속도", value: pace(speed), page: speedPage },
   caps.fit && seen && { icon: "fit", label: "화면 비율", value: FITS[fit][0], page: fitPage },
   caps.delay && (has("subtitle") || has("audio")) && { icon: "sync", label: "자막·소리 싱크", value: delay.subtitle || delay.audio ? "맞춤" : "그대로", page: syncPage },
-  state !== "idle" && { icon: "info", label: "미디어 정보", key: "I", press: () => { $("options").close(); facts(); } },
+  state !== "idle" && { icon: "info", label: "미디어 정보", key: keyName("facts"), press: () => { $("options").close(); facts(); } },
 ].filter(Boolean) });
 /// 오른쪽 버튼 메뉴
 const quick = () => {
   const act = (icon, label, key, f, more) => ({ icon, label, key, press: () => { $("options").close(); f(); }, ...more });
   const on = state !== "idle", going = state === "playing" || state === "buffering", many = on && !$("next").hidden, own = on ? options().items : [];
   return { items: [
-    on && act(going ? "pause" : "play", going ? "일시정지" : "재생", "Space", toggle),
-    many && act("prev", "이전 영상", "Page Up", () => step(-1)),
-    many && act("next", "다음 영상", "Page Down", () => step(1)),
-    on && caps.audio && act($("vol").value ? "mute" : "volume", $("vol").value ? "음소거" : "소리 켜기", "M", mute),
+    on && act(going ? "pause" : "play", going ? "일시정지" : "재생", keyName("toggle"), toggle),
+    many && act("prev", "이전 영상", keyName("prev"), () => step(-1)),
+    many && act("next", "다음 영상", keyName("next"), () => step(1)),
+    on && caps.audio && act($("vol").value ? "mute" : "volume", $("vol").value ? "음소거" : "소리 켜기", keyName("mute"), mute),
     own.length && { line: true }, ...own,
     on && { line: true },
-    act($("full").icon, $("full").icon === "full" ? "전체 화면" : "전체 화면 끝내기", on ? "F" : null, full),
-    on && act("list", $("list").hidden ? "재생 목록 보기" : "재생 목록 닫기", "L", panel),
+    act($("full").icon, $("full").icon === "full" ? "전체 화면" : "전체 화면 끝내기", on ? keyName("full") : null, full),
+    on && act("list", $("list").hidden ? "재생 목록 보기" : "재생 목록 닫기", keyName("list"), panel),
     { line: true },
     act("folder", "파일 열기…", null, () => call("player_pick", { add: false })),
-    act("tune", "설정", "쉼표", settings),
+    act("tune", "설정", keyName("settings"), settings),
     on && act("back", "그만 보기", null, () => call("player_stop")),
   ].filter(Boolean) };
 };
@@ -403,16 +400,114 @@ async function shift(k, to) {
   if ($("options").hidden) note1(`${NAME[k]} ${late(k)}`);
 }
 const note1 = (m) => $("note").say(m, 1.5);
+// ── 단축키: 하는 일 → [이름, 처음의 키, 할 일]. Esc 는 늘 닫기·전체 화면 끝내기다
+const ACTS = {
+  toggle: ["재생 / 일시정지", "Space", () => toggle()],
+  back: ["뒤로 이동", "ArrowLeft", () => seekTo(pos - prefs.skip_seconds)],
+  forward: ["앞으로 이동", "ArrowRight", () => seekTo(pos + prefs.skip_seconds)],
+  prev: ["이전 영상", "PageUp", () => step(-1)],
+  next: ["다음 영상", "PageDown", () => step(1)],
+  louder: ["소리 크게", "ArrowUp", () => volume($("vol").value + 5, true)],
+  quieter: ["소리 작게", "ArrowDown", () => volume($("vol").value - 5, true)],
+  mute: ["음소거", "M", () => mute()],
+  captions: ["자막 켜기 / 끄기", "C", () => captions()],
+  sub_early: ["자막 0.1초 빠르게", "Z", () => shift("subtitle", delay.subtitle - 0.1)],
+  sub_late: ["자막 0.1초 느리게", "X", () => shift("subtitle", delay.subtitle + 0.1)],
+  full: ["전체 화면", "F", () => full()],
+  fit: ["화면 비율 바꾸기", "A", () => reshape(fit + 1)],
+  list: ["재생 목록", "L", () => panel()],
+  facts: ["미디어 정보", "I", () => facts()],
+  settings: ["설정", ",", () => settings()],
+};
+const keyOf = (act) => prefs.keys?.[act] ?? ACTS[act][1];
+const MARKS = { ",": "쉼표", ".": "마침표", ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", PageUp: "Page Up", PageDown: "Page Down" };
+/// 화면에 보일 키의 이름. 없으면 빈 글자
+const keyName = (act) => { const k = keyOf(act), at = k.lastIndexOf("+", k.length - 2) + 1; return k.slice(0, at) + (MARKS[k.slice(at)] ?? k.slice(at)); };
+const HANGUL = "ㅁㅠㅊㅇㄷㄹㅎㅗㅑㅓㅏㅣㅡㅜㅐㅔㅂㄱㄴㅅㅕㅍㅈㅌㅛㅋ"; // A..Z 자리의 한글
+/// 누른 키의 이름. "F", "Ctrl+Shift+ArrowLeft". 조합키만 눌렀으면 null.
+/// 한글 상태에서도 같은 자리의 영문으로 읽는다
+function pressed(e) {
+  const spot = /^(?:Key|Digit)(.)$/.exec(e.code)?.[1] ?? { Comma: ",", Period: ".", Slash: "/", Space: " " }[e.code];
+  let k = e.key;
+  if (spot && (k === "Process" || k === "Unidentified" || (k.length === 1 && k > "~"))) k = spot;
+  if (HANGUL.includes(k)) k = String.fromCharCode(65 + HANGUL.indexOf(k));
+  if (e.metaKey || ["Control", "Shift", "Alt", "AltGraph", "Meta", "CapsLock", "Process", "Unidentified", "Dead", "HangulMode", "HanjaMode"].includes(k)) return null;
+  const letter = /^[a-z]$/i.test(k);
+  k = k === " " ? "Space" : letter ? k.toUpperCase() : k;
+  return `${e.ctrlKey ? "Ctrl+" : ""}${e.altKey ? "Alt+" : ""}${e.shiftKey && (letter || k.length > 1) ? "Shift+" : ""}${k}`; // 부호는 Shift 까지 누른 글자가 이름이다
+}
+/// 그 키로 하는 일. Shift 를 함께 누른 것에 정한 일이 없으면 빼고 찾는다
+const bound = (k) => {
+  const find = (x) => Object.keys(ACTS).find((a) => keyOf(a) === x);
+  return k ? find(k) ?? (k.includes("Shift+") ? find(k.replace("Shift+", "")) : undefined) : undefined;
+};
+/// 단추에 마우스를 올리면 나오는 말. 키를 바꾸면 따라 바뀐다
+function labels() {
+  const say = (id, act, name) => $(id).setAttribute("hint", keyName(act) ? `${name} (${keyName(act)})` : name);
+  // 목록의 끝에서는 반대쪽으로 돈다. 하나뿐이면 처음부터
+  const near = (by, name) => list.length > 1 ? `${name}: ${list.at((current + by) % list.length).name}` : "처음부터";
+  say("prev", "prev", near(-1, "이전"));
+  say("next", "next", near(1, "다음"));
+  for (const [id, act, name] of [["play", "toggle", "재생/일시정지"], ["mute", "mute", "음소거"], ["cc", "captions", "자막 켜기/끄기"], ["menu", "list", "재생 목록"], ["full", "full", "전체 화면"], ["set-b", "settings", "설정"]]) say(id, act, name);
+}
+let waiting = null; // 새 키를 기다리는 일
+const tellKeys = (m) => { $("keys-msg").textContent = m; };
+const HOW = "바꿀 것을 누른 뒤 새 키를 누르세요. Ctrl·Alt·Shift 와 함께 눌러도 됩니다.";
+function shortcuts() {
+  labels();
+  if (!$("keys").children.length) {
+    $("keys").replaceChildren(...Object.entries(ACTS).map(([act, [name]]) => h("ui-row", { label: name }, h("ui-button", { "data-act": act, onpress: () => listenFor(waiting === act ? null : act) }))));
+    tellKeys(HOW);
+  }
+  for (const b of $("keys").querySelectorAll("ui-button")) {
+    const act = b.dataset.act, now = waiting === act ? "키를 누르세요" : keyName(act) || "없음";
+    b.setAttribute("aria-pressed", String(waiting === act));
+    b.setAttribute("label", `${ACTS[act][0]}: ${now}`);
+    b.text = now;
+  }
+}
+function listenFor(act) {
+  waiting = act;
+  tellKeys(act ? "Esc 는 그만두기, Backspace 는 단축키 없애기입니다." : HOW);
+  shortcuts();
+}
+async function assign(act, key) {
+  const keys = { ...prefs.keys }, put = (a, k) => { if (k === ACTS[a][1]) delete keys[a]; else keys[a] = k; };
+  const other = key && Object.keys(ACTS).find((a) => a !== act && keyOf(a) === key);
+  if (other) put(other, "");
+  put(act, key);
+  prefs = (await call("preferences_set", { value: { ...prefs, keys } })) ?? prefs;
+  listenFor(null);
+  if (other) tellKeys(`${ACTS[other][0]}에 쓰던 키라서 그쪽은 없앴습니다.`);
+}
+addEventListener("keydown", (e) => {
+  if (!waiting) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const k = pressed(e);
+  if (!k || e.repeat) return;
+  if (k === "Escape") return listenFor(null);
+  if (/(^|\+)(Tab|Enter|Escape)$/.test(k)) return tellKeys("Tab·Enter·Esc 는 단축키로 쓸 수 없습니다. 다른 키를 누르세요.");
+  assign(waiting, k === "Backspace" ? "" : k);
+}, true);
+addEventListener("pointerdown", (e) => { if (waiting && e.target.closest?.("ui-button")?.dataset.act !== waiting) listenFor(null); }, true);
+addEventListener("blur", () => waiting && listenFor(null));
+when("keys-reset", "press", async () => {
+  prefs = (await call("preferences_set", { value: { ...prefs, keys: {} } })) ?? prefs;
+  listenFor(null);
+});
 // ── 설정: 바꾸면 바로 적용한다
 const field = (k) => $("set").querySelector(`[name=${k}]`);
 function fill() {
   for (const [k, v] of Object.entries(prefs)) {
     const el = field(k);
+    if (!el) continue; // 단축키는 따로 그린다
     // 파일을 손으로 고쳤거나 지운 글꼴이라 목록에 없는 값이면 그 값을 넣어 보인다
     if (el.options && !el.options.some((o) => o.value === String(v))) el.options = [...el.options, { value: String(v), label: k === "skip_seconds" ? `${v}초` : k === "subtitle_background" ? `${v * 100}%` : k === "audio_device" ? "연결되지 않은 장치" : v }];
     el.value = v;
   }
   sample();
+  shortcuts();
 }
 /// 자막 미리보기. 실제 크기의 절반쯤으로 보인다
 function sample() {
@@ -609,11 +704,11 @@ addEventListener("keydown", (e) => {
   if (e.key === "Escape" && dialog()) return dialog().close();
   if (typing(e)) return;
   if (e.key === "Tab") show(); // 숨은 단추로 옮겨 가지 않게
-  if (e.key === ",") return settings();
+  if (bound(pressed(e)) === "settings") { e.preventDefault(); return settings(); }
   if (e.key === "Escape" && state === "idle" && net) return back();
-  if (dialog() || state === "idle" || e.ctrlKey || e.altKey || e.metaKey) return;
-  const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - prefs.skip_seconds), ArrowRight: () => seekTo(pos + prefs.skip_seconds), ArrowUp: () => volume($("vol").value + 5, true), ArrowDown: () => volume($("vol").value - 5, true), f: full, F: full, ㄹ: full, m: mute, M: mute, ㅡ: mute, a: () => reshape(fit + 1), A: () => keys.a(), ㅁ: () => keys.a(), c: captions, C: captions, ㅊ: captions, PageUp: () => step(-1), PageDown: () => step(1), z: () => shift("subtitle", delay.subtitle - 0.1), x: () => shift("subtitle", delay.subtitle + 0.1), ㅋ: () => keys.z(), ㅌ: () => keys.x(), Z: () => keys.z(), X: () => keys.x(), l: panel, L: panel, ㅣ: panel, i: facts, I: facts, ㅑ: facts, Escape: () => whole() && turn(() => host.fullscreen(false)) };
-  if (keys[e.key]) { e.preventDefault(); show(); keys[e.key](); }
+  if (dialog() || state === "idle") return;
+  const go = e.key === "Escape" ? () => whole() && turn(() => host.fullscreen(false)) : ACTS[bound(pressed(e))]?.[2];
+  if (go) { e.preventDefault(); show(); go(); }
 });
 /// 처음 보일 것이 다 놓이면 화면을 연다. 늦어지면 기다리지 않는다
 const wait = (ms) => new Promise((f) => { setTimeout(f, ms); });
@@ -626,6 +721,7 @@ await host.onPlayer((u) => {
   draw();
 });
 prefs = (await call("preferences_get")) ?? prefs;
+labels();
 const info = await call("player_ready");
 caps = info?.capabilities ?? {};
 draw();
