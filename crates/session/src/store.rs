@@ -76,6 +76,8 @@ pub struct Preferences {
     pub level_sound: bool,
     /// 영상마다 다른 소리 크기를 맞춘다. level_sound 를 켜면 그것이 맞추므로 쓰지 않는다
     pub match_loudness: bool,
+    /// 소리 장치의 이름표. 비었으면 시스템의 기본
+    pub audio_device: String,
     pub subtitle_scale: f64,
     pub subtitle_font: String,
     pub subtitle_bold: bool,
@@ -101,6 +103,7 @@ impl Default for Preferences {
             hardware: true,
             level_sound: false,
             match_loudness: false,
+            audio_device: String::new(),
             subtitle_scale: s.scale,
             subtitle_font: s.font,
             subtitle_bold: s.bold,
@@ -133,6 +136,9 @@ impl Preferences {
         if self.subtitle_font.len() > 200 || self.subtitle_font.contains(char::is_control) {
             self.subtitle_font.clear();
         }
+        if self.audio_device.len() > 1000 || self.audio_device.contains(char::is_control) {
+            self.audio_device.clear();
+        }
         self
     }
     /// 영상마다 크기를 맞추나
@@ -150,7 +156,7 @@ impl Preferences {
             background: self.subtitle_background,
             force: self.subtitle_force,
         };
-        EngineOptions { hardware: self.hardware, level_sound: self.level_sound, match_loudness: self.matches(), subtitle, subtitle_by_app: self.subtitle_place != "bottom" }
+        EngineOptions { hardware: self.hardware, level_sound: self.level_sound, match_loudness: self.matches(), audio_device: self.audio_device.clone(), subtitle, subtitle_by_app: self.subtitle_place != "bottom" }
     }
 }
 

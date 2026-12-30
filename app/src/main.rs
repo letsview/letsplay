@@ -26,7 +26,7 @@ fn make_engine(name: &str, sink: EventSink) -> Result<Box<dyn MediaEngine>, Play
     match forced.as_deref().unwrap_or(engine_name(name)) {
         "fake" => Ok(Box::new(fake::FakeEngine::new(sink))),
         #[cfg(feature = "ffmpeg")]
-        "ffmpeg" => Ok(Box::new(lp_engine_ffmpeg::FfmpegEngine::new(sink, Some(Arc::new(lp_audio_cpal::DefaultDevice)))?)),
+        "ffmpeg" => Ok(Box::new(lp_engine_ffmpeg::FfmpegEngine::new(sink, Some(Arc::new(lp_audio_cpal::System)))?)),
         "mpv" => Ok(Box::new(lp_engine_mpv::MpvEngine::new(sink)?)),
         other => Err(PlayError::new(ErrorKind::Engine, format!("이 빌드에 없는 재생 엔진: {other}"))),
     }
@@ -179,6 +179,11 @@ fn preferences_set(p: P, value: Preferences) -> Result<Preferences, PlayError> {
 #[tauri::command(async)]
 fn engine_list() -> Vec<&'static str> {
     if std::env::var_os("LETSPLAY_ENGINE").is_some() { vec![] } else { ENGINES.to_vec() }
+}
+/// 고를 수 있는 소리 장치
+#[tauri::command(async)]
+fn audio_devices(p: P) -> Vec<AudioDevice> {
+    p.audio_devices()
 }
 /// 엔진을 바꾸고 보던 것을 이어 연다
 #[tauri::command(async)]
@@ -378,7 +383,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_fit, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, engine_list, engine_set, recent_list, recent_open, recent_clear,
+            player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_fit, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, engine_list, audio_devices, engine_set, recent_list, recent_open, recent_clear,
             server_list, server_save, server_remove, server_browse, server_play,
             subtitle_browse, subtitle_add, camera_list, camera_add, camera_remove, camera_play
         ])

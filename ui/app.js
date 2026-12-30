@@ -367,7 +367,7 @@ function fill() {
   for (const [k, v] of Object.entries(prefs)) {
     const el = field(k);
     // 파일을 손으로 고쳤거나 지운 글꼴이라 목록에 없는 값이면 그 값을 넣어 보인다
-    if (el.options && !el.options.some((o) => o.value === String(v))) el.options = [...el.options, { value: String(v), label: k === "skip_seconds" ? `${v}초` : k === "subtitle_background" ? `${v * 100}%` : v }];
+    if (el.options && !el.options.some((o) => o.value === String(v))) el.options = [...el.options, { value: String(v), label: k === "skip_seconds" ? `${v}초` : k === "subtitle_background" ? `${v * 100}%` : k === "audio_device" ? "연결되지 않은 장치" : v }];
     el.value = v;
   }
   sample();
@@ -413,9 +413,16 @@ function allowed() {
   $("set").querySelector("ui-tabs").allow($("set-sub"), caps.tracks);
   $("set").querySelector("ui-tabs").allow($("set-lab"), caps.tracks); // 지금은 세로 자막뿐이다
 }
+/// 소리 장치. 꽂고 뽑으므로 설정을 열 때마다 새로 읽는다
+async function outputs() {
+  const l = (await call("audio_devices")) ?? [];
+  $("set-out").hidden = !l.length && !prefs.audio_device;
+  field("audio_device").options = [{ value: "", label: "시스템 기본" }, ...l.map((d) => ({ value: d.id, label: d.name }))];
+}
 let families;
 async function settings() {
   if (dialog() === $("set")) return $("set").close();
+  await outputs();
   fill();
   allowed();
   host.call("engine_list").then((l) => { $("set-engine").hidden = l.length < 2; });
@@ -434,6 +441,7 @@ async function settings() {
 async function engine(name) {
   const r = await call("engine_set", { name });
   prefs = (await call("preferences_get")) ?? prefs;
+  await outputs();
   fill(); // 못 바꿨으면 쓰던 것으로 되돌아간다
   if (!r) return;
   caps = r.capabilities;

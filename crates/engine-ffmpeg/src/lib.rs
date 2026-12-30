@@ -157,6 +157,8 @@ struct Ctl {
     by_cpu: bool,
     /// 소리를 고르게 한다
     level: bool,
+    /// 고른 소리 장치. 비었으면 기본
+    device: String,
 }
 impl Ctl {
     fn queue(&mut self, audio: bool) -> &mut VecDeque<Packet> {
@@ -234,6 +236,7 @@ impl FrameStream for Frames {
 }
 
 pub struct FfmpegEngine {
+    out: Option<Arc<dyn AudioOutput>>,
     s: Arc<Shared>,
     video: Option<VideoOutput>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -245,8 +248,11 @@ impl FfmpegEngine {
     pub fn new(sink: EventSink, out: Option<Arc<dyn AudioOutput>>) -> Result<Self, PlayError> {
         let s = Arc::new(Shared::default());
         let s2 = s.clone();
-        let worker = std::thread::Builder::new().name("ffmpeg-video".into()).spawn(move || work(&s2, &sink, out.as_deref())).map_err(|e| PlayError::new(ErrorKind::Engine, e.to_string()))?;
-        Ok(Self { video: Some(VideoOutput::Frames(Arc::new(Frames(s.clone())))), s, worker: Some(worker), speed: 1.0 })
+        let worker = std::thread::Builder::new().name("ffmpeg-video".into()).spawn({
+            let out = out.clone();
+            move || work(&s2, &sink, out.as_deref())
+        }).map_err(|e| PlayError::new(ErrorKind::Engine, e.to_string()))?;
+        Ok(Self { video: Some(VideoOutput::Frames(Arc::new(Frames(s.clone())))), s, out, worker: Some(worker), speed: 1.0 })
     }
     fn tell(&self, stop: bool, f: impl FnOnce(&mut Ctl)) {
         let mut g = self.s.ctl.lock().unwrap();
@@ -373,14 +379,21 @@ impl MediaEngine for FfmpegEngine {
     fn configure(&mut self, o: &EngineOptions) -> Result<(), PlayError> {
         self.tell(false, |c| {
             c.level = o.level_sound;
+            let has = |k| c.tracks.iter().any(|t| t.kind == k);
+            let card = c.by_cpu == o.hardware && !c.live && has(TrackKind::Video);
+            let device = c.device != o.audio_device && c.sound != -2 && has(TrackKind::Audio);
+            (c.by_cpu, c.device) = (!o.hardware, o.audio_device.clone());
             // 보고 있던 것은 지금 자리에서 다시 연다
-            if std::mem::replace(&mut c.by_cpu, !o.hardware) == o.hardware && !c.live && c.tracks.iter().any(|t| t.kind == TrackKind::Video) {
-                c.from = self.s.sound().now();
+            if card || device {
+                c.from = if c.live { 0.0 } else { self.s.sound().now() };
                 let _ = self.s.stop.compare_exchange(0, AGAIN, Ordering::SeqCst, Ordering::SeqCst);
             }
         });
         self.subs(|s| s.configure(&o.subtitle, o.subtitle_by_app));
         Ok(())
+    }
+    fn audio_devices(&self) -> Vec<AudioDevice> {
+        self.out.as_ref().map_or(vec![], |o| o.devices())
     }
     fn set_subtitle_inset(&mut self, fraction: f64) -> Result<(), PlayError> {
         self.subs(|s| s.inset(fraction));
@@ -507,8 +520,9 @@ fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media:
     let mut format = None;
     close(s, old);
     s.sound().device = false;
+    let device = s.ctl.lock().unwrap().device.clone();
     let stream = out.filter(|_| audio).and_then(|o| {
-        let opened = o.open(&mut |f| {
+        let opened = o.open(&device, &mut |f| {
             format = Some(f);
             s.sound().format(f.rate, f.channels);
             let s = s.clone();
@@ -1088,7 +1102,7 @@ mod tests {
 
     /// 20ms 마다 가져가고 60ms 뒤에 들리는 장치. 들린 순간과 크기를 적는다
     #[derive(Clone, Default)]
-    struct Speaker(Arc<Mutex<Vec<(Instant, f32)>>>);
+    struct Speaker(Arc<Mutex<Vec<(Instant, f32)>>>, Arc<Mutex<Vec<String>>>);
     struct Playing(Arc<AtomicI32>, Speaker);
     impl AudioStream for Playing {}
     impl Drop for Playing {
@@ -1101,7 +1115,11 @@ mod tests {
         }
     }
     impl AudioOutput for Speaker {
-        fn open(&self, source: &mut dyn FnMut(AudioFormat) -> AudioFill) -> Result<Box<dyn AudioStream>, PlayError> {
+        fn devices(&self) -> Vec<AudioDevice> {
+            vec![AudioDevice::new("b", "헤드폰")]
+        }
+        fn open(&self, device: &str, source: &mut dyn FnMut(AudioFormat) -> AudioFill) -> Result<Box<dyn AudioStream>, PlayError> {
+            self.1.lock().unwrap().push(device.into());
             let (mut fill, log, off) = (source(AudioFormat { rate: 48000, channels: 2 }), self.0.clone(), Arc::new(AtomicI32::new(0)));
             let off2 = off.clone();
             std::thread::spawn(move || {
@@ -1289,6 +1307,50 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// 재생하는 중에 장치를 바꾸면 보던 자리에서 새 장치로 이어진다
+    #[test]
+    fn changes_the_device_in_place() {
+        let dir = std::env::temp_dir().join(format!("lp-device-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("t.wav");
+        make(&clip, "-f lavfi -i aevalsrc=0.5*sin(6283*t):s=48000:d=20");
+        let to = |d: &str| EngineOptions { hardware: true, level_sound: false, match_loudness: false, audio_device: d.into(), subtitle: Default::default(), subtitle_by_app: false };
+        let mut s = Stage::new();
+        let opened = s.speaker.1.clone();
+        let opened = || opened.lock().unwrap().clone();
+        assert_eq!(s.e.audio_devices()[0].id, "b");
+        s.e.configure(&to("")).unwrap();
+        s.e.open(&Media::file(&clip), 5.0).unwrap();
+        s.wait("재생", |e| matches!(e, Event::Position(p) if *p > 5.5));
+        s.e.configure(&to("")).unwrap(); // 다른 설정만 바꾸면 끊지 않는다
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(opened(), [""]);
+        s.clear();
+        s.e.configure(&to("b")).unwrap();
+        s.wait("이어서", |e| *e == Event::State(State::Playing));
+        s.wait("그 자리", |e| matches!(e, Event::Position(p) if *p > 6.0));
+        assert_eq!(opened(), ["", "b"]);
+        assert!(!s.events.lock().unwrap().iter().any(|(_, e)| matches!(e, Event::Position(p) if !(5.4..7.5).contains(p))), "자리를 잃음");
+        assert!(s.speaker.0.lock().unwrap().iter().any(|x| x.1 > 0.4), "새 장치에서 소리가 안 남");
+        // 멈춘 것은 멈춘 채로 바뀐다
+        s.e.set_paused(true).unwrap();
+        s.wait("멈춤", |e| *e == Event::State(State::Paused));
+        s.clear();
+        s.e.configure(&to("")).unwrap();
+        s.wait("멈춘 채로", |e| *e == Event::State(State::Paused));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(opened(), ["", "b", ""]);
+        assert!(!s.events.lock().unwrap().iter().any(|(_, e)| *e == Event::State(State::Playing)), "저절로 재생됨");
+        // 튼 것이 없으면 다음에 열 때 쓴다
+        s.e.stop().unwrap();
+        s.wait("그만", |e| *e == Event::State(State::Idle));
+        s.e.configure(&to("b")).unwrap();
+        s.e.open(&Media::file(&clip), 0.0).unwrap();
+        s.wait("다시", |e| *e == Event::State(State::Playing));
+        assert_eq!(opened(), ["", "b", "", "b"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// 그만두거나 다음 것을 열거나 앱을 꺼도 소리가 줄어든 뒤에 장치를 닫는다
     #[test]
     fn leaves_without_a_click() {
@@ -1353,7 +1415,7 @@ mod tests {
     /// 소리를 고르게 해도 그림과 맞고, 재생 중에 켜고 끄거나 소리가 비는 곳이 있어도 그렇다
     #[test]
     fn levels_sound_in_step() {
-        let on = |level_sound| EngineOptions { hardware: false, level_sound, match_loudness: false, subtitle: Default::default(), subtitle_by_app: false };
+        let on = |level_sound| EngineOptions { hardware: false, level_sound, match_loudness: false, audio_device: String::new(), subtitle: Default::default(), subtitle_by_app: false };
         let (dir, clip) = blinking("level");
         let holes = dir.join("holes.mkv"); // 1.5~3.5초에는 소리 조각이 아예 없다
         make(&holes, &format!("-i {} -c:v copy -af aselect=not(between(t\\,1.5\\,3.5)) -c:a pcm_s16le", clip.display()));

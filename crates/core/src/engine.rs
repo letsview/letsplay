@@ -47,6 +47,10 @@ pub trait MediaEngine: Send {
     fn configure(&mut self, _options: &EngineOptions) -> Result<(), PlayError> {
         Ok(())
     }
+    /// 고를 수 있는 소리 장치. 고르는 것은 [`EngineOptions::audio_device`]
+    fn audio_devices(&self) -> Vec<crate::AudioDevice> {
+        vec![]
+    }
     /// 자막을 화면 아래에서 이만큼(화면 높이의 0..0.5) 띄운다. 조작 화면이 자막을 가릴 때 쓴다. 자막이 없는 엔진은 무시한다
     fn set_subtitle_inset(&mut self, _fraction: f64) -> Result<(), PlayError> {
         Ok(())
@@ -79,6 +83,8 @@ pub struct EngineOptions {
     pub level_sound: bool,
     /// set_gain 으로 영상의 소리 크기를 맞춘다. 잰 대로 들리게, 엔진은 스테레오로 섞는 일을 소리 서버에 맡기지 않는다(맡기면 더 작아진다)
     pub match_loudness: bool,
+    /// 소리를 내보낼 장치([`crate::AudioDevice::id`]). 비었거나 지금 없으면 시스템의 기본
+    pub audio_device: String,
     pub subtitle: SubtitleStyle,
     /// 글자 자막은 엔진이 그리지 않는다. 화면이 [`Event::Subtitle`] 을 받아 그린다. 그림 자막은 그대로 엔진이 그린다
     pub subtitle_by_app: bool,

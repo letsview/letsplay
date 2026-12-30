@@ -96,7 +96,7 @@ pub fn conformance(make: impl Fn(EventSink) -> Box<dyn MediaEngine>, good: &Medi
     let odd = SubtitleStyle { scale: 1.5, font: "없는 글꼴, x".into(), bold: true, color: "#FFEE00".into(), outline: 0.0, background: 0.5, force: true, ..Default::default() };
     for subtitle in [odd, SubtitleStyle::default()] {
         let subtitle_by_app = subtitle.force;
-        e.configure(&EngineOptions { hardware: false, level_sound: subtitle_by_app, match_loudness: subtitle_by_app, subtitle, subtitle_by_app }).unwrap();
+        e.configure(&EngineOptions { hardware: false, level_sound: subtitle_by_app, match_loudness: subtitle_by_app, audio_device: "없는 장치".into(), subtitle, subtitle_by_app }).unwrap();
     }
     for f in [0.1, 0.0] {
         e.set_subtitle_inset(f).unwrap();

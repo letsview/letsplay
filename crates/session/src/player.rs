@@ -453,6 +453,10 @@ impl Player {
         g.match_loudness();
         Ok(p)
     }
+    /// 지금 엔진으로 고를 수 있는 소리 장치. 고르는 것은 [`Preferences::audio_device`]
+    pub fn audio_devices(&self) -> Vec<AudioDevice> {
+        self.lock().engine().map_or(vec![], |e| e.audio_devices())
+    }
     /// 소리(모든 영상)나 자막(이 영상)을 늦추는 초. 음수 = 앞당김. 실제로 쓴 값을 돌려준다
     pub fn delay(&self, kind: TrackKind, seconds: f64) -> Result<f64, PlayError> {
         let mut g = self.lock();

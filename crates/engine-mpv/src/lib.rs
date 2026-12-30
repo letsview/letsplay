@@ -142,6 +142,8 @@ pub struct MpvEngine {
     volume: f64,
     gain: f64,
     even: bool,
+    /// 고른 소리 장치. 비었으면 기본
+    device: String,
     /// 소리의 채널을 고르는 이 mpv 의 원래 방식
     channels: String,
     /// 모양이 정해진 자막을 다루는 이 mpv 의 원래 방식
@@ -232,7 +234,7 @@ impl MpvEngine {
         let own_ratio = mpv.get("video-aspect-override").unwrap_or("-1".into());
         let m = mpv.clone();
         let events = std::thread::Builder::new().name("mpv-events".into()).spawn(move || Pump::new(m, sink).run()).map_err(|e| engine(e.to_string()))?;
-        Ok(Self { address: None, speed: 1.0, level: false, volume: 1.0, gain: 0.0, even: false, channels, ass_override, own_ratio, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
+        Ok(Self { address: None, speed: 1.0, level: false, volume: 1.0, gain: 0.0, even: false, device: String::new(), channels, ass_override, own_ratio, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
     }
 }
 
@@ -261,10 +263,37 @@ impl MpvEngine {
         }
         self.mpv.set("audio-channels", channels)
     }
+    /// 고른 장치로. 지금 없으면 기본 — mpv 는 없는 장치를 받으면 소리를 내지 않는다
+    fn route(&self) -> Result<(), PlayError> {
+        let to = if self.device.is_empty() { None } else { self.devices().into_iter().find(|d| d.1.id == self.device) };
+        let to = to.map_or("auto".into(), |d| d.0);
+        if self.mpv.get("audio-device").as_ref() == Some(&to) {
+            return Ok(());
+        }
+        self.mpv.set("audio-device", &to)
+    }
+    fn devices(&self) -> Vec<(String, AudioDevice)> {
+        self.mpv.get("audio-device-list").map_or(vec![], |l| devices(&l))
+    }
     /// mpv 의 음량은 세제곱이 배수다
     fn loudness(&self) -> Result<(), PlayError> {
         self.mpv.set("volume", &format!("{:.3}", self.volume * 100.0 * 10f64.powf(self.gain / 60.0)))
     }
+}
+
+/// mpv 의 장치 목록(JSON)에서 mpv 가 부르는 이름과 장치를. 이름은 "pulse/장치" 꼴이고, 같은 장치가 방식마다 나온다.
+/// mpv 가 먼저 쓰는 방식의 것만 남긴다
+fn devices(list: &str) -> Vec<(String, AudioDevice)> {
+    let all: Vec<serde_json::Value> = serde_json::from_str(list).unwrap_or_default();
+    let mut how = None;
+    all.iter().filter_map(|d| {
+        let name = d["name"].as_str()?;
+        let (by, id) = name.split_once('/')?;
+        if *how.get_or_insert(by) != by {
+            return None;
+        }
+        Some((name.into(), AudioDevice::new(id, d["description"].as_str().unwrap_or(id))))
+    }).collect()
 }
 
 /// 화면도 소리도 내지 않는 mpv 를 하나 더 두고 끝까지 빨리 틀어 본다
@@ -339,6 +368,7 @@ impl MediaEngine for MpvEngine {
         }
         self.level_sound()?;
         self.mix()?;
+        self.route()?;
         // 끊긴 것에 다시 붙을 때는 마지막 그림을 그대로 둔다
         let here = media.address()?;
         if !((media.is_live() || start > 0.0) && self.address.as_ref() == Some(&here)) {
@@ -405,6 +435,8 @@ impl MediaEngine for MpvEngine {
         self.level = o.level_sound;
         self.level_sound()?;
         self.even = o.match_loudness;
+        self.device = o.audio_device.clone();
+        self.route()?;
         // 바꾸면 소리를 다시 여느라 잠깐 끊긴다. 섞을 것이 없으면 다음에 열 때 한다
         if self.address.is_none() || self.mpv.get("audio-params/channel-count").and_then(|n| n.parse().ok()).is_some_and(|n: u32| n > 2) {
             self.mix()?;
@@ -421,6 +453,9 @@ impl MediaEngine for MpvEngine {
         m.set("sub-ass-override", if s.force { "force" } else { &self.ass_override })?;
         m.by_app.store(o.subtitle_by_app, Ordering::SeqCst);
         m.show_subtitles()
+    }
+    fn audio_devices(&self) -> Vec<AudioDevice> {
+        self.devices().into_iter().map(|d| d.1).collect()
     }
     fn set_subtitle_inset(&mut self, f: f64) -> Result<(), PlayError> {
         // sub-pos: 100 이 맨 아래. 소수를 받지 않는 옛 mpv 가 있어 정수로
@@ -633,6 +668,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_the_device_list() {
+        let list = r#"[{"name":"auto","description":"Autoselect device"},{"name":"pulse/sink.a","description":"스피커"},{"name":"pulse/b/c","description":"HDMI"},{"name":"alsa","description":"Default (alsa)"},{"name":"alsa/sysdefault","description":"ALSA"}]"#;
+        let all: Vec<_> = devices(list).into_iter().map(|(n, d)| (n, d.id, d.name)).collect();
+        let is = |n: &str, i: &str, d: &str| (n.to_string(), i.to_string(), d.to_string());
+        assert_eq!(all, [is("pulse/sink.a", "sink.a", "스피커"), is("pulse/b/c", "b/c", "HDMI")]);
+        assert!(devices("").is_empty() && devices("{}").is_empty());
+        // FFmpeg 엔진이 부르는 이름표와 같아야 한다
+        let same = AudioDevice::new("{0.0.0.00000000}.{ab-12}", "");
+        assert_eq!(devices(r#"[{"name":"wasapi/{ab-12}"}]"#)[0].1.id, same.id);
+    }
+
+    #[test]
     fn reads_track_list() {
         let t = parse_tracks(r#"[{"id":1,"type":"video","codec":"h264","selected":true},{"id":2,"type":"sub","lang":"ko","title":"한글","selected":false},{"id":9,"type":"?"},{"id":3,"type":"sub","title":"srt","external-filename":"/v/영화.srt"}]"#);
         assert_eq!((t.len(), t[2].title.as_deref()), (3, Some("영화.srt")));
@@ -763,7 +810,7 @@ mod tests {
         let (wav, srt) = (dir.join("a.wav"), dir.join("b.srt"));
         std::fs::write(&wav, silent_wav(4)).unwrap();
         std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:01,500\n<i>첫째</i>\n둘째 줄\n\n2\n00:00:02,000 --> 00:00:09,000\n셋째\n").unwrap();
-        e.configure(&EngineOptions { hardware: false, level_sound: false, match_loudness: false, subtitle: Default::default(), subtitle_by_app: true }).unwrap();
+        e.configure(&EngineOptions { hardware: false, level_sound: false, match_loudness: false, audio_device: String::new(), subtitle: Default::default(), subtitle_by_app: true }).unwrap();
         e.open(&Media::file(&wav), 0.0).unwrap();
         while !matches!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), Event::State(State::Playing)) {}
         e.add_subtitle(&Media::file(&srt), true).unwrap();
@@ -773,7 +820,7 @@ mod tests {
         wait("셋째");
         e.select_track(TrackKind::Subtitle, None).unwrap();
         wait("");
-        e.configure(&EngineOptions { hardware: false, level_sound: false, match_loudness: false, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
+        e.configure(&EngineOptions { hardware: false, level_sound: false, match_loudness: false, audio_device: String::new(), subtitle: Default::default(), subtitle_by_app: false }).unwrap();
         assert_eq!(e.mpv.get("sub-visibility").as_deref(), Some("yes"));
         drop(e); // Windows 는 열려 있는 파일을 지우지 못한다
         std::fs::remove_dir_all(dir).unwrap();
@@ -803,7 +850,7 @@ mod tests {
         let v: f64 = e.mpv.get("volume").unwrap().parse().unwrap();
         assert!(((v / 100.0).powi(3) - 0.125 * 10.0).abs() < 0.01, "{v}");
         for match_loudness in [true, false] {
-            e.configure(&EngineOptions { hardware: false, level_sound: false, match_loudness, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
+            e.configure(&EngineOptions { hardware: false, level_sound: false, match_loudness, audio_device: String::new(), subtitle: Default::default(), subtitle_by_app: false }).unwrap();
             assert_eq!(e.mpv.get("audio-channels").unwrap() == "stereo,mono", match_loudness);
         }
         std::fs::remove_dir_all(dir).unwrap();
@@ -827,7 +874,7 @@ mod tests {
             let tx = std::sync::Mutex::new(tx);
             let extra = [("ao", "pcm"), ("ao-pcm-waveheader", "no"), ("ao-pcm-file", out.to_str().unwrap()), ("audio-format", "s16"), ("audio-samplerate", "8000"), ("audio-channels", "mono")];
             let mut e = MpvEngine::with_options(std::sync::Arc::new(move |v| drop(tx.lock().unwrap().send(v))), &extra).unwrap();
-            e.configure(&EngineOptions { hardware: false, level_sound, match_loudness: false, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
+            e.configure(&EngineOptions { hardware: false, level_sound, match_loudness: false, audio_device: String::new(), subtitle: Default::default(), subtitle_by_app: false }).unwrap();
             e.open(&Media::file(&wav), 0.0).unwrap();
             while rx.recv_timeout(std::time::Duration::from_secs(15)).unwrap() != Event::State(State::Ended) {}
             e.open(&Media::parse("rtsp://127.0.0.1:9/x").unwrap(), 0.0).unwrap();
@@ -848,7 +895,7 @@ mod tests {
         let mut e = MpvEngine::new(std::sync::Arc::new(|_| {})).unwrap();
         let mut now = |hardware, nvidia| {
             e.mpv.nvidia.store(nvidia, Ordering::SeqCst);
-            e.configure(&EngineOptions { hardware, level_sound: false, match_loudness: false, subtitle: Default::default(), subtitle_by_app: false }).unwrap();
+            e.configure(&EngineOptions { hardware, level_sound: false, match_loudness: false, audio_device: String::new(), subtitle: Default::default(), subtitle_by_app: false }).unwrap();
             e.mpv.get("hwdec").unwrap()
         };
         assert_eq!([now(true, false), now(true, true), now(false, true)], ["auto-safe", "nvdec-copy", "no"]);
