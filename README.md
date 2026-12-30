@@ -1,6 +1,8 @@
 # LetsPlay
 
-로컬 파일·WebDAV·RTSP 영상을 재생하는 플레이어. Tauri v2 + Rust. 리눅스와 Windows(만드는 중).
+로컬 파일·WebDAV·RTSP 영상을 재생하는 플레이어. Tauri v2 + Rust. 리눅스와 Windows.
+
+설치 파일은 [릴리스](https://github.com/letsview/letsplay/releases)에서 받는다. 바뀐 것은 [CHANGELOG.md](CHANGELOG.md)에 있다.
 
 ## 구조
 
@@ -59,6 +61,8 @@ cd app && cargo tauri build --bundles nsis      # (Windows 에서) target/releas
 
 master 에 push 하면 GitHub Actions(`ci`)가 리눅스·Windows 시험을 돌리고, deb 는 우분투 22.04·24.04, AppImage 는 우분투·페도라에서, Windows 설치 파일은 Windows 에서 영상이 나오는지 본다. 만든 파일은 실행 결과의 산출물에 있다.
 
+릴리스: `Cargo.toml` 의 버전과 `CHANGELOG.md` 를 고쳐 push 하고, 통과하면 같은 버전의 태그(`v0.1.0`)를 올린다. 위의 시험을 모두 통과해야 파일이 릴리스에 올라간다.
+
 ## 빌드 (Ubuntu 22.04 이상)
 
 ```sh
@@ -79,7 +83,7 @@ scripts/test.sh
 
 ## 남은 일
 
-Windows(FFmpeg 엔진, 전용 설정) → 릴리스 자동화 → 모바일
+Windows(FFmpeg 엔진, 전용 설정) → 모바일
 
 ## 라이선스
 

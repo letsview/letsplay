@@ -1,9 +1,11 @@
+# v0.1.0 같은 태그를 올리면 아래를 모두 통과한 파일로 릴리스를 낸다.
 # master 에 push 할 때마다: 리눅스·Windows 시험 + deb 와 AppImage 를 만들어 깨끗한 배포판에서 영상이 나오는지 확인
 name: ci
 
 on:
   push:
     branches: [master]
+    tags: ["v*"]
     paths-ignore: ["**.md", "LICENSE-*"]
   pull_request:
   workflow_dispatch:
@@ -210,3 +212,25 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: windows-screen, path: shot.png }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [install, run-appimage, run-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: got }
+      - name: 릴리스 내기
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          grep -qx "version = \"$v\"" Cargo.toml || { echo "::error::태그와 Cargo.toml 의 버전이 다름"; exit 1; }
+          awk -v v="## $v" '/^## /{on=$0==v;next} on' CHANGELOG.md > notes.md
+          grep -q . notes.md || { echo "::error::CHANGELOG.md 에 $v 가 없음"; exit 1; }
+          mkdir out && mv got/deb/*.deb got/appimage/*.AppImage got/windows/*.exe out/
+          cd out && [ "$(ls | wc -l)" = 3 ] && sha256sum * > SHA256SUMS && cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "LetsPlay $v" --notes-file ../notes.md *
