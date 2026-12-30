@@ -60,17 +60,21 @@
 <ui-dialog id="sub-dlg" heading="서버에서 자막 고르기" closable><p id="sub-at"></p><div id="sub-list"></div><p id="sub-msg" role="status"></p></ui-dialog>
 <ui-dialog id="facts" heading="미디어 정보" closable><div></div></ui-dialog>
 <ui-dialog id="set" heading="설정" closable wide><ui-tabs label="설정">
-  <ui-tab name="재생@탭" icon="play">
+  <ui-tab name="일반" icon="gear">
     <ui-row label="언어 (Language)"><ui-select name="language"><ui-option value="">시스템 언어</ui-option><ui-option value="ko" lang="ko">한국어@이름</ui-option><ui-option value="en">English</ui-option><ui-option value="ja">日本語</ui-option><ui-option value="zh">简体中文</ui-option></ui-select></ui-row>
+    <ui-row id="set-engine" label="재생 엔진" note="영상이 잘 나오지 않으면 다른 것으로 바꿔 보세요. libmpv 는 NVIDIA 에서 최대화하면 멈출 수 있습니다" hidden><ui-select name="engine"><ui-option value="ffmpeg">FFmpeg (기본)</ui-option><ui-option value="mpv">libmpv</ui-option></ui-select></ui-row>
+    <ui-row id="set-hw" label="그래픽 카드로 디코딩" note="영상이 깨지거나 색이 이상하면 끄세요"><ui-switch name="hardware"></ui-switch></ui-row>
+  </ui-tab>
+  <ui-tab name="재생@탭" icon="play">
     <ui-row label="보던 자리부터 이어보기"><ui-switch name="resume"></ui-switch></ui-row>
     <ui-row label="끝나면 목록의 다음 영상 재생"><ui-switch name="autoplay_next"></ui-switch></ui-row>
-    <ui-row label="← → 로 이동하는 간격"><ui-select name="skip_seconds"><ui-option value="5">5초</ui-option><ui-option value="10">10초</ui-option><ui-option value="30">30초</ui-option></ui-select></ui-row>
-    <ui-row id="set-engine" label="재생 엔진" note="영상이 잘 나오지 않으면 다른 것으로 바꿔 보세요. libmpv 는 NVIDIA 에서 최대화하면 멈출 수 있습니다" hidden><ui-select name="engine"><ui-option value="ffmpeg">FFmpeg (기본)</ui-option><ui-option value="mpv">libmpv</ui-option></ui-select></ui-row>
+    <ui-row label="뒤로·앞으로 이동하는 간격"><ui-select name="skip_seconds"><ui-option value="5">5초</ui-option><ui-option value="10">10초</ui-option><ui-option value="30">30초</ui-option></ui-select></ui-row>
     <ui-row id="set-hold" label="화면을 누르고 있으면 2배속" note="0.5초 넘게 누르면 빨라지고, 떼면 원래 속도로 돌아옵니다"><ui-switch name="hold_fast"></ui-switch></ui-row>
+  </ui-tab>
+  <ui-tab id="set-audio" name="오디오" icon="sound">
     <ui-row id="set-out" label="소리 출력 장치" note="고른 장치가 연결되어 있지 않으면 시스템 기본 장치로 나옵니다"><ui-select name="audio_device"><ui-option value="">시스템 기본</ui-option></ui-select></ui-row>
     <ui-row id="set-level" label="작은 소리는 키우고 큰 소리는 줄이기" note="대사가 작고 효과음이 큰 영상에 좋습니다. 카메라에는 쓰지 않습니다"><ui-switch name="level_sound"></ui-switch></ui-row>
     <ui-row id="set-match" label="영상마다 소리 크기 맞추기" note="내 PC 의 파일만 됩니다. 5.1채널은 스테레오로 나올 수 있습니다. 바로 위의 것을 켜면 쓰지 않습니다"><ui-switch name="match_loudness"></ui-switch></ui-row>
-    <ui-row id="set-hw" label="그래픽 카드로 디코딩" note="영상이 깨지거나 색이 이상하면 끄세요"><ui-switch name="hardware"></ui-switch></ui-row>
   </ui-tab>
   <ui-tab id="set-sub" name="자막" icon="captions">
     <div id="sample" aria-hidden="true"><span>자막 Aa 12</span></div>

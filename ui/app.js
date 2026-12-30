@@ -549,6 +549,7 @@ function allowed() {
   $("set-hold").hidden = !caps.speed;
   $("set-level").hidden = !caps.level_sound;
   $("set-match").hidden = !caps.match_loudness;
+  $("set").querySelector("ui-tabs").allow($("set-audio"), ["set-out", "set-level", "set-match"].some((id) => !$(id).hidden));
   $("set").querySelector("ui-tabs").allow($("set-sub"), caps.tracks);
   $("set").querySelector("ui-tabs").allow($("set-lab"), caps.tracks); // 지금은 세로 자막뿐이다
 }

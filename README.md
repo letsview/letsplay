@@ -32,7 +32,7 @@ crates/platform-windows  웹 화면 아래의 자식 창에 따로 도는 스레
 - 자막 파일은 톱니바퀴의 자막에서 열거나, 창에 끌어다 놓거나, 명령줄에 영상과 함께 준다. 영상과 이름이 같으면 저절로 붙는다. UTF-8 이 아니면 CP949 로 읽는다.
 - 실험실(설정의 실험실 탭, 기본은 끔): 자막을 화면 왼쪽이나 오른쪽에 세로로 놓을 수 있다. 이때는 글자만 가져와 앱이 그리므로 ASS 의 자리와 효과는 사라지고, 그림으로 된 자막(PGS·VobSub)은 아래에 남는다.
 - 엔진마다 다른 것은 `capabilities()` 로 알리고, 화면은 없는 기능을 숨긴다.
-- 재생 엔진은 설정의 재생 탭에서 바꾼다(`--features ffmpeg` 로 빌드했을 때. AppImage 에는 들어 있고 deb 와 Windows 설치 파일에는 없다). 기본은 FFmpeg 이고, 없는 빌드에서는 libmpv 다. libmpv 는 NVIDIA + Wayland 에서 최대화하면 창이 멈추는 일이 있다(EGL_BAD_ALLOC, 원인 미상). FFmpeg 엔진은 그래픽 카드로 푼 그림을 보통 메모리로 받아 다시 올린다. 색 변환과 HDR 맞춤은 `render-gl` 의 셰이더가, 비월 주사 풀기는 FFmpeg 의 bwdif 가 한다.
+- 재생 엔진은 설정의 일반 탭에서 바꾼다(`--features ffmpeg` 로 빌드했을 때. AppImage 에는 들어 있고 deb 와 Windows 설치 파일에는 없다). 기본은 FFmpeg 이고, 없는 빌드에서는 libmpv 다. libmpv 는 NVIDIA + Wayland 에서 최대화하면 창이 멈추는 일이 있다(EGL_BAD_ALLOC, 원인 미상). FFmpeg 엔진은 그래픽 카드로 푼 그림을 보통 메모리로 받아 다시 올린다. 색 변환과 HDR 맞춤은 `render-gl` 의 셰이더가, 비월 주사 풀기는 FFmpeg 의 bwdif 가 한다.
 - 새 엔진은 `lp_core::testkit::conformance` 를 통과해야 한다.
 
 ## 설치 파일 (Ubuntu 22.04 이상)
