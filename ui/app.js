@@ -748,13 +748,15 @@ const info = await call("player_ready");
 caps = info?.capabilities ?? {};
 draw();
 if (again) settings();
+if (info?.opening) call("window_show"); // 창이 없으면 영상이 시작하지 못하는 엔진이 있다
 await Promise.race([info?.opening ? first : lists, wait(700)]);
-// 로고는 다 움직인 뒤에 걷는다. 영상을 바로 틀거나 화면만 다시 만든 것이면 기다리지 않는다
+// 로고는 다 움직인 뒤에 걷는다. 영상을 바로 틀거나 로고가 없으면 기다리지 않는다
 const logo = $("logo");
-if (!info?.opening && !again) {
+if (!info?.opening && !logo.hidden) {
   await Promise.race([Promise.all(logo.getAnimations({ subtree: true }).map((a) => a.finished)), wait(1500)]);
   logo.classList.add("off");
   await wait(150);
 }
 document.body.classList.remove("boot");
+call("window_show"); // 로고를 껐으면 다 만든 첫 화면부터 보인다
 setTimeout(() => { logo.hidden = true; }, 300);

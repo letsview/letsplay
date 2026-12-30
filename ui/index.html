@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="kit/kit.css">
 <link rel="stylesheet" href="app.css">
 <body class="empty boot">
-<div id="logo" aria-hidden="true"><i></i><i></i><i></i></div>
+<div id="logo" aria-hidden="true" hidden><i></i><i></i><i></i></div>
 <header id="top" data-over>
   <ui-button id="stop" variant="icon" icon="back" label="그만 보기" hint="그만 보기"></ui-button>
   <span id="title">LetsPlay</span><span id="count"></span><span id="info"></span>
@@ -63,6 +63,7 @@
 <ui-dialog id="set" heading="설정" closable wide><ui-tabs label="설정">
   <ui-tab name="일반" icon="gear">
     <ui-row label="언어 (Language)"><ui-select name="language"><ui-option value="">시스템 언어</ui-option><ui-option value="ko" lang="ko">한국어@이름</ui-option><ui-option value="en">English</ui-option><ui-option value="ja">日本語</ui-option><ui-option value="zh">简体中文</ui-option></ui-select></ui-row>
+    <ui-row label="앱을 켤 때 로고 보기"><ui-switch name="start_logo"></ui-switch></ui-row>
     <ui-row id="set-engine" label="재생 엔진" note="영상이 잘 나오지 않으면 다른 것으로 바꿔 보세요. libmpv 는 NVIDIA 에서 최대화하면 멈출 수 있습니다" hidden><ui-select name="engine"><ui-option value="ffmpeg">FFmpeg (기본)</ui-option><ui-option value="mpv">libmpv</ui-option></ui-select></ui-row>
     <ui-row id="set-hw" label="그래픽 카드로 디코딩" note="영상이 깨지거나 색이 이상하면 끄세요"><ui-switch name="hardware"></ui-switch></ui-row>
   </ui-tab>

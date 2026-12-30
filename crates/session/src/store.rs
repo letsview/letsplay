@@ -94,6 +94,8 @@ pub struct Preferences {
     pub keep_history: bool,
     /// 화면의 말(ko·en …). 비었으면 시스템을 따른다. 뜻은 화면이 안다
     pub language: String,
+    /// 켤 때 로고를 보인다
+    pub start_logo: bool,
     /// 바꾼 단축키만: 하는 일 → 키. 빈 글자 = 없음. 뜻은 화면이 안다
     pub keys: std::collections::BTreeMap<String, String>,
 }
@@ -122,6 +124,7 @@ impl Default for Preferences {
             subtitle_place: "bottom".into(),
             keep_history: true,
             language: String::new(),
+            start_logo: true,
             keys: Default::default(),
         }
     }

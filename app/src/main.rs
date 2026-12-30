@@ -335,14 +335,7 @@ fn renderer(v: VideoOutput) -> Box<dyn FrameRenderer> {
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // 오른쪽 버튼 메뉴의 붙여넣기에 필요하다. 설정 파일로는 켤 수 없어 창을 여기서 만든다
-    tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?.enable_clipboard_access()
-        // 웹 화면이 준비된 뒤에 띄운다 — 그 전에는 검은 바탕만 보인다
-        .on_page_load(|w, p| {
-            if p.event() == tauri::webview::PageLoadEvent::Finished {
-                let _ = w.show();
-            }
-        })
-        .build()?;
+    tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?.enable_clipboard_access().build()?;
     let h = app.handle().clone();
     // 창을 닫을 때와 같은 길로 끝낸다 — 보던 자리도 저장된다
     platform::on_quit(move || h.exit(0));
@@ -398,7 +391,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     app.manage(servers);
     app.manage(player);
-    // 웹 화면이 끝내 준비되지 않더라도 창은 보인다
+    // 창은 화면이 보일 것이 생겼을 때 띄운다(window_show). 끝내 준비되지 않더라도 창은 보인다
     let w = app.get_webview_window("main").ok_or("창이 없음")?;
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(3));
@@ -407,12 +400,18 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// 숨겨 둔 창을 띄운다. 일찍 띄우면 검은 바탕만 보인다
+#[tauri::command]
+fn window_show(w: tauri::WebviewWindow) {
+    let _ = w.show();
+}
+
 fn main() {
     platform::prepare();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_fit, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, engine_list, audio_devices, media_details, engine_set, recent_list, recent_open, recent_clear,
+            window_show, player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_fit, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, engine_list, audio_devices, media_details, engine_set, recent_list, recent_open, recent_clear,
             server_list, server_save, server_remove, server_browse, server_play,
             subtitle_browse, subtitle_add, camera_list, camera_add, camera_remove, camera_play
         ])
