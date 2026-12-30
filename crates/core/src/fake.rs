@@ -16,6 +16,8 @@ struct Shared {
     frame: Option<Arc<VideoFrame>>,
     redraw: Option<RedrawFn>,
     quit: bool,
+    /// 서버의 것이면 재생하면서 알릴 크기
+    sound: Option<f64>,
 }
 struct Frames(Arc<Mutex<Shared>>);
 impl FrameStream for Frames {
@@ -37,6 +39,11 @@ pub struct FakeEngine {
     pub gains: Arc<Mutex<Vec<f64>>>,
 }
 
+/// 이름에 적힌 크기
+fn said(m: &Media) -> Option<f64> {
+    m.display_name().split("크기").nth(1)?.split('.').next()?.parse().ok()
+}
+
 impl FakeEngine {
     pub fn new(sink: EventSink) -> Self {
         let s = Arc::new(Mutex::new(Shared::default()));
@@ -54,10 +61,13 @@ impl FakeEngine {
                 g.pos = (g.pos + TICK).min(g.end);
                 let c = (g.pos / LENGTH * 255.0) as u8;
                 g.frame = Some(Arc::new(VideoFrame { width: 16, height: 9, planes: vec![Plane { width: 16, height: 9, channels: 4, wide: false }], data: [c, 128, 255 - c, 255].repeat(16 * 9), color: Color::RGB, shown: (16, 9), turn: 0, serial }));
-                let (pos, end, redraw) = (g.pos, g.end, g.redraw.clone());
+                let (pos, end, redraw, sound) = (g.pos, g.end, g.redraw.clone(), g.sound);
                 g.open = pos < end;
                 drop(g);
                 sink2(Event::Position(pos));
+                if let Some(lufs) = sound {
+                    sink2(Event::Heard { at: pos, lufs, peak: -20.0 });
+                }
                 if pos >= end {
                     sink2(Event::State(State::Ended));
                 }
@@ -101,6 +111,7 @@ impl MediaEngine for FakeEngine {
         let mut g = self.s.lock().unwrap();
         g.end = if name.contains("짧음") || (name.contains("끊김") && start < 0.99) { 1.0 } else { LENGTH };
         g.freeze = name.contains("멈춤");
+        g.sound = matches!(media.location, Location::Http(_)).then(|| said(media)).flatten();
         (g.open, g.paused, g.pos) = (true, false, start);
         Ok(())
     }
@@ -137,7 +148,7 @@ impl MediaEngine for FakeEngine {
         Ok(())
     }
     fn meter(&self) -> Option<Meter> {
-        Some(|m, _| Some(Loudness { lufs: m.display_name().split("크기").nth(1)?.split('.').next()?.parse().ok()?, peak: -20.0 }))
+        Some(|m, _| Some(Loudness { lufs: said(m)?, peak: -20.0 }))
     }
     fn set_delay(&mut self, _: TrackKind, _: f64) -> Result<(), PlayError> {
         Ok(())

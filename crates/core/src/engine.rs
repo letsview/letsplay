@@ -147,6 +147,8 @@ impl Loudness {
 
 /// 크기를 재는 FFmpeg 필터(스테레오로 바꾼 뒤에). 결과는 소리에 붙어 나온다: lavfi.r128.I, lavfi.r128.sample_peaks_ch*(배수)
 pub const METER_FILTER: &str = "ebur128=metadata=1:peak=sample";
+/// 재생하는 소리에 끼워 재는 것. 소리는 그대로 지나간다. 지금의 크기는 lavfi.r128.M
+pub const HEAR_FILTER: &str = "aformat=channel_layouts=stereo|mono,ebur128=metadata=1:peak=sample:dualmono=true";
 
 fn unsupported(what: &str) -> PlayError {
     PlayError::new(crate::ErrorKind::Unsupported, format!("이 재생 엔진은 지원하지 않음: {what}"))
@@ -182,6 +184,8 @@ pub enum Event {
     Video(VideoInfo),
     /// 지금 보일 자막의 글자(모양 표시는 뺀 것). 빈 글자 = 없음. 그림 자막은 알리지 않는다
     Subtitle(String),
+    /// 재생하면서 잰 `at` 초 언저리의 크기(LUFS)와 최고점(dBFS). 크기를 맞출 때 서버의 영상에서만 온다
+    Heard { at: f64, lufs: f64, peak: f64 },
     Error(PlayError),
 }
 

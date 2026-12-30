@@ -142,6 +142,14 @@ struct Inner {
     measuring: Option<(std::path::PathBuf, Arc<AtomicI32>)>,
     /// 이 차례(turn)의 소리 크기를 천천히 바꾸는 중
     easing: Option<u64>,
+    /// 서버의 영상을 재생하면서 들은 크기
+    heard: Heard,
+    /// 전에 볼 때 들은 것
+    before: Option<Measured>,
+    /// 서버의 영상에 지금 준 dB 와 그때, 그리고 무엇에(turn, 목표) 맞추고 있나
+    gain: f64,
+    gained: Instant,
+    fitting: Option<(u64, f64)>,
 }
 impl Drop for Inner {
     fn drop(&mut self) {
@@ -244,6 +252,11 @@ impl Player {
             loudness: vec![],
             measuring: None,
             easing: None,
+            heard: Heard::default(),
+            before: None,
+            gain: 0.0,
+            gained: Instant::now(),
+            fitting: None,
         }));
         let weak = Arc::downgrade(&inner);
         std::thread::Builder::new().name("player".into()).spawn(move || pump(rx, weak)).expect("스레드를 만들지 못함");
@@ -619,6 +632,7 @@ impl Inner {
         self.subtitle_delay = self.history.subtitle_delay(&m);
         self.subtitles = self.history.subtitle(&m).into_iter().collect();
         (self.chose, self.turn) = (false, self.turn + 1);
+        (self.heard, self.before) = (Heard::default(), self.history.loudness(&m).filter(|x| x.heard.is_some()));
         self.tell_list();
         let (sub, audio) = (self.subtitle_delay, self.settings.audio_delay);
         self.match_loudness();
@@ -637,7 +651,17 @@ impl Inner {
             _ => return,
         };
         let now = self.current.filter(|_| on).and_then(|i| self.list.get(i)).cloned();
-        let gain = now.as_ref().and_then(|m| self.known(m, Stamp::of(m)?)?).map_or(0.0, |l| l.gain(self.settings.preferences.loudness_target));
+        let target = self.settings.preferences.loudness_target;
+        let gain = if on && self.streamed() {
+            // 서서히 바꾸던 것은 영상이나 목표가 바뀔 때만 한 번에 맞춘다
+            if self.fitting != Some((self.turn, target)) {
+                (self.fitting, self.gain) = (Some((self.turn, target)), self.goal());
+            }
+            self.gain
+        } else {
+            self.fitting = None;
+            now.as_ref().and_then(|m| self.known(m, Stamp::of(m)?)?).map_or(0.0, |l| l.gain(target))
+        };
         // 천천히 바꾸는 중에 목록이 바뀌었다고 한 번에 바꾸면 소리가 튄다
         if !on || self.easing != Some(self.turn) {
             if let Ok(e) = self.engine() {
@@ -690,6 +714,41 @@ impl Inner {
         if let Err(e) = std::thread::Builder::new().name("loudness".into()).spawn(work) {
             self.measuring = None;
             eprintln!("소리 크기를 재지 못함: {e}");
+        }
+    }
+    /// 지금 것이 서버의 영상인가 — 재생하면서 잰다
+    fn streamed(&self) -> bool {
+        self.current.and_then(|i| self.list.get(i)).is_some_and(|m| matches!(m.location, Location::Http(_)))
+    }
+    /// 서버의 영상에서 지금까지 들은 크기와 들은 초. 전에 더 오래 들었으면 그때의 것
+    fn listened(&self) -> Option<(Loudness, f64)> {
+        let enough = self.duration.map_or(3.0, |d| (d / 2.0).min(3.0));
+        let now = self.heard.loudness(enough).map(|l| (l, self.heard.seconds()));
+        let before = self.before.and_then(|b| Some((b.loudness, b.heard?)));
+        let (Some(a), Some(b)) = (now, before) else { return now.or(before) };
+        let peak = a.0.peak.max(b.0.peak);
+        let (l, seconds) = if a.1 >= b.1 { a } else { b };
+        Some((Loudness { peak, ..l }, seconds))
+    }
+    fn goal(&self) -> f64 {
+        self.listened().map_or(0.0, |(l, _)| l.gain(self.settings.preferences.loudness_target))
+    }
+    /// 서버의 영상에서 소리를 들을 때마다. 뒤에 무엇이 올지 모르므로 천천히 키우고, 줄일 때는 조금 빠르게 한다
+    fn hear(&mut self, at: f64, lufs: f64, peak: f64) {
+        if !self.streamed() || !self.settings.preferences.matches() {
+            return;
+        }
+        self.heard.add(at, lufs, peak);
+        let past = std::mem::replace(&mut self.gained, Instant::now()).elapsed().as_secs_f64().min(0.5);
+        let mut to = self.goal().clamp(self.gain - 3.0 * past, self.gain + past);
+        if to > 0.0 {
+            to = to.min((-1.0 - peak).max(0.0)); // 키운 소리가 찢어질 참이면 바로 줄인다
+        }
+        if (to - self.gain).abs() > 0.01 {
+            self.gain = to;
+            if let Ok(e) = self.engine() {
+                let _ = e.set_gain(to);
+            }
         }
     }
     /// 이미 잰 것. Some(None) = 잴 수 없는 것
@@ -879,7 +938,12 @@ impl Inner {
             let m = self.list[i].clone();
             // 늘 처음부터 재생하는 엔진이 전에 보던 자리를 지우지 않게
             let at = if self.seeks() { self.position } else { self.remembered() };
-            let measured = Stamp::of(&m).and_then(|file| Some(Measured { file, loudness: self.known(&m, file)?? }));
+            let measured = if self.streamed() {
+                // 조금 들은 것으로는 다음에 처음부터 맞출 만큼 알지 못한다
+                self.listened().zip(self.duration).filter(|((_, s), d)| *s >= (d * 0.8).min(30.0)).map(|((loudness, s), d)| Measured { file: Stamp::lasting(d), loudness, heard: Some(s) })
+            } else {
+                Stamp::of(&m).and_then(|file| Some(Measured { file, loudness: self.known(&m, file)??, heard: None }))
+            };
             self.history.record(&m, at, self.duration, self.subtitle_delay, self.subtitles.last(), measured);
         }
     }
@@ -902,6 +966,9 @@ impl Inner {
         }
         if self.switching {
             return; // 앞 영상의 것 — 새 영상의 자리로 적거나 목록을 넘기면 안 된다
+        }
+        if let Event::Heard { at, lufs, peak } = e {
+            return self.hear(at, lufs, peak);
         }
         if let Event::State(s) = &e {
             self.state = *s;
@@ -943,7 +1010,12 @@ impl Inner {
                     self.lost = None; // 다시 잘 나온다
                 }
             }
-            Event::Duration(d) => self.duration = *d,
+            Event::Duration(d) => {
+                self.duration = *d;
+                if d.is_some_and(|d| self.before.is_some_and(|b| !b.file.lasts(d))) {
+                    self.before = None; // 그 사이 다른 영상이 됐다
+                }
+            }
             Event::State(State::Playing) if !std::mem::replace(&mut self.played, true) => attach = true,
             _ => {}
         }
@@ -1164,10 +1236,10 @@ mod tests {
         assert!(idle(&p));
         p.play(0).unwrap();
         until("재생", &|| p.lock().played);
-        // 소리 고르기를 켜면 그것이 맞춘다
         // 맞출 크기를 바꾸면 다시 재지 않고 바로 따른다. 지나친 값은 줄인다
         let aim = |t| p.set_preferences(Preferences { loudness_target: t, ..p.preferences() }).unwrap().loudness_target;
         assert_eq!([aim(-18.0), aim(-99.0), aim(f64::NAN)], [-18.0, -32.0, -23.0]);
+        // 소리 고르기를 켜면 그것이 맞춘다
         set(true, true);
         set(true, false);
         p.stop().unwrap();
@@ -1187,9 +1259,36 @@ mod tests {
         p.open(vec![a]).unwrap();
         until("다시 재지 않음", &|| gains.lock().unwrap().len() == seen.get() + 20);
         slowly(take(&gains));
-        // 서버의 것은 재지 않는다
-        p.open(vec![Media::parse("http://h/크기-13.mp4").unwrap()]).unwrap();
-        assert!(idle(&p));
+        // 서버의 것은 미리 재지 않고 재생하면서 서서히 맞춘다. 줄이는 것이 키우는 것보다 빠르다
+        let ended = |p: &Player| until("끝나지 않음", &|| p.lock().state == State::Ended);
+        let mut last = vec![];
+        for (name, least, most) in [("크기-13", -6.0, -1.5), ("크기-33", 0.4, 2.0)] {
+            take(&gains);
+            p.open(vec![Media::parse(&format!("http://h/{name}.mp4")).unwrap()]).unwrap();
+            assert!(idle(&p));
+            ended(&p);
+            let v = take(&gains);
+            assert!(v[0] == 0.0 && v.len() > 5 && v.windows(2).all(|w| (w[1] - w[0]).abs() < 1.6 && (w[1] < w[0]) == (most < 0.0)), "서서히 바뀌지 않음: {v:?}");
+            assert!((least..most).contains(v.last().unwrap()), "{v:?}");
+            last = v;
+        }
+        // 바꾸는 중에 목록이 바뀌어도 튀지 않는다
+        p.enqueue(vec![Media::parse("http://h/없는.mp4").unwrap()]).unwrap();
+        assert!(take(&gains).is_empty(), "{last:?}");
+        // 끝까지 들은 것은 다음에 켜도 처음부터 맞는다. 길이가 달라졌으면 버린다
+        p.stop().unwrap();
+        p.save();
+        drop(p);
+        let (p, gains) = start();
+        seen.set(0);
+        let far = Media::parse("http://h/크기-13.mp4").unwrap();
+        p.open(vec![far.clone()]).unwrap();
+        until("재생", &|| p.lock().played);
+        assert!(take(&gains).iter().all(|g| (g + 10.0).abs() < 0.01), "처음부터 맞지 않음");
+        assert!(p.lock().before.is_some());
+        let no = p.lock().engine_no;
+        p.lock().event(no, Event::Duration(Some(50.0)));
+        assert!(p.lock().before.is_none());
     }
 
     /// 여러 언어가 든 자막은 나눠 붙이고 한국어를 켠다. PC 의 영상 옆에 있는 것도, 서버에서 고른 것도

@@ -258,6 +258,9 @@ pub(crate) struct Measured {
     pub file: Stamp,
     #[serde(flatten)]
     pub loudness: Loudness,
+    /// 재생하면서 쟀으면 들은 초
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard: Option<f64>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Stamp {
@@ -265,6 +268,14 @@ pub(crate) struct Stamp {
     changed: u64,
 }
 impl Stamp {
+    /// 서버의 것. 크기를 묻지 않아도 아는 길이로 가린다
+    pub fn lasting(seconds: f64) -> Self {
+        Self { size: 0, changed: (seconds * 1000.0) as u64 }
+    }
+    /// 엔진마다 길이가 조금 다를 수 있다
+    pub fn lasts(&self, seconds: f64) -> bool {
+        self.size == 0 && self.changed.abs_diff((seconds * 1000.0) as u64) < 2000
+    }
     /// 재 볼 수 있는 것은 이 PC 의 파일뿐이다 — 서버의 것은 통째로 내려받아야 한다
     pub fn of(m: &Media) -> Option<Self> {
         let Location::File(p) = &m.location else { return None };

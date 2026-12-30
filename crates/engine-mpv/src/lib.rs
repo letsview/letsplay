@@ -20,6 +20,8 @@ pub(crate) struct Mpv {
     quit: AtomicBool,
     /// 지금 연 것이 실시간인가
     live: AtomicBool,
+    /// 재생하면서 소리 크기를 재나
+    hears: AtomicBool,
     /// mpv 는 다음 영상의 첫 그림이 나올 때까지 앞 영상의 마지막 그림을 준다. 그동안 가린다
     cover: AtomicU8,
     /// mpv 가 아무 스레드에서나 부른다. Mpv 는 Arc 안에 있어 주소가 바뀌지 않는다
@@ -64,7 +66,7 @@ fn c(s: &str) -> Result<CString, PlayError> {
 
 impl Mpv {
     fn new(api: ffi::Api, h: ffi::handle) -> Self {
-        Self { api, h, quit: AtomicBool::new(false), live: AtomicBool::new(false), cover: AtomicU8::new(SHOWN), redraw: Mutex::default(), by_app: AtomicBool::new(false), hardware: AtomicBool::new(true), nvidia: AtomicBool::new(false) }
+        Self { api, h, quit: AtomicBool::new(false), live: AtomicBool::new(false), hears: AtomicBool::new(false), cover: AtomicU8::new(SHOWN), redraw: Mutex::default(), by_app: AtomicBool::new(false), hardware: AtomicBool::new(true), nvidia: AtomicBool::new(false) }
     }
     fn cover(&self, v: u8) {
         self.cover.store(v, Ordering::SeqCst);
@@ -138,6 +140,10 @@ pub struct MpvEngine {
     /// 사용자가 고른 배속. 실시간에는 쓰지 않는다
     speed: f64,
     level: bool,
+    /// 서버의 것이라 미리 재지 못했다
+    remote: bool,
+    /// 지금 쓰는 소리 필터
+    filter: String,
     /// 사용자의 음량(0..1)과 영상마다 다른 소리 크기를 맞추는 dB
     volume: f64,
     gain: f64,
@@ -234,7 +240,7 @@ impl MpvEngine {
         let own_ratio = mpv.get("video-aspect-override").unwrap_or("-1".into());
         let m = mpv.clone();
         let events = std::thread::Builder::new().name("mpv-events".into()).spawn(move || Pump::new(m, sink).run()).map_err(|e| engine(e.to_string()))?;
-        Ok(Self { address: None, speed: 1.0, level: false, volume: 1.0, gain: 0.0, even: false, device: String::new(), channels, ass_override, own_ratio, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
+        Ok(Self { address: None, speed: 1.0, level: false, remote: false, filter: String::new(), volume: 1.0, gain: 0.0, even: false, device: String::new(), channels, ass_override, own_ratio, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
     }
 }
 
@@ -248,12 +254,16 @@ fn ca_file() -> Option<&'static str> {
 
 impl MpvEngine {
     /// 같은 값이면 mpv 가 소리를 다시 여느라 끊기지 않게 그대로 둔다
-    fn level_sound(&self) -> Result<(), PlayError> {
-        let on = self.level && !self.mpv.live.load(Ordering::SeqCst);
-        if self.mpv.get("af").is_some_and(|f| f.is_empty() != on) {
-            return Ok(());
+    fn filter(&mut self) -> Result<(), PlayError> {
+        let level = self.level && !self.mpv.live.load(Ordering::SeqCst);
+        let hears = !level && self.even && self.remote;
+        self.mpv.hears.store(hears, Ordering::SeqCst);
+        let want = if level { format!("lavfi=[{LEVEL_FILTER}]") } else if hears { format!("@m:lavfi=[{HEAR_FILTER}]") } else { String::new() };
+        if self.filter != want {
+            self.mpv.set("af", &want)?;
+            self.filter = want;
         }
-        self.mpv.set("af", &if on { format!("lavfi=[{LEVEL_FILTER}]") } else { String::new() })
+        Ok(())
     }
     /// 크기를 맞출 때는 소리 서버가 아니라 mpv 가 스테레오로 섞는다. 모노는 그대로 낸다 — 스테레오로 바꾸면 3dB 작아진다
     fn mix(&self) -> Result<(), PlayError> {
@@ -356,9 +366,11 @@ impl MediaEngine for MpvEngine {
         self.video.take()
     }
     fn open(&mut self, media: &Media, start: f64) -> Result<(), PlayError> {
+        self.mpv.live.store(media.is_live(), Ordering::SeqCst);
+        self.remote = matches!(media.location, Location::Http(_));
+        self.filter()?;
         let m = &self.mpv;
         m.set("pause", "no")?;
-        m.live.store(media.is_live(), Ordering::SeqCst);
         m.set("speed", &if media.is_live() { "1".into() } else { format!("{:.3}", self.speed) })?;
         if media.is_live() {
             LIVE.iter().try_for_each(|(k, v)| m.set(k, v))?;
@@ -366,7 +378,6 @@ impl MediaEngine for MpvEngine {
         } else {
             self.normal.iter().try_for_each(|(k, v)| m.set(k, v))?;
         }
-        self.level_sound()?;
         self.mix()?;
         self.route()?;
         // 끊긴 것에 다시 붙을 때는 마지막 그림을 그대로 둔다
@@ -432,9 +443,8 @@ impl MediaEngine for MpvEngine {
     fn configure(&mut self, o: &EngineOptions) -> Result<(), PlayError> {
         self.mpv.hardware.store(o.hardware, Ordering::SeqCst);
         self.mpv.choose_decoder()?;
-        self.level = o.level_sound;
-        self.level_sound()?;
-        self.even = o.match_loudness;
+        (self.level, self.even) = (o.level_sound, o.match_loudness);
+        self.filter()?;
         self.device = o.audio_device.clone();
         self.route()?;
         // 바꾸면 소리를 다시 여느라 잠깐 끊긴다. 섞을 것이 없으면 다음에 열 때 한다
@@ -583,6 +593,13 @@ impl Pump {
             }
         }
     }
+    /// 지금 나는 소리의 크기(LUFS)와 지금까지의 최고점(dBFS)
+    fn heard(&self) -> Option<(f64, f64)> {
+        let found: serde_json::Value = serde_json::from_str(&self.mpv.get("af-metadata/m")?).ok()?;
+        let read = |k: &str| found[k].as_str()?.parse::<f64>().ok();
+        let peak = (0..2).filter_map(|i| read(&format!("lavfi.r128.sample_peaks_ch{i}"))).fold(1e-6, f64::max);
+        Some((read("lavfi.r128.M")?, 20.0 * peak.log10()))
+    }
     fn property(&mut self, p: &ffi::event_property) {
         let flag = || p.format == ffi::FORMAT_FLAG && unsafe { *(p.data as *const c_int) } != 0;
         let num = || (p.format == ffi::FORMAT_DOUBLE).then(|| unsafe { *(p.data as *const f64) });
@@ -607,6 +624,9 @@ impl Pump {
                     self.moved |= self.pos >= 0.0;
                     self.pos = t;
                     (self.sink)(Event::Position(t.max(0.0)));
+                    if let Some((lufs, peak)) = self.mpv.hears.load(Ordering::SeqCst).then(|| self.heard()).flatten() {
+                        (self.sink)(Event::Heard { at: t, lufs, peak });
+                    }
                     self.catch_up();
                 }
             }
@@ -917,6 +937,42 @@ mod tests {
             assert_eq!(e.mpv.get("audio-channels").unwrap() == "stereo,mono", match_loudness);
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 크기를 맞출 때 서버의 것은 재생하면서 잰다. 소리는 바꾸지 않는다
+    #[test]
+    fn hears_what_it_plays() {
+        for channels in [1u16, 2] {
+            let mut b = silent_wav(4);
+            for (i, s) in b[44..].chunks_mut(2).enumerate() {
+                s.copy_from_slice(&((((i as u16 / channels) as f64 * std::f64::consts::TAU / 8.0 + 0.4).sin() * 3276.8) as i16).to_le_bytes());
+            }
+            if channels == 2 {
+                b[22..24].copy_from_slice(&2u16.to_le_bytes());
+                b[28..32].copy_from_slice(&32000u32.to_le_bytes());
+                b[32..34].copy_from_slice(&4u16.to_le_bytes());
+            }
+            let far = Media::parse(&simple_server(b.leak())).unwrap();
+            for on in [true, false] {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let tx = std::sync::Mutex::new(tx);
+                let mut e = MpvEngine::with_options(std::sync::Arc::new(move |v| drop(tx.lock().unwrap().send(v))), &[("ao", "null")]).unwrap();
+                e.configure(&EngineOptions { hardware: false, level_sound: false, match_loudness: on, audio_device: String::new(), subtitle: Default::default(), subtitle_by_app: false }).unwrap();
+                e.open(&far, 0.0).unwrap();
+                let mut heard = Heard::default();
+                loop {
+                    match rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
+                        Event::Heard { at, lufs, peak } => heard.add(at, lufs, peak),
+                        Event::State(State::Ended) => break,
+                        Event::Error(e) => panic!("{e}"),
+                        _ => {}
+                    }
+                }
+                let l = heard.loudness(1.0);
+                assert_eq!(l.is_some(), on, "채널 {channels}");
+                assert!(l.is_none_or(|l| (l.lufs + 20.0).abs() < 0.6 && (l.peak + 20.0).abs() < 1.0), "채널 {channels}: {l:?}");
+            }
+        }
     }
 
     /// 작은 소리와 큰 소리의 차이가 줄고, 실시간에는 쓰지 않는다

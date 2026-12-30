@@ -178,6 +178,9 @@ impl Sound {
     pub fn going(&self) -> bool {
         self.go
     }
+    pub fn rate(&self) -> f64 {
+        self.rate
+    }
     pub fn channels(&self) -> usize {
         self.channels
     }

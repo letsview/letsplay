@@ -158,6 +158,10 @@ struct Ctl {
     by_cpu: bool,
     /// 소리를 고르게 한다
     level: bool,
+    /// 영상마다 크기를 맞춘다
+    matches: bool,
+    /// 서버의 것이라 미리 재지 못했다 — 재생하면서 잰다
+    remote: bool,
     /// 고른 소리 장치. 비었으면 기본
     device: String,
     /// 지금 것에 적힌 것
@@ -293,6 +297,7 @@ impl MediaEngine for FfmpegEngine {
     fn open(&mut self, media: &Media, start: f64) -> Result<(), PlayError> {
         self.tell(true, |c| {
             (c.next, c.paused, c.sound, c.live) = (Some((media.clone(), start.max(0.0))), false, -1, media.is_live());
+            c.remote = matches!(media.location, Location::Http(_));
             let mut a = self.s.sound();
             a.speed(if media.is_live() { 1.0 } else { self.speed });
             a.restart(start.max(0.0)); // 앞의 소리는 바로 끊는다
@@ -381,7 +386,7 @@ impl MediaEngine for FfmpegEngine {
     }
     fn configure(&mut self, o: &EngineOptions) -> Result<(), PlayError> {
         self.tell(false, |c| {
-            c.level = o.level_sound;
+            (c.level, c.matches) = (o.level_sound, o.match_loudness);
             let has = |k| c.tracks.iter().any(|t| t.kind == k);
             let card = c.by_cpu == o.hardware && !c.live && has(TrackKind::Video);
             let device = c.device != o.audio_device && c.sound != -2 && has(TrackKind::Audio);
@@ -559,7 +564,7 @@ fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media:
     let r = std::thread::scope(|t| {
         t.spawn(|| read(s, &d, video, audio));
         if audio {
-            t.spawn(|| listen(s, &d, live));
+            t.spawn(|| listen(s, sink, &d, live));
         }
         let r = show(s, sink, &d, live, video, audio);
         let why = {
@@ -706,10 +711,11 @@ fn read(s: &Shared, d: &Decoder, video: bool, audio: bool) {
 }
 
 /// 소리를 풀어 장치로 갈 줄에 넣는다
-fn listen(s: &Shared, d: &Decoder, live: bool) {
+fn listen(s: &Shared, sink: &EventSink, d: &Decoder, live: bool) {
     let filter = CString::new(LEVEL_FILTER).unwrap();
     let mut turn = 0;
     let mut ended = false;
+    let mut ear = None;
     loop {
         let (level, k) = {
             let mut g = s.ctl.lock().unwrap();
@@ -718,7 +724,7 @@ fn listen(s: &Shared, d: &Decoder, live: bool) {
                     return;
                 }
                 if g.turn != turn {
-                    (turn, ended) = (g.turn, false);
+                    (turn, ended, ear) = (g.turn, false, None);
                     if !g.kept {
                         d.flush(true);
                     }
@@ -773,6 +779,15 @@ fn listen(s: &Shared, d: &Decoder, live: bool) {
             let mut a = s.sound();
             let data = unsafe { std::slice::from_raw_parts(p, n as usize * a.channels()) };
             a.push(pts, data, live);
+            let (end, channels, rate) = (a.end(), a.channels(), a.rate());
+            let on = g.matches && g.remote && !level && !live;
+            drop(a);
+            drop(g);
+            if on {
+                ear.get_or_insert_with(|| Ear::new(rate, channels)).hear(data, end, |at, lufs, peak| sink(Event::Heard { at, lufs, peak }));
+            } else {
+                ear = None;
+            }
         }
         if ended {
             let g = s.ctl.lock().unwrap();
@@ -1547,6 +1562,53 @@ mod tests {
         for f in [mute, dir.join("없는.mkv")] {
             assert_eq!(measure(&Media::file(&f), &AtomicI32::new(0)), None);
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 재생하면서 잰 것이 미리 통째로 잰 것과 같다. 크기를 맞출 때 서버의 것만 잰다
+    #[test]
+    fn hears_what_it_plays() {
+        let dir = std::env::temp_dir().join(format!("lp-ff-hear-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 1초마다 크기와 높이가 달라지고, 뒤에는 조용한 데가 있다
+        let f = dir.join("a.mka");
+        make(&f, "-f lavfi -i aevalsrc='(0.05+0.1*mod(floor(t),4))*lt(t,6)*sin(6283*t*(1+mod(floor(t),3)))':s=44100:d=7 -c:a flac");
+        let whole = measure(&Media::file(&f), &AtomicI32::new(0)).unwrap();
+        let body: &'static [u8] = std::fs::read(&f).unwrap().leak();
+        let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let far = Media::parse(&format!("http://{}/a.mka", web.local_addr().unwrap())).unwrap();
+        std::thread::spawn(move || {
+            for mut c in web.incoming().flatten() {
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let _ = c.read(&mut [0; 4096]);
+                    let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                    let _ = c.write_all(body);
+                });
+            }
+        });
+        let on = |match_loudness, level_sound| EngineOptions { hardware: false, level_sound, match_loudness, audio_device: String::new(), subtitle: Default::default(), subtitle_by_app: false };
+        let near = Media::file(&f);
+        let cases = [(&far, on(true, false), true), (&far, on(false, false), false), (&far, on(true, true), false), (&near, on(true, false), false)];
+        std::thread::scope(|t| {
+            for (m, o, hears) in cases {
+                t.spawn(move || {
+                    let mut s = Stage::new();
+                    s.e.configure(&o).unwrap();
+                    s.e.open(m, 0.0).unwrap();
+                    s.wait("끝", |e| *e == Event::State(State::Ended));
+                    let mut heard = Heard::default();
+                    for (_, e) in s.events.lock().unwrap().iter() {
+                        if let Event::Heard { at, lufs, peak } = e {
+                            heard.add(*at, *lufs, *peak);
+                        }
+                    }
+                    let Some(l) = heard.loudness(3.0) else { return assert!(!hears, "재지 않음") };
+                    assert!(hears && heard.seconds() > 6.0, "{} {o:?}", heard.seconds());
+                    assert!((l.lufs - whole.lufs).abs() < 0.5 && (l.peak - whole.peak).abs() < 0.5, "재생하며 {l:?}, 통째로 {whole:?}");
+                });
+            }
+        });
         std::fs::remove_dir_all(dir).unwrap();
     }
 
