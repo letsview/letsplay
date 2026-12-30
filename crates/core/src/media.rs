@@ -108,10 +108,17 @@ impl Media {
 
     /// 여러 언어가 함께 들 수 있는 자막인가 — [`crate::split_sami`]
     pub fn is_sami(&self) -> bool {
-        let sami = |e: &str| ["smi", "sami"].iter().any(|x| x.eq_ignore_ascii_case(e));
+        self.ends_with(&["smi", "sami"])
+    }
+    /// 앞머리를 살펴볼 자막인가 — [`crate::mend_srt`]
+    pub fn is_srt(&self) -> bool {
+        self.ends_with(&["srt"])
+    }
+    fn ends_with(&self, list: &[&str]) -> bool {
+        let known = |e: &str| list.iter().any(|x| x.eq_ignore_ascii_case(e));
         match (&self.origin, &self.location) {
-            (Some(o), _) => o.path.rsplit_once('.').is_some_and(|(_, e)| sami(e)),
-            (_, Location::File(p)) => p.extension().and_then(|e| e.to_str()).is_some_and(sami),
+            (Some(o), _) => o.path.rsplit_once('.').is_some_and(|(_, e)| known(e)),
+            (_, Location::File(p)) => p.extension().and_then(|e| e.to_str()).is_some_and(known),
             _ => false,
         }
     }

@@ -47,11 +47,11 @@ pub trait Source: Send + Sync {
     fn subtitles(&self, o: &Origin) -> Result<Vec<Media>, PlayError>;
 }
 
-/// 자막 하나를 엔진에 넘길 것으로. 여러 언어가 든 것은 언어별로 나누고, 먼저 고를 것부터 준다.
+/// 자막 하나를 엔진에 넘길 것으로. 여러 언어가 든 것은 언어별로 나누고(먼저 고를 것부터), 앞머리가 어긋난 SRT 는 바로잡는다.
 /// 읽지 못하면 그대로 준다 — 까닭은 엔진이 알린다
-fn languages(source: &dyn Source, m: &Media) -> Vec<Media> {
+fn prepared(source: &dyn Source, m: &Media) -> Vec<Media> {
     const MOST: u64 = 8 << 20;
-    if !m.is_sami() {
+    if !m.is_sami() && !m.is_srt() {
         return vec![m.clone()];
     }
     let file = match (&m.origin, &m.location) {
@@ -59,12 +59,14 @@ fn languages(source: &dyn Source, m: &Media) -> Vec<Media> {
         (_, Location::File(p)) if std::fs::metadata(p).is_ok_and(|f| f.is_file() && f.len() <= MOST) => std::fs::read(p).ok(),
         _ => None,
     };
-    let parts = file.map(|f| split_sami(&f)).unwrap_or_default();
-    if parts.is_empty() {
-        return vec![m.clone()];
-    }
-    let of = |p: SamiPart| Media { title: Some(format!("{} · {}", p.language, m.display_name())), ..Media::at(Location::Text(p.text.into())) };
-    parts.into_iter().map(of).collect()
+    let Some(file) = file else { return vec![m.clone()] };
+    let of = |title: String, text: String| Media { title: Some(title), ..Media::at(Location::Text(text.into())) };
+    let parts: Vec<_> = if m.is_srt() {
+        mend_srt(&file).map(|t| of(m.display_name(), t)).into_iter().collect()
+    } else {
+        split_sami(&file).into_iter().map(|p| of(format!("{} · {}", p.language, m.display_name()), p.text)).collect()
+    };
+    if parts.is_empty() { vec![m.clone()] } else { parts }
 }
 
 /// PC 의 영상 옆에 있는 자막. 먼저 고를 것부터
@@ -333,7 +335,7 @@ impl Player {
         }
         let turn = g.turn;
         drop(g); // 서버에서 읽는 동안 막지 않는다
-        let list: Vec<_> = list.into_iter().map(|m| (languages(&*self.source, &m), m)).collect();
+        let list: Vec<_> = list.into_iter().map(|m| (prepared(&*self.source, &m), m)).collect();
         let mut g = self.lock();
         if g.turn != turn {
             return Ok(()); // 그 사이 다른 영상으로 넘어갔다
@@ -727,7 +729,7 @@ impl Inner {
                 same
             });
             for m in &kept {
-                let real = m.origin.as_ref().map_or_else(|| Ok(m.clone()), |o| source.media(o)).map(|m| languages(&*source, &m));
+                let real = m.origin.as_ref().map_or_else(|| Ok(m.clone()), |o| source.media(o)).map(|m| prepared(&*source, &m));
                 let ok = still(&mut |g| {
                     let select = !g.chose;
                     if let Err(e) = real.clone().and_then(|p| g.attach(&p, select)) {
@@ -746,7 +748,7 @@ impl Inner {
                 _ => vec![],
             };
             for m in beside {
-                let parts = languages(&*source, &m);
+                let parts = prepared(&*source, &m);
                 let ok = still(&mut |g| {
                     if g.subtitles.iter().any(|x| same(x, &m)) {
                         return;
@@ -951,7 +953,7 @@ impl Inner {
         if attach && self.engine().is_ok_and(|e| e.capabilities().external_subtitles) {
             let (far, near): (Vec<_>, Vec<_>) = std::mem::take(&mut self.subtitles).into_iter().partition(|m| m.origin.is_some());
             for m in near {
-                let parts = languages(&*self.source, &m);
+                let parts = prepared(&*self.source, &m);
                 match self.attach(&parts, true) {
                     Ok(()) => self.subtitles.push(m),
                     Err(e) => (self.notify)(Update::Engine(Event::Error(e))), // 지웠거나 옮긴 자막은 잊는다
@@ -1416,6 +1418,18 @@ mod tests {
         assert!(!rx.try_iter().any(|u| retry(1)(&u)), "그만뒀는데 다시 연결함");
     }
 
+    #[test]
+    fn hands_over_a_mended_srt() {
+        let p = std::env::temp_dir().join(format!("lp-srt-{}.SRT", std::process::id()));
+        let give = |body: &str| {
+            std::fs::write(&p, body).unwrap();
+            prepared(&Nas, &Media::file(&p)).remove(0)
+        };
+        assert_eq!(give("1\n00:00:01,0 --> 00:00:02,0\n가\n"), Media::file(&p), "멀쩡한 것은 파일 그대로");
+        let m = give("00:00:01,0 --> 00:00:02,0\n가\n");
+        assert!(matches!(&m.location, Location::Text(t) if t.starts_with("1\n00:")) && m.display_name() == Media::file(&p).display_name());
+        std::fs::remove_file(&p).unwrap();
+    }
     #[test]
     fn attaches_and_remembers_subtitles() {
         let paths = temp_paths("subs");

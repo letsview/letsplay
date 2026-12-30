@@ -111,6 +111,10 @@ pub fn conformance(make: impl Fn(EventSink) -> Box<dyn MediaEngine>, good: &Medi
     assert_eq!(e.add_subtitle(&Media::file(&srt), true).is_ok(), caps.external_subtitles);
     if caps.external_subtitles {
         log.wait("붙인 자막", |e| matches!(e, Event::Tracks(t) if t.iter().any(|t| t.kind == TrackKind::Subtitle && t.selected && t.title.as_deref() == Some("자막.srt"))));
+        // 앞머리를 바로잡은 자막은 글로 넘어온다
+        let mended = crate::mend_srt("00:00:00,000 --> 00:00:09,000\n글자\n".as_bytes()).unwrap();
+        e.add_subtitle(&Media { title: Some("고친.srt".into()), ..Media::at(Location::Text(mended.into())) }, true).unwrap();
+        log.wait("고친 자막", |e| matches!(e, Event::Tracks(t) if t.iter().any(|t| t.kind == TrackKind::Subtitle && t.selected && t.title.as_deref() == Some("고친.srt"))));
         assert_eq!(e.add_subtitle(&Media::file(dir.join("없는.srt")), true).unwrap_err().kind, ErrorKind::Subtitle);
     }
     let _ = std::fs::remove_dir_all(dir);
