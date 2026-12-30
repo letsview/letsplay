@@ -637,7 +637,7 @@ impl Inner {
             _ => return,
         };
         let now = self.current.filter(|_| on).and_then(|i| self.list.get(i)).cloned();
-        let gain = now.as_ref().and_then(|m| self.known(m, Stamp::of(m)?)?).map_or(0.0, |l| l.gain());
+        let gain = now.as_ref().and_then(|m| self.known(m, Stamp::of(m)?)?).map_or(0.0, |l| l.gain(self.settings.preferences.loudness_target));
         // 천천히 바꾸는 중에 목록이 바뀌었다고 한 번에 바꾸면 소리가 튄다
         if !on || self.easing != Some(self.turn) {
             if let Ok(e) = self.engine() {
@@ -667,7 +667,7 @@ impl Inner {
             g.loudness.push((path, file, found));
             // 듣고 있던 것이면 1초에 걸쳐 바꾼다
             let turn = g.turn;
-            let gain = found.map_or(0.0, |l| l.gain());
+            let gain = found.map_or(0.0, |l| l.gain(g.settings.preferences.loudness_target));
             if gain != 0.0 && g.current.is_some_and(|i| g.list[i].location == m.location) {
                 g.easing = Some(turn);
                 for n in 1..20 {
@@ -1165,10 +1165,13 @@ mod tests {
         p.play(0).unwrap();
         until("재생", &|| p.lock().played);
         // 소리 고르기를 켜면 그것이 맞춘다
+        // 맞출 크기를 바꾸면 다시 재지 않고 바로 따른다. 지나친 값은 줄인다
+        let aim = |t| p.set_preferences(Preferences { loudness_target: t, ..p.preferences() }).unwrap().loudness_target;
+        assert_eq!([aim(-18.0), aim(-99.0), aim(f64::NAN)], [-18.0, -32.0, -23.0]);
         set(true, true);
         set(true, false);
         p.stop().unwrap();
-        assert_eq!(take(&gains), [0.0, -10.0, 0.0, -10.0, 0.0]);
+        assert_eq!(take(&gains), [0.0, -10.0, -5.0, -19.0, -10.0, 0.0, -10.0, 0.0]);
         p.save();
         drop(p);
 

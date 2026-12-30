@@ -76,6 +76,8 @@ pub struct Preferences {
     pub level_sound: bool,
     /// 영상마다 다른 소리 크기를 맞춘다. level_sound 를 켜면 그것이 맞추므로 쓰지 않는다
     pub match_loudness: bool,
+    /// 그때 맞출 크기(LUFS)
+    pub loudness_target: f64,
     /// 소리 장치의 이름표. 비었으면 시스템의 기본
     pub audio_device: String,
     pub subtitle_scale: f64,
@@ -107,6 +109,7 @@ impl Default for Preferences {
             hardware: true,
             level_sound: false,
             match_loudness: false,
+            loudness_target: Loudness::STANDARD,
             audio_device: String::new(),
             subtitle_scale: s.scale,
             subtitle_font: s.font,
@@ -129,6 +132,7 @@ impl Preferences {
         let d = Self::default();
         let ok = |v: &mut f64, lo: f64, hi: f64, d: f64| *v = if v.is_finite() { v.clamp(lo, hi) } else { d };
         ok(&mut self.skip_seconds, 1.0, 600.0, d.skip_seconds);
+        ok(&mut self.loudness_target, -32.0, -14.0, d.loudness_target);
         ok(&mut self.subtitle_scale, 0.5, 3.0, d.subtitle_scale);
         ok(&mut self.subtitle_outline, 0.0, 10.0, d.subtitle_outline);
         ok(&mut self.subtitle_background, 0.0, 1.0, d.subtitle_background);

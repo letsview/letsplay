@@ -135,13 +135,13 @@ pub struct Loudness {
 }
 impl Loudness {
     /// 방송의 기준(EBU R128). 이보다 높이면 강약이 큰 영화를 거기까지 키우지 못해 서로 달라진다
-    const TARGET: f64 = -23.0;
-    /// 이만큼 바꾸면 다른 영상과 같은 크기가 된다(dB). 가장 큰 순간이 찢어지지 않을 만큼까지만이다
-    pub fn gain(&self) -> f64 {
+    pub const STANDARD: f64 = -23.0;
+    /// 이만큼 바꾸면 `target`(LUFS)에 맞춘 다른 영상과 같은 크기가 된다(dB). 가장 큰 순간이 찢어지지 않을 만큼까지만이다
+    pub fn gain(&self, target: f64) -> f64 {
         if !self.lufs.is_finite() || !self.peak.is_finite() || self.lufs < -60.0 {
             return 0.0; // 거의 소리가 없는 것
         }
-        (Self::TARGET - self.lufs).min(-1.0 - self.peak).clamp(-30.0, 20.0)
+        (target - self.lufs).min(-1.0 - self.peak).clamp(-30.0, 20.0)
     }
 }
 
@@ -266,10 +266,12 @@ mod tests {
 
     #[test]
     fn gain_never_clips() {
-        let gain = |lufs, peak| Loudness { lufs, peak }.gain();
+        let gain = |lufs, peak| Loudness { lufs, peak }.gain(Loudness::STANDARD);
         assert_eq!([gain(-13.0, 0.0), gain(-33.0, -20.0), gain(-23.0, -5.0)], [-10.0, 10.0, 0.0]);
         assert_eq!(gain(-30.0, -4.0), 3.0); // 큰 순간이 있으면 거기까지만
         assert_eq!(gain(-24.0, 2.0), -3.0); // 5.1채널을 섞으면 넘칠 수 있다
         assert_eq!([gain(-70.0, -70.0), gain(f64::NEG_INFINITY, -80.0), gain(-55.0, -50.0)], [0.0, 0.0, 20.0]);
+        let to = |target| Loudness { lufs: -27.0, peak: -8.0 }.gain(target);
+        assert_eq!([to(-32.0), to(-23.0), to(-14.0)], [-5.0, 4.0, 7.0]);
     }
 }

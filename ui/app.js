@@ -508,6 +508,7 @@ function fill() {
     if (el.options && !el.options.some((o) => o.value === String(v))) el.options = [...el.options, { value: String(v), label: k === "skip_seconds" ? tr("{0}초", v) : k === "subtitle_background" ? `${v * 100}%` : k === "audio_device" ? tr("연결되지 않은 장치") : v }];
     el.value = v;
   }
+  $("set-target").hidden = !caps.match_loudness || !prefs.match_loudness || prefs.level_sound; // 쓰일 때만
   sample();
   shortcuts();
 }
@@ -541,6 +542,7 @@ function upright() {
 }
 addEventListener("resize", upright);
 field("subtitle_scale").words = (v) => `${Math.round(v * 100)}%`;
+field("loudness_target").words = (v) => `${v} LUFS`;
 field("subtitle_outline").words = (v) => v ? String(v) : tr("없음");
 for (const k of ["subtitle_scale", "subtitle_outline"]) field(k).addEventListener("slide", sample);
 /// 지금 엔진이 못 하는 것은 설정에서도 감춘다
