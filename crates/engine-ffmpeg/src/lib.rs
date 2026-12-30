@@ -24,6 +24,7 @@ extern "C" {
     fn lpff_format(s: *mut c_void) -> *mut c_void;
     fn lpff_start(s: *mut c_void) -> f64;
     fn lpff_track(s: *mut c_void, i: c_int, title: *mut *const c_char, lang: *mut *const c_char, codec: *mut *const c_char, used: *mut c_int, first: *mut c_int) -> c_int;
+    fn lpff_details(s: *mut c_void, say: extern "C" fn(*mut c_void, c_int, *const c_char, *const c_char), to: *mut c_void);
     fn lpff_packet_free(k: *mut c_void);
     fn lpff_seekable(s: *mut c_void) -> c_int;
     fn lpff_seek(s: *mut c_void, t: f64) -> c_int;
@@ -159,6 +160,8 @@ struct Ctl {
     level: bool,
     /// 고른 소리 장치. 비었으면 기본
     device: String,
+    /// 지금 것에 적힌 것
+    details: Option<MediaDetails>,
 }
 impl Ctl {
     fn queue(&mut self, audio: bool) -> &mut VecDeque<Packet> {
@@ -392,6 +395,9 @@ impl MediaEngine for FfmpegEngine {
         self.subs(|s| s.configure(&o.subtitle, o.subtitle_by_app));
         Ok(())
     }
+    fn details(&self) -> Option<MediaDetails> {
+        self.s.ctl.lock().unwrap().details.clone()
+    }
     fn audio_devices(&self) -> Vec<AudioDevice> {
         self.out.as_ref().map_or(vec![], |o| o.devices())
     }
@@ -479,6 +485,7 @@ fn work(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>) {
             }
             (g.frame, g.overlay) = (None, None);
             g.tracks.clear();
+            g.details = None;
             g.restart(0.0);
             g.next.is_some()
         };
@@ -514,6 +521,9 @@ fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media:
         }
     }
 
+    let mut details = MediaDetails::default();
+    unsafe { lpff_details(d.0, note, (&raw mut details).cast()) };
+    s.ctl.lock().unwrap().details = Some(details);
     let tracks = tracks(s, &d);
 
     // 장치를 열지 못하면 소리는 풀지도 않는다
@@ -573,6 +583,34 @@ fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media:
 }
 
 /// 든 것을 훑는다. 자막은 바로 준비하고, 고른 것이 없으면 파일이 권하는 것(없으면 첫째)을 고른다
+/// lpff_details 가 알리는 것을 받아 적는다
+extern "C" fn note(to: *mut c_void, i: c_int, key: *const c_char, value: *const c_char) {
+    let text = |p| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+    let (d, key, v) = (unsafe { &mut *to.cast::<MediaDetails>() }, text(key), text(value));
+    if let Some(k) = key.strip_prefix('#') {
+        d.tags.insert(k.to_lowercase(), v);
+        return;
+    }
+    let kind = if key == "video" { TrackKind::Video } else { TrackKind::Audio };
+    match (key.as_str(), d.tracks.last_mut()) {
+        ("format", _) => d.format = Some(v),
+        ("bytes", _) => d.bytes = v.parse().ok(),
+        ("bitrate", _) if i < 0 => d.bitrate = v.parse().ok(),
+        ("video" | "audio", _) => d.tracks.push(TrackDetails { codec: Some(v), ..TrackDetails::new(kind, i as i64 + 1) }),
+        (_, None) => {}
+        ("profile", Some(t)) => t.profile = Some(v),
+        ("bitrate", Some(t)) => t.bitrate = v.parse().ok(),
+        ("width", Some(t)) => t.width = v.parse().ok(),
+        ("height", Some(t)) => t.height = v.parse().ok(),
+        ("fps", Some(t)) => t.fps = v.parse().ok(),
+        ("depth", Some(t)) => t.depth = v.parse().ok(),
+        ("hdr", Some(t)) => t.hdr = Some(v),
+        ("rate", Some(t)) => t.rate = v.parse().ok(),
+        ("channels", Some(t)) => t.channels = Some(v),
+        _ => {}
+    }
+}
+
 fn tracks(s: &Shared, d: &Decoder) -> Vec<Track> {
     let text = |p: *const c_char| (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
     let (mut out, mut best) = (vec![], None::<(bool, i64)>);
@@ -1551,7 +1589,7 @@ mod tests {
         srt("밖.srt", "밖");
         let (clip, d) = (dir.join("t.mkv"), dir.display());
         // 소리: 첫째는 조용하고 둘째는 삐. 자막: 영어가 앞이지만 한국어를 권한다
-        make(&clip, &format!("-f lavfi -i color=s=320x180:r=25:d=5 -f lavfi -i anullsrc=d=5 -f lavfi -i sine=1000:d=5 -i {d}/e.srt -i {d}/k.srt -map 0 -map 1 -map 2 -map 3 -map 4 -c:v mpeg4 -c:a pcm_s16le -c:s srt -metadata:s:s:0 language=eng -metadata:s:s:1 language=kor -metadata:s:s:1 title=한글 -disposition:s:0 0 -disposition:s:1 default"));
+        make(&clip, &format!("-f lavfi -i color=s=320x180:r=25:d=5 -f lavfi -i anullsrc=d=5 -f lavfi -i sine=1000:d=5 -i {d}/e.srt -i {d}/k.srt -map 0 -map 1 -map 2 -map 3 -map 4 -c:v mpeg4 -c:a pcm_s16le -c:s srt -metadata:s:s:0 language=eng -metadata:s:s:1 language=kor -metadata:s:s:1 title=한글 -metadata TITLE=제목하나 -disposition:s:0 0 -disposition:s:1 default"));
         let mut s = Stage::new();
         let screen = |s: &Stage| Frames(s.e.s.clone()).viewport(640, 360);
         let shown = |s: &Stage| Frames(s.e.s.clone()).overlay().is_some();
@@ -1564,6 +1602,12 @@ mod tests {
         let (a2, en, ko) = (of(TrackKind::Audio, 1), of(TrackKind::Subtitle, 0), of(TrackKind::Subtitle, 1));
         assert!(of(TrackKind::Audio, 0).selected && !a2.selected && !en.selected && ko.selected && ko.title.as_deref() == Some("한글") && en.language.as_deref() == Some("eng"), "{list:?}");
         assert!(s.speaker.0.lock().unwrap().iter().all(|x| x.1 == 0.0));
+        let d = s.e.details().unwrap();
+        let (v, a) = (&d.tracks[0], &d.tracks[2]);
+        assert_eq!((d.format.as_deref(), d.bytes, d.tracks.len()), (Some("matroska,webm"), Some(std::fs::metadata(&clip).unwrap().len()), 3));
+        assert!(d.tags["title"] == "제목하나" && d.bitrate.is_some(), "{d:?}");
+        assert_eq!((v.kind, v.codec.as_deref(), v.width, v.height, v.fps, v.depth, &v.hdr), (TrackKind::Video, Some("mpeg4"), Some(320), Some(180), Some(25.0), Some(8), &None));
+        assert_eq!((a.id, a.codec.as_deref(), a.rate, a.channels.as_deref()), (a2.id, Some("pcm_s16le"), Some(44100), Some("mono")));
 
         // 멈춘 채로 바꿔도 바로 보인다
         s.e.set_paused(true).unwrap();

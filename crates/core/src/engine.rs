@@ -51,6 +51,10 @@ pub trait MediaEngine: Send {
     fn audio_devices(&self) -> Vec<crate::AudioDevice> {
         vec![]
     }
+    /// 재생 중인 것의 자세한 정보. 아직 열지 못했으면 None
+    fn details(&self) -> Option<MediaDetails> {
+        None
+    }
     /// 자막을 화면 아래에서 이만큼(화면 높이의 0..0.5) 띄운다. 조작 화면이 자막을 가릴 때 쓴다. 자막이 없는 엔진은 무시한다
     fn set_subtitle_inset(&mut self, _fraction: f64) -> Result<(), PlayError> {
         Ok(())
@@ -208,6 +212,44 @@ pub struct Track {
     pub language: Option<String>,
     pub codec: Option<String>,
     pub selected: bool,
+}
+
+/// 파일에 적힌 것. 모르는 것은 비운다. 자막은 [`Track`] 으로 충분하다
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct MediaDetails {
+    /// FFmpeg 이 부르는 형식 이름. "matroska,webm"
+    pub format: Option<String>,
+    pub bytes: Option<u64>,
+    /// 초당 비트
+    pub bitrate: Option<u64>,
+    /// 제목·만든이 같은 꼬리표. 이름은 소문자
+    pub tags: std::collections::BTreeMap<String, String>,
+    /// 영상과 소리
+    pub tracks: Vec<TrackDetails>,
+}
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct TrackDetails {
+    pub kind: TrackKind,
+    /// [`Track::id`]
+    pub id: i64,
+    pub codec: Option<String>,
+    pub profile: Option<String>,
+    pub bitrate: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub fps: Option<f64>,
+    /// 색 하나의 비트 수
+    pub depth: Option<u32>,
+    /// "PQ"(HDR10)나 "HLG". None = HDR 아님
+    pub hdr: Option<String>,
+    pub rate: Option<u32>,
+    /// "stereo", "5.1(side)"
+    pub channels: Option<String>,
+}
+impl TrackDetails {
+    pub fn new(kind: TrackKind, id: i64) -> Self {
+        Self { kind, id, codec: None, profile: None, bitrate: None, width: None, height: None, fps: None, depth: None, hdr: None, rate: None, channels: None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

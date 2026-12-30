@@ -143,6 +143,46 @@ async function subtitles(folder) {
     say(entries.some((e) => !e.folder) ? "" : "이 폴더에는 자막이 없습니다");
   });
 }
+// ── 미디어 정보
+let card = null; // 풀고 있는 그래픽 카드
+const FORMATS = { matroska: "Matroska (MKV·WebM)", mkv: "Matroska (MKV·WebM)", mov: "MP4·MOV", mpegts: "MPEG-TS", mpeg: "MPEG-PS", asf: "ASF (WMV)", flv: "FLV", rtsp: "RTSP", hls: "HLS" };
+const CODECS = { h264: "H.264 (AVC)", hevc: "H.265 (HEVC)", av1: "AV1", vp9: "VP9", vp8: "VP8", mpeg4: "MPEG-4", mpeg2video: "MPEG-2", aac: "AAC", ac3: "Dolby Digital (AC-3)", eac3: "Dolby Digital Plus (E-AC-3)", truehd: "Dolby TrueHD", dts: "DTS", opus: "Opus", vorbis: "Vorbis", flac: "FLAC", mp3: "MP3" };
+const TAGS = [["title", "제목"], ["artist", "만든이"], ["album", "앨범"], ["show", "프로그램"], ["genre", "장르"], ["date", "날짜"], ["creation_time", "만든 때"], ["comment", "설명"], ["description", "설명"], ["copyright", "저작권"], ["encoder", "만든 프로그램"]];
+const speedOf = (b) => !b ? null : b >= 1e6 ? `${(b / 1e6).toFixed(1)} Mbps` : `${Math.round(b / 1e3)} kbps`;
+async function facts() {
+  const d = await call("media_details");
+  if (state === "idle") return;
+  if (!d) return note1("아직 정보를 읽지 못했습니다");
+  const part = (name, rows) => (rows = rows.filter(([, v]) => v), rows.length ? [h("section", {}, h("h3", {}, name), ...rows.flat().map((x) => h("span", {}, String(x))))] : []);
+  const codec = (t) => [CODECS[t.codec] ?? t.codec?.toUpperCase(), t.profile].filter(Boolean).join(" · ");
+  const shape = { mono: "모노", stereo: "스테레오" }, form = d.format?.split(",")[0];
+  const of = (kind) => d.tracks.filter((t) => t.kind === kind), all = (kind) => of(kind).map((t, i, l) => {
+    const mine = own[kind]?.find((x) => x.id === t.id), more = l.length > 1;
+    return part(`${kind === "video" ? "영상" : "소리"}${more ? ` ${i + 1}` : ""}${more && mine?.selected ? " (재생 중)" : ""}`, [
+      ["이름", mine && [mine.title, mine.language].filter(Boolean).join(" · ")],
+      ["코덱", codec(t)],
+      ["해상도", t.width && t.height && `${t.width}×${t.height}`],
+      ["프레임", t.fps && `초당 ${Number(t.fps.toFixed(3))}장`],
+      ["색", t.depth && `${t.depth}비트${t.hdr ? ` · HDR (${t.hdr})` : ""}`],
+      ["채널", shape[t.channels] ?? t.channels],
+      ["샘플 레이트", t.rate && `${t.rate / 1000} kHz`],
+      ["비트레이트", speedOf(t.bitrate)],
+      ["디코딩", kind === "video" && !more && (card ? `그래픽 카드 (${card})` : "CPU")],
+    ]);
+  });
+  const said = new Set([d.name]);
+  $("facts").lastElementChild.replaceChildren(...[
+    part("파일", [
+      ["이름", d.name], ["위치", d.place !== d.name && d.place], ["형식", form && (FORMATS[form] ?? form.toUpperCase())], ["크기", d.bytes && size(d.bytes)],
+      ["길이", dur && clock(dur)], ["비트레이트", speedOf(d.bitrate ?? (d.bytes && dur ? (d.bytes * 8) / dur : null))],
+    ]),
+    part("내용", TAGS.map(([k, name]) => [name, d.tags[k]?.trim().slice(0, 500)]).filter(([, v]) => v && !said.has(v) && said.add(v))),
+    ...all("video"), ...all("audio"),
+    part("자막", own.subtitle.map((t, i) => [`${i + 1}${t.selected ? " (고름)" : ""}`, [called(t), t.codec?.toUpperCase()].filter(Boolean).join(" · ")])),
+  ].flat());
+  if (dialog() !== $("facts")) $("facts").open();
+  show();
+}
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2], pace = (v) => v === 1 ? "보통" : `${v}배`;
 const speedPage = () => ({ title: "재생 속도", items: SPEEDS.map((v) => ({ label: pace(v), checked: v === speed, press: () => { speed = v; call("player_speed", { speed: v }); } })) });
 /// 화면 비율. 앱을 끌 때까지 남는다
@@ -165,6 +205,7 @@ const options = () => ({ items: [
   caps.speed && dur && { icon: "speed", label: "재생 속도", value: pace(speed), page: speedPage },
   caps.fit && seen && { icon: "fit", label: "화면 비율", value: FITS[fit][0], page: fitPage },
   caps.delay && (has("subtitle") || has("audio")) && { icon: "sync", label: "자막·소리 싱크", value: delay.subtitle || delay.audio ? "맞춤" : "그대로", page: syncPage },
+  state !== "idle" && { icon: "info", label: "미디어 정보", key: "I", press: () => { $("options").close(); facts(); } },
 ].filter(Boolean) });
 /// 오른쪽 버튼 메뉴
 const quick = () => {
@@ -324,7 +365,8 @@ const on = {
     show(); // 재생을 시작하면 숨기는 시계도 다시 돈다
     if (v === "opening" || v === "idle") on.subtitle("");
     if (v === "opening") { seen = false; pos = 0; dur = null; $("info").textContent = ""; tracks([]); }
-    if (v === "idle") { recent(); $("title").textContent = "LetsPlay"; host.title("LetsPlay"); $("list").hidden = true; $("options").close(); $("sub-dlg").close(); }
+    if (v === "idle") { recent(); $("title").textContent = "LetsPlay"; host.title("LetsPlay"); $("list").hidden = true; $("options").close(); $("sub-dlg").close(); $("facts").close(); }
+    if (v === "playing" && dialog() === $("facts")) facts(); // 다음 영상으로 넘어갔다
     $("options").refresh();
   },
   position(v) { pos = v; },
@@ -333,7 +375,7 @@ const on = {
   tracks,
   playlist,
   retry,
-  video(v) { seen = true; $("info").textContent = `${v.width}×${v.height}${v.hardware ? ` · ${v.hardware}` : ""}`; },
+  video(v) { seen = true; card = v.hardware; $("info").textContent = `${v.width}×${v.height}${v.hardware ? ` · ${v.hardware}` : ""}`; },
   error(e) { toast(why(e)); },
 };
 
@@ -570,7 +612,7 @@ addEventListener("keydown", (e) => {
   if (e.key === ",") return settings();
   if (e.key === "Escape" && state === "idle" && net) return back();
   if (dialog() || state === "idle" || e.ctrlKey || e.altKey || e.metaKey) return;
-  const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - prefs.skip_seconds), ArrowRight: () => seekTo(pos + prefs.skip_seconds), ArrowUp: () => volume($("vol").value + 5, true), ArrowDown: () => volume($("vol").value - 5, true), f: full, F: full, ㄹ: full, m: mute, M: mute, ㅡ: mute, a: () => reshape(fit + 1), A: () => keys.a(), ㅁ: () => keys.a(), c: captions, C: captions, ㅊ: captions, PageUp: () => step(-1), PageDown: () => step(1), z: () => shift("subtitle", delay.subtitle - 0.1), x: () => shift("subtitle", delay.subtitle + 0.1), ㅋ: () => keys.z(), ㅌ: () => keys.x(), Z: () => keys.z(), X: () => keys.x(), l: panel, L: panel, ㅣ: panel, Escape: () => whole() && turn(() => host.fullscreen(false)) };
+  const keys = { " ": toggle, ArrowLeft: () => seekTo(pos - prefs.skip_seconds), ArrowRight: () => seekTo(pos + prefs.skip_seconds), ArrowUp: () => volume($("vol").value + 5, true), ArrowDown: () => volume($("vol").value - 5, true), f: full, F: full, ㄹ: full, m: mute, M: mute, ㅡ: mute, a: () => reshape(fit + 1), A: () => keys.a(), ㅁ: () => keys.a(), c: captions, C: captions, ㅊ: captions, PageUp: () => step(-1), PageDown: () => step(1), z: () => shift("subtitle", delay.subtitle - 0.1), x: () => shift("subtitle", delay.subtitle + 0.1), ㅋ: () => keys.z(), ㅌ: () => keys.x(), Z: () => keys.z(), X: () => keys.x(), l: panel, L: panel, ㅣ: panel, i: facts, I: facts, ㅑ: facts, Escape: () => whole() && turn(() => host.fullscreen(false)) };
   if (keys[e.key]) { e.preventDefault(); show(); keys[e.key](); }
 });
 /// 처음 보일 것이 다 놓이면 화면을 연다. 늦어지면 기다리지 않는다

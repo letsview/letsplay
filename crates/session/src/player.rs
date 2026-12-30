@@ -6,6 +6,15 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+/// "미디어 정보" 창에 보일 것
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Details {
+    pub name: String,
+    pub place: String,
+    #[serde(flatten)]
+    pub media: MediaDetails,
+}
+
 /// 화면에 보내는 알림
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(untagged)]
@@ -452,6 +461,12 @@ impl Player {
         }
         g.match_loudness();
         Ok(p)
+    }
+    /// 재생 중인 것의 이름과 자리, 파일에 적힌 것. 튼 것이 없거나 아직 열지 못했으면 None
+    pub fn details(&self) -> Option<Details> {
+        let mut g = self.lock();
+        let m = g.list.get(g.current?)?.clone();
+        Some(Details { name: m.display_name(), place: m.place(), media: g.engine().ok()?.details()? })
     }
     /// 지금 엔진으로 고를 수 있는 소리 장치. 고르는 것은 [`Preferences::audio_device`]
     pub fn audio_devices(&self) -> Vec<AudioDevice> {

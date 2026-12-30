@@ -188,6 +188,64 @@ fail:
     return r;
 }
 
+// 파일에 적힌 것을 하나씩 알린다. i 는 스트림 번호, 파일 전체의 것은 -1. 꼬리표의 이름은 앞에 '#' 이 붙는다
+typedef void (*LpSay)(void *to, int i, const char *key, const char *value);
+static void say_number(LpSay say, void *to, int i, const char *key, double v) {
+    char b[32];
+    if (!(v > 0)) return;
+    snprintf(b, sizeof b, v == floor(v) ? "%.0f" : "%.3f", v);
+    say(to, i, key, b);
+}
+static void say_tags(LpSay say, void *to, const AVDictionary *d) {
+    for (AVDictionaryEntry *e = NULL; (e = av_dict_get(d, "", e, AV_DICT_IGNORE_SUFFIX));) {
+        char k[64];
+        snprintf(k, sizeof k, "#%s", e->key);
+        say(to, -1, k, e->value);
+    }
+}
+void lpff_details(LpFf *s, LpSay say, void *to) {
+    say(to, -1, "format", s->f->iformat->name);
+    if (s->f->pb) say_number(say, to, -1, "bytes", (double)avio_size(s->f->pb));
+    say_number(say, to, -1, "bitrate", (double)s->f->bit_rate);
+    say_tags(say, to, s->f->metadata);
+    for (int i = 0; i < (int)s->f->nb_streams; i++) {
+        AVStream *st = s->f->streams[i];
+        AVCodecParameters *p = st->codecpar;
+        int video = p->codec_type == AVMEDIA_TYPE_VIDEO;
+        if ((!video && p->codec_type != AVMEDIA_TYPE_AUDIO) || st->disposition & AV_DISPOSITION_ATTACHED_PIC) continue;
+        if (!strcmp(s->f->iformat->name, "ogg")) say_tags(say, to, st->metadata); // Ogg 는 꼬리표를 스트림에 적는다
+        say(to, i, video ? "video" : "audio", avcodec_get_name(p->codec_id));
+        const char *profile = avcodec_profile_name(p->codec_id, p->profile);
+        if (profile) say(to, i, "profile", profile);
+        AVDictionaryEntry *bps = av_dict_get(st->metadata, "BPS", NULL, 0); // MKV 는 여기에 적기도 한다
+        say_number(say, to, i, "bitrate", p->bit_rate > 0 ? (double)p->bit_rate : bps ? atof(bps->value) : 0);
+        if (video) {
+            const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(p->format);
+            say_number(say, to, i, "width", p->width);
+            say_number(say, to, i, "height", p->height);
+            say_number(say, to, i, "fps", st->avg_frame_rate.den ? av_q2d(st->avg_frame_rate) : 0);
+            if (d) say_number(say, to, i, "depth", d->comp[0].depth);
+            if (p->color_trc == AVCOL_TRC_SMPTE2084) say(to, i, "hdr", "PQ");
+            if (p->color_trc == AVCOL_TRC_ARIB_STD_B67) say(to, i, "hdr", "HLG");
+            continue;
+        }
+        char l[128] = "";
+        say_number(say, to, i, "rate", p->sample_rate);
+#if NEW_LAYOUT
+        AVChannelLayout from = p->ch_layout, known = {0};
+        if (from.order == AV_CHANNEL_ORDER_UNSPEC) {
+            av_channel_layout_default(&known, from.nb_channels);
+            from = known;
+        }
+        if (from.nb_channels > 0) av_channel_layout_describe(&from, l, sizeof l);
+        av_channel_layout_uninit(&known);
+#else
+        if (p->channels > 0) av_get_channel_layout_string(l, sizeof l, p->channels, p->channel_layout ? p->channel_layout : (uint64_t)av_get_default_channel_layout(p->channels));
+#endif
+        if (*l) say(to, i, "channels", l);
+    }
+}
+
 double lpff_duration(LpFf *s) { return s->f->duration == AV_NOPTS_VALUE ? -1 : s->f->duration / (double)AV_TIME_BASE; }
 
 int lpff_has(LpFf *s, int audio) { return (audio ? s->a.i : s->v.i) >= 0; }

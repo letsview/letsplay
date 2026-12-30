@@ -454,6 +454,19 @@ impl MediaEngine for MpvEngine {
         m.by_app.store(o.subtitle_by_app, Ordering::SeqCst);
         m.show_subtitles()
     }
+    fn details(&self) -> Option<MediaDetails> {
+        let get = |k: &str| self.mpv.get(k).filter(|v| !v.is_empty());
+        let mut d = parse_details(&get("track-list")?, &get("metadata").unwrap_or_default());
+        d.format = Some(get("file-format")?);
+        d.bytes = get("file-size").and_then(|v| v.parse().ok());
+        let id = get("vid").and_then(|v| v.parse::<i64>().ok());
+        if let Some(t) = d.tracks.iter_mut().find(|t| t.kind == TrackKind::Video && Some(t.id) == id) {
+            // 그래픽 카드로 풀면 앞의 것은 카드의 이름이다
+            t.depth = get("video-params/hw-pixelformat").or_else(|| get("video-params/pixelformat")).map(|f| depth(&f));
+            t.hdr = get("video-params/gamma").filter(|g| g == "pq" || g == "hlg").map(|g| g.to_uppercase());
+        }
+        Some(d)
+    }
     fn audio_devices(&self) -> Vec<AudioDevice> {
         self.devices().into_iter().map(|d| d.1).collect()
     }
@@ -645,6 +658,43 @@ impl Pump {
     }
 }
 
+/// 그림 형식의 이름에서 색 하나의 비트 수. "yuv420p10", "p010"
+fn depth(format: &str) -> u32 {
+    [16, 14, 12, 10, 9].into_iter().find(|n| [format!("p{n}"), format!("p{n:03}")].iter().any(|k| format.contains(k))).unwrap_or(8)
+}
+
+fn parse_details(tracks: &str, tags: &str) -> MediaDetails {
+    let all: Vec<serde_json::Value> = serde_json::from_str(tracks).unwrap_or_default();
+    let tags: std::collections::BTreeMap<String, String> = serde_json::from_str(tags).unwrap_or_default();
+    let tracks = all.iter().filter(|t| t["albumart"] != true).filter_map(|t| {
+        let kind = match t["type"].as_str()? {
+            "video" => TrackKind::Video,
+            "audio" => TrackKind::Audio,
+            _ => return None,
+        };
+        let s = |k: &str| t[k].as_str().map(String::from);
+        let n = |k: &str| t[k].as_f64().filter(|v| *v > 0.0);
+        Some(TrackDetails {
+            codec: s("codec"),
+            profile: s("codec-profile"),
+            bitrate: n("demux-bitrate").map(|v| v as u64),
+            width: n("demux-w").map(|v| v as u32),
+            height: n("demux-h").map(|v| v as u32),
+            fps: n("demux-fps"),
+            rate: n("demux-samplerate").map(|v| v as u32),
+            // 배치를 모르면 "unknown2" 꼴이다
+            channels: s("demux-channels").map(|c| match c.strip_prefix("unknown") {
+                Some("1") => "mono".into(),
+                Some("2") => "stereo".into(),
+                Some(n) => format!("{n} channels"),
+                None => c,
+            }),
+            ..TrackDetails::new(kind, t["id"].as_i64()?)
+        })
+    }).collect();
+    MediaDetails { tags: tags.into_iter().map(|(k, v)| (k.to_lowercase(), v)).collect(), tracks, ..Default::default() }
+}
+
 fn parse_tracks(json: &str) -> Vec<Track> {
     let v: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
     v.iter()
@@ -685,6 +735,10 @@ mod tests {
         assert_eq!((t.len(), t[2].title.as_deref()), (3, Some("영화.srt")));
         assert!(t[0].selected && t[1].kind == TrackKind::Subtitle && t[1].language.as_deref() == Some("ko"));
         assert!(parse_tracks("깨짐").is_empty());
+        let d = parse_details(r#"[{"id":1,"type":"video","codec":"hevc","demux-w":3840,"demux-h":2160,"demux-fps":23.976},{"id":2,"type":"video","albumart":true},{"id":1,"type":"audio","demux-samplerate":48000,"demux-channels":"5.1"}]"#, r#"{"TITLE":"제목"}"#);
+        assert_eq!((d.tracks.len(), d.tracks[0].width, d.tracks[1].channels.as_deref(), d.tags["title"].as_str()), (2, Some(3840), Some("5.1"), "제목"));
+        assert_eq!(["yuv420p", "yuv420p10", "p010", "yuv444p12le", "nv12"].map(depth), [8, 10, 10, 12, 8]);
+        assert_eq!(parse_details("", ""), MediaDetails::default());
     }
 
     /// 그리는 쪽이 없으면 mpv 는 소리만 재생한다 — 영상 출력은 앱 시험에서 본다
@@ -785,8 +839,17 @@ mod tests {
             assert_ne!(e.mpv.cover.load(Ordering::SeqCst), SHOWN);
             assert!(shown(&e));
         }
+        let d = e.details().unwrap();
+        let bytes = include_bytes!("../testdata/index-at-end.mp4").len() as u64;
+        assert!(d.format.as_ref().unwrap().contains("mp4") && d.bytes == Some(bytes), "{d:?}");
+        let t = &d.tracks[0];
+        assert_eq!((t.kind, t.codec.as_deref(), t.rate, t.channels.as_deref()), (TrackKind::Audio, Some("aac"), Some(8000), Some("mono")));
         e.stop().unwrap();
         assert_ne!(e.mpv.cover.load(Ordering::SeqCst), SHOWN);
+        assert!((0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            e.details().is_none()
+        }), "그만뒀는데 정보가 남음");
         // 끊긴 카메라에 다시 붙을 때는 가리지 않는다
         let camera = Media::parse("rtsp://127.0.0.1:9/x").unwrap();
         e.open(&camera, 0.0).unwrap();

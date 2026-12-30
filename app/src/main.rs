@@ -180,6 +180,11 @@ fn preferences_set(p: P, value: Preferences) -> Result<Preferences, PlayError> {
 fn engine_list() -> Vec<&'static str> {
     if std::env::var_os("LETSPLAY_ENGINE").is_some() { vec![] } else { ENGINES.to_vec() }
 }
+/// 재생 중인 것의 정보
+#[tauri::command(async)]
+fn media_details(p: P) -> Option<Details> {
+    p.details()
+}
 /// 고를 수 있는 소리 장치
 #[tauri::command(async)]
 fn audio_devices(p: P) -> Vec<AudioDevice> {
@@ -383,7 +388,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_fit, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, engine_list, audio_devices, engine_set, recent_list, recent_open, recent_clear,
+            player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_fit, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, engine_list, audio_devices, media_details, engine_set, recent_list, recent_open, recent_clear,
             server_list, server_save, server_remove, server_browse, server_play,
             subtitle_browse, subtitle_add, camera_list, camera_add, camera_remove, camera_play
         ])

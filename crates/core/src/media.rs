@@ -120,6 +120,15 @@ impl Media {
         matches!(self.location, Location::Rtsp(_))
     }
 
+    /// 어디에 있는 것인지. 서버의 것은 그 안의 경로다. 계정과 질의는 뺀다
+    pub fn place(&self) -> String {
+        match (&self.origin, &self.location) {
+            (Some(o), _) => format!("/{}", readable(&decode(o.path.trim_matches('/')))),
+            (_, Location::File(p)) => std::path::absolute(p).unwrap_or(p.clone()).display().to_string(),
+            _ => Self::at(self.location.clone()).display_name(),
+        }
+    }
+
     /// 화면과 로그에 쓰는 이름 — 주소 안의 계정과 질의(토큰)는 뺀다
     pub fn display_name(&self) -> String {
         if let Some(t) = &self.title {
