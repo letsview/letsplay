@@ -335,7 +335,14 @@ fn renderer(v: VideoOutput) -> Box<dyn FrameRenderer> {
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // 오른쪽 버튼 메뉴의 붙여넣기에 필요하다. 설정 파일로는 켤 수 없어 창을 여기서 만든다
-    tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?.enable_clipboard_access().build()?;
+    tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?.enable_clipboard_access()
+        // 웹 화면이 준비된 뒤에 띄운다 — 그 전에는 검은 바탕만 보인다
+        .on_page_load(|w, p| {
+            if p.event() == tauri::webview::PageLoadEvent::Finished {
+                let _ = w.show();
+            }
+        })
+        .build()?;
     let h = app.handle().clone();
     // 창을 닫을 때와 같은 길로 끝낸다 — 보던 자리도 저장된다
     platform::on_quit(move || h.exit(0));
@@ -391,8 +398,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     app.manage(servers);
     app.manage(player);
-    // 장식을 떼고 영상 자리까지 만든 뒤에 띄운다 — 만드는 과정이 보이지 않게
-    app.get_webview_window("main").ok_or("창이 없음")?.show()?;
+    // 웹 화면이 끝내 준비되지 않더라도 창은 보인다
+    let w = app.get_webview_window("main").ok_or("창이 없음")?;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let _ = w.show();
+    });
     Ok(())
 }
 

@@ -749,4 +749,12 @@ caps = info?.capabilities ?? {};
 draw();
 if (again) settings();
 await Promise.race([info?.opening ? first : lists, wait(700)]);
+// 로고는 다 움직인 뒤에 걷는다. 영상을 바로 틀거나 화면만 다시 만든 것이면 기다리지 않는다
+const logo = $("logo");
+if (!info?.opening && !again) {
+  await Promise.race([Promise.all(logo.getAnimations({ subtree: true }).map((a) => a.finished)), wait(1500)]);
+  logo.classList.add("off");
+  await wait(150);
+}
 document.body.classList.remove("boot");
+setTimeout(() => { logo.hidden = true; }, 300);

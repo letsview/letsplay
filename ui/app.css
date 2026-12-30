@@ -37,6 +37,23 @@ h2{font-size:16px;margin:0;font-weight:600}
 
 /* 준비가 끝나기 전(boot)과 창 크기가 크게 바뀌는 동안(turn)은 어긋난 배치를 보이지 않는다 */
 .boot>*,.turn>*,.turn::after{visibility:hidden}
+/* 켤 때의 로고: 한데 겹쳐 있던 세 빛이 흔들리다 아이콘의 모양으로 갈라진다. --x·--y 는 갈라진 자리.
+   transform 으로 움직이면 층이 따로 그려져 빛이 섞이지 않으므로 자리(left·top)로 움직인다 */
+#logo{position:fixed;inset:0;margin:auto;width:205px;height:205px;isolation:isolate;pointer-events:none;opacity:0;transition:opacity .15s;z-index:9}
+.boot>#logo:not(.off){visibility:visible;opacity:1}.boot>#logo.off{visibility:visible}
+#logo i{position:absolute;width:100%;height:100%;left:var(--x);top:var(--y);mix-blend-mode:screen;clip-path:path("M63.4 42.1L157.0 96.5A6.8 6.8 0 0 1 157.0 108.3L63.4 162.7A6.8 6.8 0 0 1 53.2 156.8L53.2 48.0A6.8 6.8 0 0 1 63.4 42.1z");animation:shake .9s ease-out backwards}
+#logo i:nth-child(1){--x:-10px;--y:-6px;background:var(--beam-1)}
+#logo i:nth-child(2){--x:1px;--y:6px;background:var(--beam-2)}
+#logo i:nth-child(3){--x:12px;--y:-6px;background:var(--beam-3)}
+@keyframes shake{
+  0%,12%{left:0;top:0}
+  26%{left:calc(var(--x)*2.4);top:calc(var(--y)*-1.6)}
+  40%{left:calc(var(--x)*-1.3);top:calc(var(--y)*1.8)}
+  54%{left:calc(var(--x)*1.8);top:calc(var(--y)*.2)}
+  68%{left:calc(var(--x)*.4);top:calc(var(--y)*1.5)}
+  82%{left:calc(var(--x)*1.25);top:calc(var(--y)*.8)}
+}
+@media (prefers-reduced-motion:reduce){#logo i{animation:none}}
 /* 금방 열리는 것에는 나오지 않게 조금 늦게 */
 #busy{position:fixed;left:50%;top:50%;margin:-28px;animation:ui-turn 1s linear infinite,late .2s .4s backwards}@keyframes late{from{opacity:0}}
 #retry{top:44%}#note,#fast{top:64px}#toast{bottom:100px}
