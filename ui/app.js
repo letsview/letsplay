@@ -612,6 +612,14 @@ when("set-sub-reset", "press", async () => {
 when("set-b", "press", settings);
 const forget = async () => { await call("recent_clear"); recent(); note1(tr("기록을 지웠습니다")); };
 when("set-clear", "press", forget);
+// 한 번 더 눌러야 비운다
+let emptying = 0;
+const unsure = () => { clearTimeout(emptying); emptying = 0; $("recent-clear").text = tr("비우기"); };
+when("recent-clear", "press", () => {
+  if (emptying) { unsure(); unhint(); return forget(); }
+  $("recent-clear").text = tr("정말 비우기");
+  emptying = setTimeout(unsure, 3000);
+});
 
 // 제목 줄 끌기. 누르자마자 시작하면 창 관리자가 마우스를 가져가 두 번 누르기를 알 수 없다 — 움직인 뒤에 시작한다
 let grab = null;
