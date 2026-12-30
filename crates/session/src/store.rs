@@ -90,6 +90,8 @@ pub struct Preferences {
     pub subtitle_place: String,
     /// 본 것과 보던 자리를 남긴다
     pub keep_history: bool,
+    /// 화면의 말(ko·en …). 비었으면 시스템을 따른다. 뜻은 화면이 안다
+    pub language: String,
     /// 바꾼 단축키만: 하는 일 → 키. 빈 글자 = 없음. 뜻은 화면이 안다
     pub keys: std::collections::BTreeMap<String, String>,
 }
@@ -116,6 +118,7 @@ impl Default for Preferences {
             subtitle_force: s.force,
             subtitle_place: "bottom".into(),
             keep_history: true,
+            language: String::new(),
             keys: Default::default(),
         }
     }
@@ -141,6 +144,9 @@ impl Preferences {
         }
         if self.audio_device.len() > 1000 || self.audio_device.contains(char::is_control) {
             self.audio_device.clear();
+        }
+        if self.language.len() > 20 || self.language.contains(char::is_control) {
+            self.language.clear();
         }
         self.keys.retain(|k, v| k.len() <= 40 && v.len() <= 40 && !v.contains(char::is_control));
         while self.keys.len() > 100 {

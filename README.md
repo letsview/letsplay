@@ -7,6 +7,7 @@
 ```
 ui/                    조작 화면(JS, 번들러 없음). 바탕이 투명하고 영상 위에 얹힌다. 앱·창 호출은 host.js 에만
 ui/kit/                화면 부품(ui-button·ui-slider·ui-menu …). 브라우저 기본 요소는 여기서만 쓴다
+ui/lang/               화면의 말. 한국어 문구가 열쇠이고 언어마다 표가 하나씩 있다
 ui/theme/              모양 값(색·글꼴·모서리). 기본은 youtube.css
 app/                   Tauri 앱. 엔진은 main.rs, 플랫폼은 platform.rs 에서 고른다
 crates/core            중립 계층: MediaEngine · VideoSurface · FrameRenderer · FrameStream · Media
@@ -25,6 +26,7 @@ crates/platform-windows  웹 화면 아래의 자식 창에 따로 도는 스레
 - 파일 경로는 글자로 바꾸지 않는다(UTF-8 이 아닌 이름이 있다). 화면에는 이름만 보낸다.
 - 비밀번호는 OS 키링과 메모리에만 둔다. 설정·기록 파일에는 서버 id 와 경로만 남긴다.
 - 앱 화면은 `ui-*` 부품과 테마 값만 쓴다. 새 테마는 `ui/theme/youtube.css` 를 베껴 값을 바꾸고 `index.html` 의 링크를 바꾼다.
+- 화면에 보이는 말은 `tr("한국어")` 로 쓴다. 표에 빠진 말은 `scripts/words.mjs`(`scripts/test.sh` 가 부른다)가 알린다. 새 언어는 `ui/lang/en.js` 를 베껴 옮기고 `ui/lang/index.js` 와 설정의 목록에 더한다.
 - 이전·다음(Page Up·Page Down)은 재생 목록 안에서 넘기고, 끝에서는 반대쪽으로 돈다. 하나뿐이면 처음부터 다시 튼다.
 - WebDAV 주소의 경로가 맨 위 폴더다. 포트·경로·숨김 폴더는 서버 창의 고급 옵션에서 정하고, 등록한 뒤에도 고칠 수 있다.
 - 자막 파일은 톱니바퀴의 자막에서 열거나, 창에 끌어다 놓거나, 명령줄에 영상과 함께 준다. 영상과 이름이 같으면 저절로 붙는다. UTF-8 이 아니면 CP949 로 읽는다.

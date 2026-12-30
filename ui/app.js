@@ -1,4 +1,5 @@
 import { host } from "./host.js";
+import { tr, said } from "./lang/index.js";
 import { h, dialog, typing, editMenu, unhint } from "./kit/kit.js";
 const $ = (id) => document.getElementById(id);
 const when = (id, type, f) => $(id).addEventListener(type, f);
@@ -6,8 +7,9 @@ const when = (id, type, f) => $(id).addEventListener(type, f);
 let caps = {}, state = "idle", pos = 0, dur = null, list = [], current = null, net = false, at = null, live = false, speed = 1, fit = 0, seen = false, loud = 100, hideAt, prefs = { skip_seconds: 5 };
 let own = { audio: [], subtitle: [] }, lastSubtitle = null;
 
-const call = (cmd, args) => host.call(cmd, args).catch((e) => toast(e?.kind === "subtitle" ? why(e) : e?.message ?? String(e)));
-const why = (e) => e?.kind === "subtitle" ? `${WHY.subtitle} — ${e.message}` : WHY[e?.kind] ?? e?.message ?? String(e);
+const call = (cmd, args) => host.call(cmd, args).catch((e) => toast(e?.kind === "subtitle" ? why(e) : said(e?.message ?? String(e))));
+const FILES = [tr("영상·음악"), tr("모든 파일")]; // 파일 고르는 창에 보일 이름
+const why = (e) => e?.kind === "subtitle" ? `${WHY.subtitle} — ${said(e.message)}` : WHY[e?.kind] ?? said(e?.message ?? String(e));
 const toast = (m) => $("toast").say(m, 5);
 const clock = (s) => {
   s = Math.max(0, Math.floor(s));
@@ -35,7 +37,7 @@ function retry(v) {
   if (!v) $("retry").clear();
   if (!v) return draw();
   let left = Math.round(v.seconds);
-  const say = () => { $("retry").say(left > 0 ? `연결이 끊겼습니다 — ${left}초 뒤 다시 연결` : "다시 연결하는 중…"); left--; };
+  const say = () => { $("retry").say(left > 0 ? tr("연결이 끊겼습니다 — {0}초 뒤 다시 연결", left) : tr("다시 연결하는 중…")); left--; };
   say();
   draw();
   retryAt = setInterval(say, 1000);
@@ -44,7 +46,7 @@ async function recent() {
   const r = (await call("recent_list")) ?? [];
   $("recent").hidden = !r.length;
   $("recents").replaceChildren(...r.slice(0, 5).map((x) => h("ui-item", {
-    icon: "film", name: x.name, note: x.position ? `${clock(x.position)} 부터` : x.duration ? clock(x.duration) : "", onpress: () => call("recent_open", { index: x.index }),
+    icon: "film", name: x.name, note: x.position ? tr("{0} 부터", clock(x.position)) : x.duration ? clock(x.duration) : "", onpress: () => call("recent_open", { index: x.index }),
   })));
 }
 
@@ -57,12 +59,12 @@ function draw() {
   $("time").hidden = live;
   const going = state === "playing" || state === "buffering";
   $("play").icon = going ? "pause" : "play";
-  $("play").setAttribute("label", going ? "일시정지" : "재생");
+  $("play").setAttribute("label", going ? tr("일시정지") : tr("재생"));
   $("seek").hidden = !caps.seek || !dur;
   $("seek").value = dur ? pos / dur : 0;
   $("sound").hidden = !caps.audio;
   $("mute").icon = $("vol").value === 0 ? "mute" : $("vol").value < 50 ? "volume-low" : "volume";
-  $("mute").setAttribute("label", $("vol").value === 0 ? "소리 켜기" : "음소거");
+  $("mute").setAttribute("label", $("vol").value === 0 ? tr("소리 켜기") : tr("음소거"));
   $("time").textContent = dur ? `${clock(pos)} / ${clock(dur)}` : clock(pos);
   $("cc").hidden = !caps.tracks || !has("subtitle");
   $("cc").setAttribute("aria-pressed", String(!!picked("subtitle")));
@@ -102,7 +104,7 @@ addEventListener("resize", lift);
 // ── 소리·자막
 const has = (k) => own[k].length > 0;
 const picked = (k) => own[k].find((t) => t.selected);
-const called = (t) => [t.title, t.language].filter(Boolean).join(" · ") || `${t.id}번`;
+const called = (t) => [t.title, t.language].filter(Boolean).join(" · ") || tr("{0}번", t.id);
 function tracks(all) {
   own = { audio: all.filter((t) => t.kind === "audio"), subtitle: all.filter((t) => t.kind === "subtitle") };
   lastSubtitle = picked("subtitle")?.id ?? (own.subtitle.some((t) => t.id === lastSubtitle) ? lastSubtitle : null);
@@ -117,110 +119,110 @@ function pick(kind, id) {
 function captions() {
   if (!caps.tracks || !has("subtitle")) return;
   pick("subtitle", picked("subtitle") ? null : lastSubtitle ?? own.subtitle[0].id);
-  note1(picked("subtitle") ? `자막 ${called(picked("subtitle"))}` : "자막 끔");
+  note1(picked("subtitle") ? tr("자막 {0}", called(picked("subtitle"))) : tr("자막 끔"));
 }
 /// 톱니바퀴 메뉴. 없는 기능은 줄도 없다
-const trackPage = (kind) => () => ({ title: NAME[kind], items: [...(has(kind) ? [{ label: "끔", checked: !picked(kind), press: () => pick(kind, null) }] : []), ...own[kind].map((t) => ({ label: called(t), checked: t.selected, press: () => pick(kind, t.id) })),
-  ...(kind === "subtitle" && caps.external_subtitles && list[current]?.server ? [{ icon: "server", label: "서버에서 자막 고르기…", press: () => { $("options").close(); subtitles(null); } }] : []),
-  ...(kind === "subtitle" && caps.external_subtitles ? [{ icon: "folder", label: "자막 파일 열기…", press: () => { $("options").close(); call("player_pick_subtitle"); } }] : [])] });
+const trackPage = (kind) => () => ({ title: NAME[kind], items: [...(has(kind) ? [{ label: tr("끔"), checked: !picked(kind), press: () => pick(kind, null) }] : []), ...own[kind].map((t) => ({ label: called(t), checked: t.selected, press: () => pick(kind, t.id) })),
+  ...(kind === "subtitle" && caps.external_subtitles && list[current]?.server ? [{ icon: "server", label: tr("서버에서 자막 고르기…"), press: () => { $("options").close(); subtitles(null); } }] : []),
+  ...(kind === "subtitle" && caps.external_subtitles ? [{ icon: "folder", label: tr("자막 파일 열기…"), press: () => { $("options").close(); call("player_pick_subtitle", { names: [tr("자막"), tr("모든 파일")] }); } }] : [])] });
 /// 보고 있는 영상의 서버에서 자막을 고르는 창. folder 가 없으면 영상이 든 폴더
 let looking = 0;
 async function subtitles(folder) {
   const mine = ++looking, dlg = $("sub-dlg"), say = (m) => { $("sub-msg").textContent = m; };
   if (folder == null) { $("sub-list").replaceChildren(); $("sub-at").textContent = ""; dlg.open(); show(); }
-  say("찾는 중…");
+  say(tr("찾는 중…"));
   const ask = async (f, done) => { try { const r = await f; if (mine === looking && !dlg.hidden) done(r); } catch (e) { if (mine === looking) say(why(e)); } };
   await ask(host.call("subtitle_browse", { folder }), ({ folder: at, entries }) => {
     const up = at.includes("/") ? at.slice(0, at.lastIndexOf("/")) : "";
     $("sub-at").textContent = `/${plain(at)}`;
-    $("sub-list").replaceChildren(...(at ? [h("ui-item", { icon: "back", name: "위 폴더", onpress: () => subtitles(up) })] : []), ...entries.map((e) => h("ui-item", {
+    $("sub-list").replaceChildren(...(at ? [h("ui-item", { icon: "back", name: tr("위 폴더"), onpress: () => subtitles(up) })] : []), ...entries.map((e) => h("ui-item", {
       icon: e.folder ? "folder" : "captions", name: e.name, note: e.folder ? "" : size(e.size),
-      onpress: () => e.folder ? subtitles(e.path) : (say("여는 중…"), ask(host.call("subtitle_add", { path: e.path }), () => { dlg.close(); note1(`자막 ${e.name}`); })),
+      onpress: () => e.folder ? subtitles(e.path) : (say(tr("여는 중…")), ask(host.call("subtitle_add", { path: e.path }), () => { dlg.close(); note1(tr("자막 {0}", e.name)); })),
     })));
-    say(entries.some((e) => !e.folder) ? "" : "이 폴더에는 자막이 없습니다");
+    say(entries.some((e) => !e.folder) ? "" : tr("이 폴더에는 자막이 없습니다"));
   });
 }
 // ── 미디어 정보
 let card = null; // 풀고 있는 그래픽 카드
 const FORMATS = { matroska: "Matroska (MKV·WebM)", mkv: "Matroska (MKV·WebM)", mov: "MP4·MOV", mpegts: "MPEG-TS", mpeg: "MPEG-PS", asf: "ASF (WMV)", flv: "FLV", rtsp: "RTSP", hls: "HLS" };
 const CODECS = { h264: "H.264 (AVC)", hevc: "H.265 (HEVC)", av1: "AV1", vp9: "VP9", vp8: "VP8", mpeg4: "MPEG-4", mpeg2video: "MPEG-2", aac: "AAC", ac3: "Dolby Digital (AC-3)", eac3: "Dolby Digital Plus (E-AC-3)", truehd: "Dolby TrueHD", dts: "DTS", opus: "Opus", vorbis: "Vorbis", flac: "FLAC", mp3: "MP3" };
-const TAGS = [["title", "제목"], ["artist", "만든이"], ["album", "앨범"], ["show", "프로그램"], ["genre", "장르"], ["date", "날짜"], ["creation_time", "만든 때"], ["comment", "설명"], ["description", "설명"], ["copyright", "저작권"], ["encoder", "만든 프로그램"]];
+const TAGS = [["title", tr("제목")], ["artist", tr("만든이")], ["album", tr("앨범")], ["show", tr("프로그램")], ["genre", tr("장르")], ["date", tr("날짜")], ["creation_time", tr("만든 때")], ["comment", tr("설명")], ["description", tr("설명")], ["copyright", tr("저작권")], ["encoder", tr("만든 프로그램")]];
 const speedOf = (b) => !b ? null : b >= 1e6 ? `${(b / 1e6).toFixed(1)} Mbps` : `${Math.round(b / 1e3)} kbps`;
 async function facts() {
   const d = await call("media_details");
   if (state === "idle") return;
-  if (!d) return note1("아직 정보를 읽지 못했습니다");
+  if (!d) return note1(tr("아직 정보를 읽지 못했습니다"));
   const part = (name, rows) => (rows = rows.filter(([, v]) => v), rows.length ? [h("section", {}, h("h3", {}, name), ...rows.flat().map((x) => h("span", {}, String(x))))] : []);
   const codec = (t) => [CODECS[t.codec] ?? t.codec?.toUpperCase(), t.profile].filter(Boolean).join(" · ");
-  const shape = { mono: "모노", stereo: "스테레오" }, form = d.format?.split(",")[0];
+  const shape = { mono: tr("모노"), stereo: tr("스테레오") }, form = d.format?.split(",")[0];
   const of = (kind) => d.tracks.filter((t) => t.kind === kind), all = (kind) => of(kind).map((t, i, l) => {
     const mine = own[kind]?.find((x) => x.id === t.id), more = l.length > 1;
-    return part(`${kind === "video" ? "영상" : "소리"}${more ? ` ${i + 1}` : ""}${more && mine?.selected ? " (재생 중)" : ""}`, [
-      ["이름", mine && [mine.title, mine.language].filter(Boolean).join(" · ")],
-      ["코덱", codec(t)],
-      ["해상도", t.width && t.height && `${t.width}×${t.height}`],
-      ["프레임", t.fps && `초당 ${Number(t.fps.toFixed(3))}장`],
-      ["색", t.depth && `${t.depth}비트${t.hdr ? ` · HDR (${t.hdr})` : ""}`],
-      ["채널", shape[t.channels] ?? t.channels],
-      ["샘플 레이트", t.rate && `${t.rate / 1000} kHz`],
-      ["비트레이트", speedOf(t.bitrate)],
-      ["디코딩", kind === "video" && !more && (card ? `그래픽 카드 (${card})` : "CPU")],
+    return part(`${kind === "video" ? tr("영상") : tr("소리")}${more ? ` ${i + 1}` : ""}${more && mine?.selected ? ` (${tr("재생 중")})` : ""}`, [
+      [tr("이름"), mine && [mine.title, mine.language].filter(Boolean).join(" · ")],
+      [tr("코덱"), codec(t)],
+      [tr("해상도"), t.width && t.height && `${t.width}×${t.height}`],
+      [tr("프레임"), t.fps && tr("초당 {0}장", Number(t.fps.toFixed(3)))],
+      [tr("색"), t.depth && `${tr("{0}비트", t.depth)}${t.hdr ? ` · HDR (${t.hdr})` : ""}`],
+      [tr("채널"), shape[t.channels] ?? t.channels],
+      [tr("샘플 레이트"), t.rate && `${t.rate / 1000} kHz`],
+      [tr("비트레이트"), speedOf(t.bitrate)],
+      [tr("디코딩"), kind === "video" && !more && (card ? tr("그래픽 카드 ({0})", card) : "CPU")],
     ]);
   });
   const said = new Set([d.name]);
   $("facts").lastElementChild.replaceChildren(...[
-    part("파일", [
-      ["이름", d.name], ["위치", d.place !== d.name && d.place], ["형식", form && (FORMATS[form] ?? form.toUpperCase())], ["크기", d.bytes && size(d.bytes)],
-      ["길이", dur && clock(dur)], ["비트레이트", speedOf(d.bitrate ?? (d.bytes && dur ? (d.bytes * 8) / dur : null))],
+    part(tr("파일"), [
+      [tr("이름"), d.name], [tr("위치"), d.place !== d.name && d.place], [tr("형식"), form && (FORMATS[form] ?? form.toUpperCase())], [tr("크기"), d.bytes && size(d.bytes)],
+      [tr("길이"), dur && clock(dur)], [tr("비트레이트"), speedOf(d.bitrate ?? (d.bytes && dur ? (d.bytes * 8) / dur : null))],
     ]),
-    part("내용", TAGS.map(([k, name]) => [name, d.tags[k]?.trim().slice(0, 500)]).filter(([, v]) => v && !said.has(v) && said.add(v))),
+    part(tr("내용"), TAGS.map(([k, name]) => [name, d.tags[k]?.trim().slice(0, 500)]).filter(([, v]) => v && !said.has(v) && said.add(v))),
     ...all("video"), ...all("audio"),
-    part("자막", own.subtitle.map((t, i) => [`${i + 1}${t.selected ? " (고름)" : ""}`, [called(t), t.codec?.toUpperCase()].filter(Boolean).join(" · ")])),
+    part(tr("자막"), own.subtitle.map((t, i) => [`${i + 1}${t.selected ? ` (${tr("고름")})` : ""}`, [called(t), t.codec?.toUpperCase()].filter(Boolean).join(" · ")])),
   ].flat());
   if (dialog() !== $("facts")) $("facts").open();
   show();
 }
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2], pace = (v) => v === 1 ? "보통" : `${v}배`;
-const speedPage = () => ({ title: "재생 속도", items: SPEEDS.map((v) => ({ label: pace(v), checked: v === speed, press: () => { speed = v; call("player_speed", { speed: v }); } })) });
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2], pace = (v) => v === 1 ? tr("보통") : tr("{0}배", v);
+const speedPage = () => ({ title: tr("재생 속도"), items: SPEEDS.map((v) => ({ label: pace(v), checked: v === speed, press: () => { speed = v; call("player_speed", { speed: v }); } })) });
 /// 화면 비율. 앱을 끌 때까지 남는다
-const FITS = [["원본", "original"], ["16:9", { ratio: 16 / 9 }], ["4:3", { ratio: 4 / 3 }], ["1.85:1", { ratio: 1.85 }], ["2.35:1", { ratio: 2.35 }], ["잘라서 채우기", "crop"], ["늘려서 채우기", "stretch"]];
+const FITS = [[tr("원본"), "original"], ["16:9", { ratio: 16 / 9 }], ["4:3", { ratio: 4 / 3 }], ["1.85:1", { ratio: 1.85 }], ["2.35:1", { ratio: 2.35 }], [tr("잘라서 채우기"), "crop"], [tr("늘려서 채우기"), "stretch"]];
 function reshape(i) {
   if (!caps.fit || !seen) return;
   fit = i % FITS.length;
   call("player_fit", { fit: FITS[fit][1] });
-  if ($("options").hidden) note1(`화면 비율 ${FITS[fit][0]}`);
+  if ($("options").hidden) note1(tr("화면 비율 {0}", FITS[fit][0]));
 }
-const fitPage = () => ({ title: "화면 비율", items: FITS.map(([label], i) => ({ label, checked: i === fit, press: () => reshape(i) })) });
-const syncPage = () => ({ title: "싱크", items: [
-  ...["subtitle", "audio"].filter(has).map((k) => ({ label: NAME[k], value: late(k), words: ["빨리", "늦게"], less: () => shift(k, delay[k] - STEP[k]), more: () => shift(k, delay[k] + STEP[k]) })),
-  { label: "모두 처음으로", press: () => { shift("subtitle", 0); shift("audio", 0); } },
-  { text: "자막은 이 영상에만, 소리는 모든 영상에 적용됩니다." },
+const fitPage = () => ({ title: tr("화면 비율"), items: FITS.map(([label], i) => ({ label, checked: i === fit, press: () => reshape(i) })) });
+const syncPage = () => ({ title: tr("싱크"), items: [
+  ...["subtitle", "audio"].filter(has).map((k) => ({ label: NAME[k], value: late(k), words: [tr("빨리"), tr("늦게")], less: () => shift(k, delay[k] - STEP[k]), more: () => shift(k, delay[k] + STEP[k]) })),
+  { label: tr("모두 처음으로"), press: () => { shift("subtitle", 0); shift("audio", 0); } },
+  { text: tr("자막은 이 영상에만, 소리는 모든 영상에 적용됩니다.") },
 ] });
 const options = () => ({ items: [
-  (caps.external_subtitles || (caps.tracks && has("subtitle"))) && { icon: "captions", label: "자막", value: picked("subtitle") ? called(picked("subtitle")) : "끔", page: trackPage("subtitle") },
-  caps.tracks && own.audio.length > 1 && { icon: "sound", label: "소리", value: picked("audio") ? called(picked("audio")) : "끔", page: trackPage("audio") }, // 고를 것이 있을 때만
-  caps.speed && dur && { icon: "speed", label: "재생 속도", value: pace(speed), page: speedPage },
-  caps.fit && seen && { icon: "fit", label: "화면 비율", value: FITS[fit][0], page: fitPage },
-  caps.delay && (has("subtitle") || has("audio")) && { icon: "sync", label: "자막·소리 싱크", value: delay.subtitle || delay.audio ? "맞춤" : "그대로", page: syncPage },
-  state !== "idle" && { icon: "info", label: "미디어 정보", key: keyName("facts"), press: () => { $("options").close(); facts(); } },
+  (caps.external_subtitles || (caps.tracks && has("subtitle"))) && { icon: "captions", label: tr("자막"), value: picked("subtitle") ? called(picked("subtitle")) : tr("끔"), page: trackPage("subtitle") },
+  caps.tracks && own.audio.length > 1 && { icon: "sound", label: tr("소리"), value: picked("audio") ? called(picked("audio")) : tr("끔"), page: trackPage("audio") }, // 고를 것이 있을 때만
+  caps.speed && dur && { icon: "speed", label: tr("재생 속도"), value: pace(speed), page: speedPage },
+  caps.fit && seen && { icon: "fit", label: tr("화면 비율"), value: FITS[fit][0], page: fitPage },
+  caps.delay && (has("subtitle") || has("audio")) && { icon: "sync", label: tr("자막·소리 싱크"), value: delay.subtitle || delay.audio ? tr("맞춤") : tr("그대로"), page: syncPage },
+  state !== "idle" && { icon: "info", label: tr("미디어 정보"), key: keyName("facts"), press: () => { $("options").close(); facts(); } },
 ].filter(Boolean) });
 /// 오른쪽 버튼 메뉴
 const quick = () => {
   const act = (icon, label, key, f, more) => ({ icon, label, key, press: () => { $("options").close(); f(); }, ...more });
   const on = state !== "idle", going = state === "playing" || state === "buffering", many = on && !$("next").hidden, own = on ? options().items : [];
   return { items: [
-    on && act(going ? "pause" : "play", going ? "일시정지" : "재생", keyName("toggle"), toggle),
-    many && act("prev", "이전 영상", keyName("prev"), () => step(-1)),
-    many && act("next", "다음 영상", keyName("next"), () => step(1)),
-    on && caps.audio && act($("vol").value ? "mute" : "volume", $("vol").value ? "음소거" : "소리 켜기", keyName("mute"), mute),
+    on && act(going ? "pause" : "play", going ? tr("일시정지") : tr("재생"), keyName("toggle"), toggle),
+    many && act("prev", tr("이전 영상"), keyName("prev"), () => step(-1)),
+    many && act("next", tr("다음 영상"), keyName("next"), () => step(1)),
+    on && caps.audio && act($("vol").value ? "mute" : "volume", $("vol").value ? tr("음소거") : tr("소리 켜기"), keyName("mute"), mute),
     own.length && { line: true }, ...own,
     on && { line: true },
-    act($("full").icon, $("full").icon === "full" ? "전체 화면" : "전체 화면 끝내기", on ? keyName("full") : null, full),
-    on && act("list", $("list").hidden ? "재생 목록 보기" : "재생 목록 닫기", keyName("list"), panel),
+    act($("full").icon, $("full").icon === "full" ? tr("전체 화면") : tr("전체 화면 끝내기"), on ? keyName("full") : null, full),
+    on && act("list", $("list").hidden ? tr("재생 목록 보기") : tr("재생 목록 닫기"), keyName("list"), panel),
     { line: true },
-    act("folder", "파일 열기…", null, () => call("player_pick", { add: false })),
-    act("tune", "설정", keyName("settings"), settings),
-    on && act("back", "그만 보기", null, () => call("player_stop")),
+    act("folder", tr("파일 열기…"), null, () => call("player_pick", { add: false, names: FILES })),
+    act("tune", tr("설정"), keyName("settings"), settings),
+    on && act("back", tr("그만 보기"), null, () => call("player_stop")),
   ].filter(Boolean) };
 };
 addEventListener("contextmenu", (e) => {
@@ -233,7 +235,7 @@ addEventListener("contextmenu", (e) => {
   $("options").at(e.clientX, e.clientY, edit ? () => ({ items: edit }) : quick);
 });
 
-const WHY = { auth: "계정이나 비밀번호가 맞지 않습니다", open: "열지 못했습니다 — 파일이 없거나 서버에 연결할 수 없습니다", format: "재생할 수 없는 형식입니다", no_seek: "이 서버에서는 볼 수 없는 영상입니다 — 서버가 파일 중간부터 읽기(Range)를 지원하지 않습니다. 내려받아서 여세요", subtitle: "자막을 열지 못했습니다" };
+const WHY = { auth: tr("계정이나 비밀번호가 맞지 않습니다"), open: tr("열지 못했습니다 — 파일이 없거나 서버에 연결할 수 없습니다"), format: tr("재생할 수 없는 형식입니다"), no_seek: tr("이 서버에서는 볼 수 없는 영상입니다 — 서버가 파일 중간부터 읽기(Range)를 지원하지 않습니다. 내려받아서 여세요"), subtitle: tr("자막을 열지 못했습니다") };
 // ── 서버(WebDAV) — at = { id, folder, server }. folder 는 서버가 준 자리(퍼센트 인코딩)를 그대로 쓴다
 const size = (n) => n == null ? "" : n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(0)} MB` : `${(n / 1e9).toFixed(1)} GB`;
 /// 등록한 것의 목록(서버·카메라)
@@ -244,10 +246,10 @@ async function registered(kind, box, note, onpress, edit) {
     const x = h("ui-button", { variant: "link", onpress: async () => {
       if (x.sure) { await call(`${kind}_remove`, { id: s.id }); return registered(kind, box, note, onpress, edit); }
       x.sure = true;
-      x.text = "정말 지우기";
-      setTimeout(() => { x.sure = false; x.text = "지우기"; }, 3000);
-    } }, "지우기");
-    return h("div", { class: "reg" }, h("ui-item", { icon: kind, name: s.name, note: note(s), onpress: () => onpress(s) }), ...(edit ? [h("ui-button", { variant: "link", onpress: () => edit(s) }, "수정")] : []), x);
+      x.text = tr("정말 지우기");
+      setTimeout(() => { x.sure = false; x.text = tr("지우기"); }, 3000);
+    } }, tr("지우기"));
+    return h("div", { class: "reg" }, h("ui-item", { icon: kind, name: s.name, note: note(s), onpress: () => onpress(s) }), ...(edit ? [h("ui-button", { variant: "link", onpress: () => edit(s) }, tr("수정"))] : []), x);
   }));
 }
 const servers = () => registered("server", "srv-list", (s) => s.user, (s) => browse(s, "", []), server);
@@ -259,10 +261,10 @@ when("cam-form", "send", async (e) => {
     const warn = await host.call("camera_add", e.detail);
     $("cam-form").reset();
     $("cam-dlg").close();
-    if (warn) toast(warn);
+    if (warn) toast(said(warn));
     cameras();
   } catch (x) {
-    $("cam-msg").textContent = x?.message ?? String(x);
+    $("cam-msg").textContent = said(x?.message ?? String(x));
   }
 });
 let asked = 0;
@@ -283,7 +285,7 @@ async function browse(s, folder, trail) {
   $("entries").replaceChildren(...l.map((e) => e.folder
     ? h("ui-item", { icon: "folder", name: e.name, onpress: () => browse(s, e.path, [...trail, e]) })
     : h("ui-item", { icon: "film", name: e.name, note: size(e.size), onpress: () => call("server_play", { id: s.id, path: e.path }) })));
-  if (!l.length) $("entries").textContent = "영상이나 폴더가 없습니다";
+  if (!l.length) $("entries").textContent = tr("영상이나 폴더가 없습니다");
   draw();
 }
 /// 처음 ← 네트워크 ← 서버의 폴더
@@ -298,7 +300,7 @@ when("net-b", "press", () => { net = true; draw(); });
 when("net-back", "press", back);
 when("br-back", "press", back);
 const srv = Object.fromEntries(["url", "name", "user", "password", "scheme", "port", "path", "hidden"].map((n) => [n, $("srv-form").querySelector(`[name=${n}]`)]));
-const note = (m) => { $("srv-msg").textContent = m ?? (srv.scheme.value === "http" ? "http 는 비밀번호가 암호화되지 않은 채 오갑니다. 집 안 서버가 아니면 https 를 쓰세요." : ""); };
+const note = (m) => { $("srv-msg").textContent = m ?? (srv.scheme.value === "http" ? tr("http 는 비밀번호가 암호화되지 않은 채 오갑니다. 집 안 서버가 아니면 https 를 쓰세요.") : ""); };
 // 주소가 정본이고 고급 옵션은 그것을 나누어 보인 것이다. 어느 쪽을 고쳐도 다른 쪽이 따라온다
 const plain = (p) => { try { return decodeURIComponent(p); } catch { return p; } };
 const split = (u) => /^(?:(https?):\/\/)?(\[[^\]]*\]|[^/:?#]*)(?::([^/?#]*))?(\/[^?#]*)?/i.exec(u.trim()) ?? [];
@@ -326,9 +328,9 @@ function server(s) {
   $("srv-form").reset();
   for (const k of ["url", "name", "user", "hidden"]) if (s) srv[k].value = s[k];
   spread();
-  $("srv-dlg").heading = s ? "WebDAV 서버 수정" : "WebDAV 서버 추가";
-  srv.password.placeholder = s?.user ? "비우면 그대로" : "";
-  $("srv-ok").text = s ? "저장" : "연결";
+  $("srv-dlg").heading = s ? tr("WebDAV 서버 수정") : tr("WebDAV 서버 추가");
+  srv.password.placeholder = s?.user ? tr("비우면 그대로") : "";
+  $("srv-ok").text = s ? tr("저장") : tr("연결");
   $("srv-more").open = !!s;
   $("srv-dlg").open();
 }
@@ -338,18 +340,18 @@ when("srv-cancel", "press", () => $("srv-dlg").close());
 when("srv-form", "send", async (e) => {
   if ($("srv-ok").disabled) return; // Enter 를 여러 번
   $("srv-ok").disabled = true;
-  note("연결하는 중…");
+  note(tr("연결하는 중…"));
   try {
     if (!split(srv.url.value)[1]) gather(); // 방식을 안 쓴 주소
     const { url: _, scheme: _s, port: _p, path: _q, ...rest } = e.detail;
     const r = await host.call("server_save", { id: editing, form: { ...rest, url: srv.url.value } });
     srv.password.value = "";
     $("srv-dlg").close();
-    if (r.warning) toast(r.warning);
+    if (r.warning) toast(said(r.warning));
     servers();
     browse(r.server, "", []);
   } catch (x) {
-    note(x?.message ?? String(x));
+    note(said(x?.message ?? String(x)));
     $("srv-ok").scrollIntoView({ block: "nearest" }); // 고급 옵션을 펴면 까닭이 아래로 가려진다
   }
   $("srv-ok").disabled = false;
@@ -384,12 +386,12 @@ function volume(v, say) {
   if ($("vol").value > 0) loud = $("vol").value;
   call("player_volume", { volume: $("vol").value / 100 });
   draw();
-  if (say) note1(`음량 ${Math.round($("vol").value)}%`);
+  if (say) note1(tr("음량 {0}%", Math.round($("vol").value)));
 }
 const mute = () => volume($("vol").value > 0 ? 0 : loud, true);
 /// 싱크: + 는 영상보다 늦게, - 는 빨리
-const delay = { subtitle: 0, audio: 0 }, STEP = { subtitle: 0.1, audio: 0.05 }, NAME = { subtitle: "자막", audio: "소리" };
-const late = (k) => { const d = delay[k]; return d ? `${Math.abs(d).toFixed(k === "audio" ? 2 : 1)}초 ${d > 0 ? "늦게" : "빨리"}` : "그대로"; };
+const delay = { subtitle: 0, audio: 0 }, STEP = { subtitle: 0.1, audio: 0.05 }, NAME = { subtitle: tr("자막"), audio: tr("소리") };
+const late = (k) => { const d = delay[k]; const by = Math.abs(d).toFixed(k === "audio" ? 2 : 1); return d > 0 ? tr("{0}초 늦게", by) : d ? tr("{0}초 빨리", by) : tr("그대로"); };
 async function shift(k, to) {
   if (!caps.delay || !has(k)) return;
   const sent = (delay[k] = Math.round(to * 1000) / 1000); // 빨리 여러 번 눌러도 쌓이게 먼저 바꾼다
@@ -402,25 +404,25 @@ async function shift(k, to) {
 const note1 = (m) => $("note").say(m, 1.5);
 // ── 단축키: 하는 일 → [이름, 처음의 키, 할 일]. Esc 는 늘 닫기·전체 화면 끝내기다
 const ACTS = {
-  toggle: ["재생 / 일시정지", "Space", () => toggle()],
-  back: ["뒤로 이동", "ArrowLeft", () => seekTo(pos - prefs.skip_seconds)],
-  forward: ["앞으로 이동", "ArrowRight", () => seekTo(pos + prefs.skip_seconds)],
-  prev: ["이전 영상", "PageUp", () => step(-1)],
-  next: ["다음 영상", "PageDown", () => step(1)],
-  louder: ["소리 크게", "ArrowUp", () => volume($("vol").value + 5, true)],
-  quieter: ["소리 작게", "ArrowDown", () => volume($("vol").value - 5, true)],
-  mute: ["음소거", "M", () => mute()],
-  captions: ["자막 켜기 / 끄기", "C", () => captions()],
-  sub_early: ["자막 0.1초 빠르게", "Z", () => shift("subtitle", delay.subtitle - 0.1)],
-  sub_late: ["자막 0.1초 느리게", "X", () => shift("subtitle", delay.subtitle + 0.1)],
-  full: ["전체 화면", "F", () => full()],
-  fit: ["화면 비율 바꾸기", "A", () => reshape(fit + 1)],
-  list: ["재생 목록", "L", () => panel()],
-  facts: ["미디어 정보", "I", () => facts()],
-  settings: ["설정", ",", () => settings()],
+  toggle: [tr("재생 / 일시정지"), "Space", () => toggle()],
+  back: [tr("뒤로 이동"), "ArrowLeft", () => seekTo(pos - prefs.skip_seconds)],
+  forward: [tr("앞으로 이동"), "ArrowRight", () => seekTo(pos + prefs.skip_seconds)],
+  prev: [tr("이전 영상"), "PageUp", () => step(-1)],
+  next: [tr("다음 영상"), "PageDown", () => step(1)],
+  louder: [tr("소리 크게"), "ArrowUp", () => volume($("vol").value + 5, true)],
+  quieter: [tr("소리 작게"), "ArrowDown", () => volume($("vol").value - 5, true)],
+  mute: [tr("음소거"), "M", () => mute()],
+  captions: [tr("자막 켜기 / 끄기"), "C", () => captions()],
+  sub_early: [tr("자막 0.1초 빠르게"), "Z", () => shift("subtitle", delay.subtitle - 0.1)],
+  sub_late: [tr("자막 0.1초 느리게"), "X", () => shift("subtitle", delay.subtitle + 0.1)],
+  full: [tr("전체 화면"), "F", () => full()],
+  fit: [tr("화면 비율 바꾸기"), "A", () => reshape(fit + 1)],
+  list: [tr("재생 목록"), "L", () => panel()],
+  facts: [tr("미디어 정보"), "I", () => facts()],
+  settings: [tr("설정"), ",", () => settings()],
 };
 const keyOf = (act) => prefs.keys?.[act] ?? ACTS[act][1];
-const MARKS = { ",": "쉼표", ".": "마침표", ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", PageUp: "Page Up", PageDown: "Page Down" };
+const MARKS = { ",": tr("쉼표"), ".": tr("마침표"), ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", PageUp: "Page Up", PageDown: "Page Down" };
 /// 화면에 보일 키의 이름. 없으면 빈 글자
 const keyName = (act) => { const k = keyOf(act), at = k.lastIndexOf("+", k.length - 2) + 1; return k.slice(0, at) + (MARKS[k.slice(at)] ?? k.slice(at)); };
 const HANGUL = "ㅁㅠㅊㅇㄷㄹㅎㅗㅑㅓㅏㅣㅡㅜㅐㅔㅂㄱㄴㅅㅕㅍㅈㅌㅛㅋ"; // A..Z 자리의 한글
@@ -445,14 +447,14 @@ const bound = (k) => {
 function labels() {
   const say = (id, act, name) => $(id).setAttribute("hint", keyName(act) ? `${name} (${keyName(act)})` : name);
   // 목록의 끝에서는 반대쪽으로 돈다. 하나뿐이면 처음부터
-  const near = (by, name) => list.length > 1 ? `${name}: ${list.at((current + by) % list.length).name}` : "처음부터";
-  say("prev", "prev", near(-1, "이전"));
-  say("next", "next", near(1, "다음"));
-  for (const [id, act, name] of [["play", "toggle", "재생/일시정지"], ["mute", "mute", "음소거"], ["cc", "captions", "자막 켜기/끄기"], ["menu", "list", "재생 목록"], ["full", "full", "전체 화면"], ["set-b", "settings", "설정"]]) say(id, act, name);
+  const near = (by, name) => list.length > 1 ? `${name}: ${list.at((current + by) % list.length).name}` : tr("처음부터");
+  say("prev", "prev", near(-1, tr("이전")));
+  say("next", "next", near(1, tr("다음")));
+  for (const [id, act, name] of [["play", "toggle", tr("재생/일시정지")], ["mute", "mute", tr("음소거")], ["cc", "captions", tr("자막 켜기/끄기")], ["menu", "list", tr("재생 목록")], ["full", "full", tr("전체 화면")], ["set-b", "settings", tr("설정")]]) say(id, act, name);
 }
 let waiting = null; // 새 키를 기다리는 일
 const tellKeys = (m) => { $("keys-msg").textContent = m; };
-const HOW = "바꿀 것을 누른 뒤 새 키를 누르세요. Ctrl·Alt·Shift 와 함께 눌러도 됩니다.";
+const HOW = tr("바꿀 것을 누른 뒤 새 키를 누르세요. Ctrl·Alt·Shift 와 함께 눌러도 됩니다.");
 function shortcuts() {
   labels();
   if (!$("keys").children.length) {
@@ -460,7 +462,7 @@ function shortcuts() {
     tellKeys(HOW);
   }
   for (const b of $("keys").querySelectorAll("ui-button")) {
-    const act = b.dataset.act, now = waiting === act ? "키를 누르세요" : keyName(act) || "없음";
+    const act = b.dataset.act, now = waiting === act ? tr("키를 누르세요") : keyName(act) || tr("없음");
     b.setAttribute("aria-pressed", String(waiting === act));
     b.setAttribute("label", `${ACTS[act][0]}: ${now}`);
     b.text = now;
@@ -468,7 +470,7 @@ function shortcuts() {
 }
 function listenFor(act) {
   waiting = act;
-  tellKeys(act ? "Esc 는 그만두기, Backspace 는 단축키 없애기입니다." : HOW);
+  tellKeys(act ? tr("Esc 는 그만두기, Backspace 는 단축키 없애기입니다.") : HOW);
   shortcuts();
 }
 async function assign(act, key) {
@@ -478,7 +480,7 @@ async function assign(act, key) {
   put(act, key);
   prefs = (await call("preferences_set", { value: { ...prefs, keys } })) ?? prefs;
   listenFor(null);
-  if (other) tellKeys(`${ACTS[other][0]}에 쓰던 키라서 그쪽은 없앴습니다.`);
+  if (other) tellKeys(tr("{0}에 쓰던 키라서 그쪽은 없앴습니다.", ACTS[other][0]));
 }
 addEventListener("keydown", (e) => {
   if (!waiting) return;
@@ -487,7 +489,7 @@ addEventListener("keydown", (e) => {
   const k = pressed(e);
   if (!k || e.repeat) return;
   if (k === "Escape") return listenFor(null);
-  if (/(^|\+)(Tab|Enter|Escape)$/.test(k)) return tellKeys("Tab·Enter·Esc 는 단축키로 쓸 수 없습니다. 다른 키를 누르세요.");
+  if (/(^|\+)(Tab|Enter|Escape)$/.test(k)) return tellKeys(tr("Tab·Enter·Esc 는 단축키로 쓸 수 없습니다. 다른 키를 누르세요."));
   assign(waiting, k === "Backspace" ? "" : k);
 }, true);
 addEventListener("pointerdown", (e) => { if (waiting && e.target.closest?.("ui-button")?.dataset.act !== waiting) listenFor(null); }, true);
@@ -503,7 +505,7 @@ function fill() {
     const el = field(k);
     if (!el) continue; // 단축키는 따로 그린다
     // 파일을 손으로 고쳤거나 지운 글꼴이라 목록에 없는 값이면 그 값을 넣어 보인다
-    if (el.options && !el.options.some((o) => o.value === String(v))) el.options = [...el.options, { value: String(v), label: k === "skip_seconds" ? `${v}초` : k === "subtitle_background" ? `${v * 100}%` : k === "audio_device" ? "연결되지 않은 장치" : v }];
+    if (el.options && !el.options.some((o) => o.value === String(v))) el.options = [...el.options, { value: String(v), label: k === "skip_seconds" ? tr("{0}초", v) : k === "subtitle_background" ? `${v * 100}%` : k === "audio_device" ? tr("연결되지 않은 장치") : v }];
     el.value = v;
   }
   sample();
@@ -513,7 +515,7 @@ function fill() {
 function sample() {
   const v = (k) => field(`subtitle_${k}`).value, el = $("sample").firstElementChild, tall = v("place") !== "bottom";
   $("sample").className = v("place");
-  el.textContent = tall ? wide("자막 A1") : "자막 Aa 12";
+  el.textContent = tall ? wide(tr("자막 A1")) : tr("자막 Aa 12");
   paint(el.style, (tall ? 16 : 22) * v("scale"), v);
 }
 /// 자막의 모양을 입힌다. v 는 설정 값을 주는 것
@@ -539,7 +541,7 @@ function upright() {
 }
 addEventListener("resize", upright);
 field("subtitle_scale").words = (v) => `${Math.round(v * 100)}%`;
-field("subtitle_outline").words = (v) => v ? String(v) : "없음";
+field("subtitle_outline").words = (v) => v ? String(v) : tr("없음");
 for (const k of ["subtitle_scale", "subtitle_outline"]) field(k).addEventListener("slide", sample);
 /// 지금 엔진이 못 하는 것은 설정에서도 감춘다
 function allowed() {
@@ -554,7 +556,7 @@ function allowed() {
 async function outputs() {
   const l = (await call("audio_devices")) ?? [];
   $("set-out").hidden = !l.length && !prefs.audio_device;
-  field("audio_device").options = [{ value: "", label: "시스템 기본" }, ...l.map((d) => ({ value: d.id, label: d.name }))];
+  field("audio_device").options = [{ value: "", label: tr("시스템 기본") }, ...l.map((d) => ({ value: d.id, label: d.name }))];
 }
 let families;
 async function settings() {
@@ -572,7 +574,7 @@ async function settings() {
   $("set").open();
   show();
   const a = await call("about");
-  if (a) $("about").replaceChildren(...["버전", a.version, "재생 엔진", a.engine, "설정 위치", a.config, "라이선스", "MIT 또는 Apache-2.0"].map((x) => h("span", {}, x)));
+  if (a) $("about").replaceChildren(...[tr("버전"), a.version, tr("재생 엔진"), a.engine, tr("설정 위치"), a.config, tr("라이선스"), tr("MIT 또는 Apache-2.0")].map((x) => h("span", {}, x)));
 }
 /// 엔진을 바꾼다. 보던 것은 앱이 이어 열고, 엔진이 모르는 화면 쪽 값은 다시 알려 준다
 async function engine(name) {
@@ -590,7 +592,13 @@ async function engine(name) {
 }
 when("set", "change", async ({ target: el }) => {
   if (el.name === "engine") return engine(el.value);
+  const spoke = prefs.language;
   prefs = (await call("preferences_set", { value: { ...prefs, [el.name]: typeof prefs[el.name] === "number" ? Number(el.value) : el.value } })) ?? prefs;
+  if (prefs.language !== spoke) {
+    // 말은 화면을 만들 때 입힌다. 다시 만들고, 앱이 모르는 것만 넘겨준다
+    sessionStorage.setItem("again", JSON.stringify({ speed, fit }));
+    return location.reload();
+  }
   fill();
   upright();
 });
@@ -601,7 +609,7 @@ when("set-sub-reset", "press", async () => {
   upright();
 });
 when("set-b", "press", settings);
-const forget = async () => { await call("recent_clear"); recent(); note1("기록을 지웠습니다"); };
+const forget = async () => { await call("recent_clear"); recent(); note1(tr("기록을 지웠습니다")); };
 when("set-clear", "press", forget);
 
 // 제목 줄 끌기. 누르자마자 시작하면 창 관리자가 마우스를 가져가 두 번 누르기를 알 수 없다 — 움직인 뒤에 시작한다
@@ -630,7 +638,7 @@ when("w-close", "press", host.close);
 host.onWindow(({ maximized, fullscreen }) => {
   document.body.classList.toggle("max", maximized || fullscreen);
   $("w-max").icon = maximized || fullscreen ? "restore" : "max";
-  $("w-max").setAttribute("label", fullscreen ? "전체 화면 끝내기" : maximized ? "이전 크기로" : "최대화");
+  $("w-max").setAttribute("label", fullscreen ? tr("전체 화면 끝내기") : maximized ? tr("이전 크기로") : tr("최대화"));
   $("full").icon = fullscreen ? "full-exit" : "full";
 });
 
@@ -642,8 +650,8 @@ const panel = () => {
   draw();
 };
 
-when("pick", "press", () => call("player_pick", { add: false }));
-when("add", "press", () => call("player_pick", { add: true }));
+when("pick", "press", () => call("player_pick", { add: false, names: FILES }));
+when("add", "press", () => call("player_pick", { add: true, names: FILES }));
 when("url", "send", (e) => call("player_open_address", e.detail));
 when("prev", "press", () => step(-1));
 when("next", "press", () => step(1));
@@ -687,7 +695,7 @@ addEventListener("pointerdown", (e) => {
     if (state !== "playing") return release();
     fast = rushed = true;
     call("player_speed", { speed: FAST });
-    $("fast").say(`${FAST}배속`);
+    $("fast").say(tr("{0}배속", FAST));
     if ($("list").hidden) hide();
   }, HOLD);
 });
@@ -722,8 +730,12 @@ await host.onPlayer((u) => {
 });
 prefs = (await call("preferences_get")) ?? prefs;
 labels();
+const again = JSON.parse(sessionStorage.getItem("again")); // 말을 바꿔 화면을 다시 만들었다
+sessionStorage.removeItem("again");
+if (again) ({ speed, fit } = again);
 const info = await call("player_ready");
 caps = info?.capabilities ?? {};
 draw();
+if (again) settings();
 await Promise.race([info?.opening ? first : lists, wait(700)]);
 document.body.classList.remove("boot");

@@ -60,7 +60,8 @@
 <ui-dialog id="sub-dlg" heading="서버에서 자막 고르기" closable><p id="sub-at"></p><div id="sub-list"></div><p id="sub-msg" role="status"></p></ui-dialog>
 <ui-dialog id="facts" heading="미디어 정보" closable><div></div></ui-dialog>
 <ui-dialog id="set" heading="설정" closable wide><ui-tabs label="설정">
-  <ui-tab name="재생" icon="play">
+  <ui-tab name="재생@탭" icon="play">
+    <ui-row label="언어 (Language)"><ui-select name="language"><ui-option value="">시스템 언어</ui-option><ui-option value="ko" lang="ko">한국어@이름</ui-option><ui-option value="en">English</ui-option><ui-option value="ja">日本語</ui-option><ui-option value="zh">简体中文</ui-option></ui-select></ui-row>
     <ui-row label="보던 자리부터 이어보기"><ui-switch name="resume"></ui-switch></ui-row>
     <ui-row label="끝나면 목록의 다음 영상 재생"><ui-switch name="autoplay_next"></ui-switch></ui-row>
     <ui-row label="← → 로 이동하는 간격"><ui-select name="skip_seconds"><ui-option value="5">5초</ui-option><ui-option value="10">10초</ui-option><ui-option value="30">30초</ui-option></ui-select></ui-row>
@@ -81,12 +82,12 @@
     <ui-row label="테두리 두께"><ui-slider name="subtitle_outline" min="0" max="8" step="0.5" snap></ui-slider></ui-row>
     <ui-row label="배경"><ui-select name="subtitle_background"><ui-option value="0">없음</ui-option><ui-option value="0.5">반투명</ui-option><ui-option value="0.8">진하게</ui-option></ui-select></ui-row>
     <ui-row label="모양이 정해진 자막에도 적용" note="ASS 자막의 글꼴과 색을 위의 것으로 바꿉니다. 화면 속 글자가 어색해질 수 있습니다"><ui-switch name="subtitle_force"></ui-switch></ui-row>
-    <ui-row label="자막 모양"><ui-button id="set-sub-reset">처음으로</ui-button></ui-row>
+    <ui-row label="자막 모양"><ui-button id="set-sub-reset">처음으로@되돌리기</ui-button></ui-row>
   </ui-tab>
   <ui-tab id="set-keys" name="단축키" icon="keys">
     <p id="keys-msg" role="status"></p>
     <div id="keys"></div>
-    <ui-row label="단축키 모두"><ui-button id="keys-reset">처음으로</ui-button></ui-row>
+    <ui-row label="단축키 모두"><ui-button id="keys-reset">처음으로@되돌리기</ui-button></ui-row>
   </ui-tab>
   <ui-tab name="기록" icon="history">
     <ui-row label="본 영상과 보던 자리 남기기" note="끄면 이어보기와 자막 싱크도 기억하지 않습니다"><ui-switch name="keep_history"></ui-switch></ui-row>
@@ -121,4 +122,4 @@
 <ui-toast id="note" data-over></ui-toast>
 <ui-toast id="fast" data-over></ui-toast>
 <ui-toast id="toast" variant="error" role="alert" data-over></ui-toast>
-<script type="module" src="app.js"></script>
+<script type="module" src="start.js"></script>

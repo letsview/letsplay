@@ -102,6 +102,8 @@ struct Inner {
     /// 엔진이 마지막으로 알린 상태
     state: State,
     notify: Notify,
+    /// 지금 영상에 대해 화면에 마지막으로 알린 것, 종류마다 하나. 화면이 새로 만들어지면 다시 알린다
+    said: Arc<Mutex<Vec<Update>>>,
     paths: AppPaths,
     settings: Settings,
     history: History,
@@ -200,6 +202,14 @@ impl Player {
     pub fn new(paths: AppPaths, make: impl Fn(&str, EventSink) -> Result<Box<dyn MediaEngine>, PlayError> + Send + Sync + 'static, source: Arc<dyn Source>, notify: Notify) -> Self {
         // 엔진의 스레드에서 바로 다음 영상을 열면 서로 기다릴 수 있어, 받아 적기만 하고 따로 처리한다
         let (tx, rx) = channel();
+        let said = Arc::new(Mutex::new(vec![]));
+        let notify: Notify = {
+            let said = said.clone();
+            Arc::new(move |u| {
+                keep(&mut said.lock().unwrap(), &u);
+                notify(u)
+            })
+        };
         let settings = Settings::load(&paths);
         let engine = ready(&make, &settings.preferences.engine, sink(&tx, 0), &settings);
         let inner = Arc::new_cyclic(|me| Mutex::new(Inner {
@@ -207,6 +217,7 @@ impl Player {
             engine_no: 0,
             state: State::Idle,
             notify,
+            said,
             history: History::load(&paths),
             paths,
             settings,
@@ -512,7 +523,12 @@ impl Player {
     }
     /// 지금 목록과 음량을 다시 알린다(화면이 새로 떴을 때)
     pub fn refresh(&self) {
-        self.lock().tell_list();
+        let g = self.lock();
+        let said = g.said.lock().unwrap().clone();
+        for u in said {
+            (g.notify)(u);
+        }
+        g.tell_list();
     }
     /// 앱을 끄기 전에 부른다
     pub fn save(&self) {
@@ -521,6 +537,22 @@ impl Player {
     }
 }
 
+/// 화면이 다시 물으면 알려 줄 것을 적어 둔다. 상태가 맨 앞이다 — 화면은 여는 중이 되면 나머지를 지운다
+fn keep(said: &mut Vec<Update>, u: &Update) {
+    let Update::Engine(e) = u else { return };
+    match e {
+        Event::Error(_) => return,
+        Event::State(State::Opening | State::Idle) => said.clear(),
+        _ => {}
+    }
+    let kind = std::mem::discriminant(e);
+    let old = said.iter_mut().find(|x| matches!(x, Update::Engine(x) if std::mem::discriminant(x) == kind));
+    match (old, e) {
+        (Some(x), _) => *x = u.clone(),
+        (None, Event::State(_)) => said.insert(0, u.clone()),
+        (None, _) => said.push(u.clone()),
+    }
+}
 fn sink(tx: &Sender<(u64, Event)>, no: u64) -> EventSink {
     let tx = Mutex::new(tx.clone());
     Arc::new(move |e| {
@@ -1320,6 +1352,19 @@ mod tests {
             wait(&rx, "다시 재생", state(State::Playing));
             assert!(p.recent(9).is_empty(), "카메라는 최근 본 것에 넣지 않는다");
         }
+    }
+
+    /// 화면이 새로 만들어지면 지금 상태를 다시 듣는다
+    #[test]
+    fn a_new_screen_hears_the_state_again() {
+        let e = Update::Engine;
+        let mut said = vec![];
+        for u in [e(Event::Position(9.0)), e(Event::State(State::Opening)), e(Event::Position(1.0)), e(Event::State(State::Paused)), e(Event::Duration(Some(5.0))), e(Event::Position(2.0)), e(Event::Error(PlayError::new(ErrorKind::Open, "x")))] {
+            keep(&mut said, &u);
+        }
+        assert_eq!(said, [e(Event::State(State::Paused)), e(Event::Position(2.0)), e(Event::Duration(Some(5.0)))]);
+        keep(&mut said, &e(Event::State(State::Idle)));
+        assert_eq!(said, [e(Event::State(State::Idle))]);
     }
 
     /// 한동안 잘 나오다 꺼진 카메라: 포기하지는 않되 간격은 늘린다

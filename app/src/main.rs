@@ -60,7 +60,7 @@ struct Info {
     /// 명령줄로 받은 것을 여는 중 — 시작 화면을 보이지 않고 기다린다
     opening: bool,
 }
-/// 화면이 준비되면 한 번 부른다. 명령줄로 받은 것은 그때 연다
+/// 화면이 준비되면 부른다(말을 바꾸면 다시). 명령줄로 받은 것은 처음에만 연다
 #[tauri::command(async)]
 fn player_ready(p: P) -> Result<Info, PlayError> {
     static FIRST: std::sync::Once = std::sync::Once::new();
@@ -80,15 +80,15 @@ fn player_open_address(p: P, input: String) -> Done {
     p.open(vec![Media::parse(&input)?])
 }
 #[tauri::command(async)]
-fn player_pick(app: AppHandle, p: P, add: bool) -> Done {
-    let picked = app.dialog().file().add_filter("영상·음악", MEDIA_EXTENSIONS).add_filter("모든 파일", &["*"]).blocking_pick_files().unwrap_or_default();
+fn player_pick(app: AppHandle, p: P, add: bool, names: [String; 2]) -> Done {
+    let picked = app.dialog().file().add_filter(&names[0], MEDIA_EXTENSIONS).add_filter(&names[1], &["*"]).blocking_pick_files().unwrap_or_default();
     let list = picked.into_iter().filter_map(|f| f.into_path().ok()).map(Media::file).collect();
     if add { p.enqueue(list) } else { p.open(list) }
 }
-/// 보고 있는 영상에 붙일 자막. 고른 것이 없으면 false
+/// 보고 있는 영상에 붙일 자막. names 는 고르는 창에 보일 [자막, 모든 파일]. 고른 것이 없으면 false
 #[tauri::command(async)]
-fn player_pick_subtitle(app: AppHandle, p: P) -> Result<bool, PlayError> {
-    let mut d = app.dialog().file().add_filter("자막", SUBTITLE_EXTENSIONS).add_filter("모든 파일", &["*"]);
+fn player_pick_subtitle(app: AppHandle, p: P, names: [String; 2]) -> Result<bool, PlayError> {
+    let mut d = app.dialog().file().add_filter(&names[0], SUBTITLE_EXTENSIONS).add_filter(&names[1], &["*"]);
     if let Some(f) = p.folder() {
         d = d.set_directory(f);
     }

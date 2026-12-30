@@ -1,6 +1,7 @@
 // 화면 부품. 브라우저의 기본 요소(button·input·svg …)는 여기서만 쓴다 — 앱은 ui-* 만 안다.
 // 모양은 kit.css(뼈대)와 theme/*.css(색·글꼴·모서리)에 있다. 앱의 사정(재생·서버)은 모른다.
 import { icon } from "./icons.js";
+import { tr } from "../lang/index.js";
 
 /// 요소 만들기. on* 은 이벤트, 함수·객체는 속성(property), 나머지는 HTML 속성
 export function h(tag, props = {}, ...kids) {
@@ -188,7 +189,7 @@ class Color extends Part {
   build() {
     this.face = h("i");
     this.b = h("button", { type: "button", "aria-haspopup": "dialog", "aria-expanded": "false", "aria-label": this.getAttribute("label"), onclick: () => (this.box.hidden ? this.open() : this.close()) }, this.face, icon("down"));
-    this.i = h("input", { type: "text", maxlength: 7, spellcheck: "false", autocomplete: "off", "aria-label": "색 번호" });
+    this.i = h("input", { type: "text", maxlength: 7, spellcheck: "false", autocomplete: "off", "aria-label": tr("색 번호") });
     this.i.addEventListener("change", (e) => { e.stopPropagation(); this.typed(); });
     this.box = h("div", { class: "ui-pop", hidden: true }, h("div", {}, ...(this.getAttribute("colors") ?? "").split(",").map((c) => h("button", { type: "button", "aria-label": c, "data-color": c, style: `background:${c}`, onclick: () => { this.pick(c); this.close(); this.b.focus(); } }))), this.i);
     this.append(this.b, this.box);
@@ -282,7 +283,7 @@ class Dialog extends Part {
     this.setAttribute("role", "dialog");
     this.setAttribute("aria-label", this.getAttribute("heading"));
     this.hidden = true;
-    const x = this.hasAttribute("closable") ? [h("ui-button", { variant: "icon", icon: "close", label: "닫기", onpress: () => this.close() })] : [];
+    const x = this.hasAttribute("closable") ? [h("ui-button", { variant: "icon", icon: "close", label: tr("닫기"), onpress: () => this.close() })] : [];
     this.head = h("h2", {}, this.getAttribute("heading"));
     this.prepend(h("header", {}, this.head, ...x));
   }
@@ -460,7 +461,7 @@ export function editMenu(e, close) {
     document.execCommand(cmd);
   } });
   const open = on && i?.type !== "password"; // 비밀번호는 밖으로 내보내지 않는다
-  return i ? [run("잘라내기", "Ctrl+X", "cut", open), run("복사", "Ctrl+C", "copy", open), run("붙여넣기", "Ctrl+V", "paste", true), { line: true }, run("모두 선택", "Ctrl+A", "selectAll", i.value)] : [run("복사", "Ctrl+C", "copy", true)];
+  return i ? [run(tr("잘라내기"), "Ctrl+X", "cut", open), run(tr("복사"), "Ctrl+C", "copy", open), run(tr("붙여넣기"), "Ctrl+V", "paste", true), { line: true }, run(tr("모두 선택"), "Ctrl+A", "selectAll", i.value)] : [run(tr("복사"), "Ctrl+C", "copy", true)];
 }
 
 // 도움말. hint 속성이 있는 것에 마우스를 올리면 나온다
