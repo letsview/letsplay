@@ -28,6 +28,7 @@ class Part extends HTMLElement {
     this.update();
   }
   connectedCallback() { this.init(); }
+  build() {}
   /// 같은 값을 다시 넣는 것으로는 그리지 않는다. 누르는 사이에 속이 새것으로 바뀌면 누름이 사라진다
   attributeChangedCallback(_, was, now) { if (this.made && was !== now) this.update(); }
   update() {}
@@ -369,7 +370,7 @@ class Menu extends Part {
       e.preventDefault();
       e.stopPropagation();
     });
-    outside(this, (e) => (this.spot || !this.from.contains(e.target)) && this.close());
+    outside(this, (e) => !this.hidden && (this.spot || !this.from.contains(e.target)) && this.close());
   }
   toggle(from, page) {
     if (!this.hidden) return this.close();
