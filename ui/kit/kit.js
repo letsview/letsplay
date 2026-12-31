@@ -24,12 +24,15 @@ class Part extends HTMLElement {
     if (this.made) return;
     this.made = true;
     this.build();
+    this.tongue();
     this.update();
   }
   connectedCallback() { this.init(); }
   /// 같은 값을 다시 넣는 것으로는 그리지 않는다. 누르는 사이에 속이 새것으로 바뀌면 누름이 사라진다
   attributeChangedCallback(_, was, now) { if (this.made && was !== now) this.update(); }
   update() {}
+  /// 속성에 적힌 말을 화면에 옮긴다. 만들 때와 말을 바꿨을 때 부른다
+  tongue() {}
   get disabled() { return this.hasAttribute("disabled"); }
   set disabled(v) { this.toggleAttribute("disabled", !!v); }
 }
@@ -60,9 +63,13 @@ class Button extends Part {
 /// 누를 수 있는 한 줄 <ui-item icon name note current> — press
 class Item extends Part {
   build() {
-    const [i, name, note] = ["icon", "name", "note"].map((k) => this.getAttribute(k));
-    this.setAttribute("hint", name);
-    this.append(h("button", { type: "button", "aria-current": this.hasAttribute("current") && "true", onclick: () => tell(this, "press") }, ...(i ? [icon(i)] : []), h("span", {}, name), h("small", {}, note ?? "")));
+    const i = this.getAttribute("icon");
+    this.append(h("button", { type: "button", "aria-current": this.hasAttribute("current") && "true", onclick: () => tell(this, "press") }, ...(i ? [icon(i)] : []), (this.name = h("span")), (this.note = h("small"))));
+  }
+  tongue() {
+    this.name.textContent = this.getAttribute("name");
+    this.note.textContent = this.getAttribute("note") ?? "";
+    this.setAttribute("hint", this.getAttribute("name"));
   }
 }
 
@@ -72,7 +79,6 @@ class Slider extends Part {
   build() {
     this.tabIndex = 0;
     this.setAttribute("role", "slider");
-    this.setAttribute("aria-label", this.getAttribute("label") ?? "");
     this.append(h("div", { class: "track" }, (this.fill = h("div", { class: "fill" }))), (this.knob = h("div", { class: "knob" })));
     this.v = this.num("value", 0);
     this.held = false;
@@ -106,6 +112,10 @@ class Slider extends Part {
       this.done();
     });
   }
+  tongue() {
+    this.setAttribute("aria-label", this.getAttribute("label") ?? "");
+    this.put(this.v); // words 의 말이 바뀌었을 수 있다
+  }
   num(k, d) { return this.hasAttribute(k) ? Number(this.getAttribute(k)) : d; }
   at(e) {
     const r = this.getBoundingClientRect(), lo = this.num("min", 0), hi = this.num("max", 100);
@@ -135,9 +145,10 @@ class Slider extends Part {
 /// <ui-switch name label> — change
 class Switch extends Part {
   build() {
-    this.b = h("button", { type: "button", role: "switch", "aria-checked": "false", "aria-label": this.getAttribute("label"), onclick: () => { this.checked = !this.checked; tell(this, "change"); } }, h("i"));
+    this.b = h("button", { type: "button", role: "switch", "aria-checked": "false", onclick: () => { this.checked = !this.checked; tell(this, "change"); } }, h("i"));
     this.append(this.b);
   }
+  tongue() { this.b.setAttribute("aria-label", this.getAttribute("label") ?? ""); }
   get name() { return this.getAttribute("name"); }
   get checked() { return this.b.getAttribute("aria-checked") === "true"; }
   set checked(v) { this.b.setAttribute("aria-checked", String(!!v)); }
@@ -148,9 +159,10 @@ class Switch extends Part {
 /// <ui-select name label><ui-option value>글자</ui-option>…</ui-select> — change. options = [{ value, label }] 로도 바꾼다
 class Select extends Part {
   build() {
-    this.list = [...this.querySelectorAll("ui-option")].map((o) => ({ value: o.getAttribute("value"), label: o.textContent }));
+    this.given = [...this.querySelectorAll("ui-option")]; // 떼어 내도 적힌 말은 옮겨진다
+    this.list = this.given.map((o) => ({ value: o.getAttribute("value"), label: o.textContent }));
     this.face = h("span");
-    this.b = h("button", { type: "button", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-label": this.getAttribute("label"), onclick: () => (this.box.hidden ? this.open() : this.close()) }, this.face, icon("down"));
+    this.b = h("button", { type: "button", "aria-haspopup": "listbox", "aria-expanded": "false", onclick: () => (this.box.hidden ? this.open() : this.close()) }, this.face, icon("down"));
     this.box = h("div", { class: "ui-pop", role: "listbox", hidden: true });
     this.replaceChildren(this.b, this.box);
     this.addEventListener("keydown", (e) => {
@@ -167,6 +179,10 @@ class Select extends Part {
     outside(this, () => this.close());
     addEventListener("scroll", (e) => { if (!this.box.contains(e.target)) this.close(); }, true);
     this.value = this.list[0]?.value;
+  }
+  tongue() {
+    this.b.setAttribute("aria-label", this.getAttribute("label") ?? "");
+    this.options = this.list.map((o) => ({ ...o, label: this.given.find((g) => g.getAttribute("value") === o.value)?.textContent ?? o.label }));
   }
   get name() { return this.getAttribute("name"); }
   get options() { return this.list; }
@@ -188,8 +204,8 @@ class Select extends Part {
 class Color extends Part {
   build() {
     this.face = h("i");
-    this.b = h("button", { type: "button", "aria-haspopup": "dialog", "aria-expanded": "false", "aria-label": this.getAttribute("label"), onclick: () => (this.box.hidden ? this.open() : this.close()) }, this.face, icon("down"));
-    this.i = h("input", { type: "text", maxlength: 7, spellcheck: "false", autocomplete: "off", "aria-label": tr("색 번호") });
+    this.b = h("button", { type: "button", "aria-haspopup": "dialog", "aria-expanded": "false", onclick: () => (this.box.hidden ? this.open() : this.close()) }, this.face, icon("down"));
+    this.i = h("input", { type: "text", maxlength: 7, spellcheck: "false", autocomplete: "off" });
     this.i.addEventListener("change", (e) => { e.stopPropagation(); this.typed(); });
     this.box = h("div", { class: "ui-pop", hidden: true }, h("div", {}, ...(this.getAttribute("colors") ?? "").split(",").map((c) => h("button", { type: "button", "aria-label": c, "data-color": c, style: `background:${c}`, onclick: () => { this.pick(c); this.close(); this.b.focus(); } }))), this.i);
     this.append(this.b, this.box);
@@ -204,6 +220,10 @@ class Color extends Part {
     });
     outside(this, () => this.close());
     addEventListener("scroll", () => this.close(), true);
+  }
+  tongue() {
+    this.b.setAttribute("aria-label", this.getAttribute("label") ?? "");
+    this.i.setAttribute("aria-label", tr("색 번호"));
   }
   get name() { return this.getAttribute("name"); }
   get value() { return this.v; }
@@ -227,10 +247,16 @@ function place(box, b) {
 class Field extends Part {
   build() {
     const a = (k) => this.getAttribute(k);
-    this.i = h("input", { type: a("type") ?? "text", placeholder: a("placeholder"), "aria-label": a("label"), spellcheck: "false", autocomplete: "off" });
+    this.i = h("input", { type: a("type") ?? "text", spellcheck: "false", autocomplete: "off" });
     this.i.addEventListener("input", () => this.removeAttribute("invalid"));
     this.i.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); this.closest("ui-form")?.submit(); } });
-    this.append(...(this.hasAttribute("bare") ? [] : [h("span", { onclick: () => this.i.focus() }, a("label") ?? "")]), this.i);
+    this.append(...(this.hasAttribute("bare") ? [] : [(this.top = h("span", { onclick: () => this.i.focus() }))]), this.i);
+  }
+  tongue() {
+    const label = this.getAttribute("label") ?? "";
+    if (this.top) this.top.textContent = label;
+    this.i.setAttribute("aria-label", label);
+    this.i.placeholder = this.getAttribute("placeholder") ?? "";
   }
   get name() { return this.getAttribute("name"); }
   get value() { return this.i.value; }
@@ -256,10 +282,11 @@ class Form extends Part {
 class Fold extends Part {
   build() {
     this.body = h("div", {}, ...this.childNodes);
-    this.b = h("button", { type: "button", onclick: () => { this.open = !this.open; } }, icon("down"), this.getAttribute("label"));
+    this.b = h("button", { type: "button", onclick: () => { this.open = !this.open; } }, icon("down"), (this.name = new Text()));
     this.append(this.b, this.body);
     this.open = false;
   }
+  tongue() { this.name.data = this.getAttribute("label") ?? ""; }
   get open() { return !this.body.hidden; }
   set open(v) { this.body.hidden = !v; this.b.setAttribute("aria-expanded", String(!!v)); }
 }
@@ -267,12 +294,18 @@ class Fold extends Part {
 /// 설정 한 줄 <ui-row label note> 부품 </ui-row>. 스위치가 있으면 줄 어디를 눌러도 바뀐다
 class Row extends Part {
   build() {
-    const label = this.getAttribute("label"), note = this.getAttribute("note"), s = this.querySelector("ui-switch");
-    for (const p of this.querySelectorAll("ui-switch,ui-select,ui-color,ui-slider")) { p.init(); (p.b ?? p).setAttribute("aria-label", label); }
+    const s = this.querySelector("ui-switch");
+    for (const p of this.parts) p.init();
     const bar = this.querySelector("ui-slider");
     if (bar) { bar.before(bar.out = h("output")); bar.put(bar.v); }
-    this.prepend(h("div", {}, label, ...(note ? [h("small", {}, note)] : [])));
+    this.prepend((this.head = h("div")));
     if (s) this.addEventListener("click", (e) => { if (!s.contains(e.target)) s.b.click(); });
+  }
+  get parts() { return this.querySelectorAll("ui-switch,ui-select,ui-color,ui-slider"); }
+  tongue() {
+    const label = this.getAttribute("label"), note = this.getAttribute("note");
+    this.head.replaceChildren(label, ...(note ? [h("small", {}, note)] : []));
+    for (const p of this.parts) (p.b ?? p).setAttribute("aria-label", label);
   }
 }
 
@@ -281,11 +314,14 @@ let shown = null;
 class Dialog extends Part {
   build() {
     this.setAttribute("role", "dialog");
-    this.setAttribute("aria-label", this.getAttribute("heading"));
     this.hidden = true;
-    const x = this.hasAttribute("closable") ? [h("ui-button", { variant: "icon", icon: "close", label: tr("닫기"), onpress: () => this.close() })] : [];
-    this.head = h("h2", {}, this.getAttribute("heading"));
-    this.prepend(h("header", {}, this.head, ...x));
+    this.x = this.hasAttribute("closable") && h("ui-button", { variant: "icon", icon: "close", onpress: () => this.close() });
+    this.head = h("h2");
+    this.prepend(h("header", {}, this.head, ...(this.x ? [this.x] : [])));
+  }
+  tongue() {
+    this.heading = this.getAttribute("heading");
+    if (this.x) this.x.setAttribute("label", tr("닫기"));
   }
   set heading(v) { this.head.textContent = v; this.setAttribute("aria-label", v); }
   open() {
@@ -389,11 +425,10 @@ class Menu extends Part {
 class Tabs extends Part {
   build() {
     this.pages = [...this.children];
-    this.nav = h("nav", { role: "tablist", "aria-label": this.getAttribute("label"), "aria-orientation": "vertical" });
+    this.nav = h("nav", { role: "tablist", "aria-orientation": "vertical" });
     for (const p of this.pages) {
-      p.tab = h("button", { type: "button", role: "tab", onclick: () => this.pick(p) }, icon(p.getAttribute("icon")), h("span", {}, p.getAttribute("name")));
+      p.tab = h("button", { type: "button", role: "tab", onclick: () => this.pick(p) }, icon(p.getAttribute("icon")), h("span"));
       p.setAttribute("role", "tabpanel");
-      p.setAttribute("aria-label", p.getAttribute("name"));
       this.nav.append(p.tab);
     }
     this.nav.addEventListener("keydown", (e) => {
@@ -405,6 +440,14 @@ class Tabs extends Part {
     });
     this.prepend(this.nav);
     this.pick(this.pages[0]);
+  }
+  tongue() {
+    this.nav.setAttribute("aria-label", this.getAttribute("label") ?? "");
+    for (const p of this.pages) {
+      const name = p.getAttribute("name");
+      p.tab.lastChild.textContent = name;
+      p.setAttribute("aria-label", name);
+    }
   }
   pick(page) {
     this.page = page;
@@ -436,6 +479,9 @@ class Toast extends Part {
   clear() { this.hidden = true; }
 }
 class Spinner extends Part {}
+
+/// 말을 바꾼 뒤 부품들이 적힌 말을 다시 읽게 한다. 속의 것부터 — 설정 한 줄은 속 부품에 제 이름을 붙인다
+export const retell = () => { for (const p of [...document.body.querySelectorAll("*")].reverse()) if (p instanceof Part && p.made) p.tongue(); };
 
 /// 위아래 화살표로 옮기기
 function walk(box, e) {

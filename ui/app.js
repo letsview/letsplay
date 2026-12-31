@@ -1,14 +1,17 @@
 import { host } from "./host.js";
-import { tr, said } from "./lang/index.js";
-import { h, dialog, typing, editMenu, unhint } from "./kit/kit.js";
+import { tr, said, use, repage } from "./lang/index.js";
+import { h, dialog, typing, editMenu, unhint, retell } from "./kit/kit.js";
 const $ = (id) => document.getElementById(id);
+/// 미리 옮겨 두는 말. 말을 바꾸면 다시 옮긴다
+const spokenFor = [], inWords = (f) => { spokenFor.push(f); f(); };
 const when = (id, type, f) => $(id).addEventListener(type, f);
 
 let caps = {}, state = "idle", pos = 0, dur = null, list = [], current = null, net = false, at = null, live = false, speed = 1, fit = 0, seen = false, loud = 100, hideAt, prefs = { skip_seconds: 5 };
 let own = { audio: [], subtitle: [] }, lastSubtitle = null;
 
 const call = (cmd, args) => host.call(cmd, args).catch((e) => toast(e?.kind === "subtitle" ? why(e) : said(e?.message ?? String(e))));
-const FILES = [tr("영상·음악"), tr("모든 파일")]; // 파일 고르는 창에 보일 이름
+let FILES; // 파일 고르는 창에 보일 이름
+inWords(() => { FILES = [tr("영상·음악"), tr("모든 파일")]; });
 const why = (e) => e?.kind === "subtitle" ? `${WHY.subtitle} — ${said(e.message)}` : WHY[e?.kind] ?? said(e?.message ?? String(e));
 const toast = (m) => $("toast").say(m, 5);
 const clock = (s) => {
@@ -146,7 +149,8 @@ async function subtitles(folder) {
 let card = null; // 풀고 있는 그래픽 카드
 const FORMATS = { matroska: "Matroska (MKV·WebM)", mkv: "Matroska (MKV·WebM)", mov: "MP4·MOV", mpegts: "MPEG-TS", mpeg: "MPEG-PS", asf: "ASF (WMV)", flv: "FLV", rtsp: "RTSP", hls: "HLS" };
 const CODECS = { h264: "H.264 (AVC)", hevc: "H.265 (HEVC)", av1: "AV1", vp9: "VP9", vp8: "VP8", mpeg4: "MPEG-4", mpeg2video: "MPEG-2", aac: "AAC", ac3: "Dolby Digital (AC-3)", eac3: "Dolby Digital Plus (E-AC-3)", truehd: "Dolby TrueHD", dts: "DTS", opus: "Opus", vorbis: "Vorbis", flac: "FLAC", mp3: "MP3" };
-const TAGS = [["title", tr("제목")], ["artist", tr("만든이")], ["album", tr("앨범")], ["show", tr("프로그램")], ["genre", tr("장르")], ["date", tr("날짜")], ["creation_time", tr("만든 때")], ["comment", tr("설명")], ["description", tr("설명")], ["copyright", tr("저작권")], ["encoder", tr("만든 프로그램")]];
+let TAGS;
+inWords(() => { TAGS = [["title", tr("제목")], ["artist", tr("만든이")], ["album", tr("앨범")], ["show", tr("프로그램")], ["genre", tr("장르")], ["date", tr("날짜")], ["creation_time", tr("만든 때")], ["comment", tr("설명")], ["description", tr("설명")], ["copyright", tr("저작권")], ["encoder", tr("만든 프로그램")]]; });
 const speedOf = (b) => !b ? null : b >= 1e6 ? `${(b / 1e6).toFixed(1)} Mbps` : `${Math.round(b / 1e3)} kbps`;
 async function facts() {
   const d = await call("media_details");
@@ -185,7 +189,8 @@ async function facts() {
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2], pace = (v) => v === 1 ? tr("보통") : tr("{0}배", v);
 const speedPage = () => ({ title: tr("재생 속도"), items: SPEEDS.map((v) => ({ label: pace(v), checked: v === speed, press: () => { speed = v; call("player_speed", { speed: v }); } })) });
 /// 화면 비율. 앱을 끌 때까지 남는다
-const FITS = [[tr("원본"), "original"], ["16:9", { ratio: 16 / 9 }], ["4:3", { ratio: 4 / 3 }], ["1.85:1", { ratio: 1.85 }], ["2.35:1", { ratio: 2.35 }], [tr("잘라서 채우기"), "crop"], [tr("늘려서 채우기"), "stretch"]];
+let FITS;
+inWords(() => { FITS = [[tr("원본"), "original"], ["16:9", { ratio: 16 / 9 }], ["4:3", { ratio: 4 / 3 }], ["1.85:1", { ratio: 1.85 }], ["2.35:1", { ratio: 2.35 }], [tr("잘라서 채우기"), "crop"], [tr("늘려서 채우기"), "stretch"]]; });
 function reshape(i) {
   if (!caps.fit || !seen) return;
   fit = i % FITS.length;
@@ -235,7 +240,8 @@ addEventListener("contextmenu", (e) => {
   $("options").at(e.clientX, e.clientY, edit ? () => ({ items: edit }) : quick);
 });
 
-const WHY = { auth: tr("계정이나 비밀번호가 맞지 않습니다"), open: tr("열지 못했습니다 — 파일이 없거나 서버에 연결할 수 없습니다"), format: tr("재생할 수 없는 형식입니다"), no_seek: tr("이 서버에서는 볼 수 없는 영상입니다 — 서버가 파일 중간부터 읽기(Range)를 지원하지 않습니다. 내려받아서 여세요"), subtitle: tr("자막을 열지 못했습니다") };
+let WHY;
+inWords(() => { WHY = { auth: tr("계정이나 비밀번호가 맞지 않습니다"), open: tr("열지 못했습니다 — 파일이 없거나 서버에 연결할 수 없습니다"), format: tr("재생할 수 없는 형식입니다"), no_seek: tr("이 서버에서는 볼 수 없는 영상입니다 — 서버가 파일 중간부터 읽기(Range)를 지원하지 않습니다. 내려받아서 여세요"), subtitle: tr("자막을 열지 못했습니다") }; });
 // ── 서버(WebDAV) — at = { id, folder, server }. folder 는 서버가 준 자리(퍼센트 인코딩)를 그대로 쓴다
 const size = (n) => n == null ? "" : n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(0)} MB` : `${(n / 1e9).toFixed(1)} GB`;
 /// 등록한 것의 목록(서버·카메라)
@@ -390,7 +396,9 @@ function volume(v, say) {
 }
 const mute = () => volume($("vol").value > 0 ? 0 : loud, true);
 /// 싱크: + 는 영상보다 늦게, - 는 빨리
-const delay = { subtitle: 0, audio: 0 }, STEP = { subtitle: 0.1, audio: 0.05 }, NAME = { subtitle: tr("자막"), audio: tr("소리") };
+const delay = { subtitle: 0, audio: 0 }, STEP = { subtitle: 0.1, audio: 0.05 };
+let NAME;
+inWords(() => { NAME = { subtitle: tr("자막"), audio: tr("소리") }; });
 const late = (k) => { const d = delay[k]; const by = Math.abs(d).toFixed(k === "audio" ? 2 : 1); return d > 0 ? tr("{0}초 늦게", by) : d ? tr("{0}초 빨리", by) : tr("그대로"); };
 async function shift(k, to) {
   if (!caps.delay || !has(k)) return;
@@ -403,7 +411,8 @@ async function shift(k, to) {
 }
 const note1 = (m) => $("note").say(m, 1.5);
 // ── 단축키: 하는 일 → [이름, 처음의 키, 할 일]. Esc 는 늘 닫기·전체 화면 끝내기다
-const ACTS = {
+let ACTS;
+inWords(() => { ACTS = {
   toggle: [tr("재생 / 일시정지"), "Space", () => toggle()],
   back: [tr("뒤로 이동"), "ArrowLeft", () => seekTo(pos - prefs.skip_seconds)],
   forward: [tr("앞으로 이동"), "ArrowRight", () => seekTo(pos + prefs.skip_seconds)],
@@ -420,9 +429,10 @@ const ACTS = {
   list: [tr("재생 목록"), "L", () => panel()],
   facts: [tr("미디어 정보"), "I", () => facts()],
   settings: [tr("설정"), ",", () => settings()],
-};
+}; });
 const keyOf = (act) => prefs.keys?.[act] ?? ACTS[act][1];
-const MARKS = { ",": tr("쉼표"), ".": tr("마침표"), ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", PageUp: "Page Up", PageDown: "Page Down" };
+let MARKS;
+inWords(() => { MARKS = { ",": tr("쉼표"), ".": tr("마침표"), ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", PageUp: "Page Up", PageDown: "Page Down" }; });
 /// 화면에 보일 키의 이름. 없으면 빈 글자
 const keyName = (act) => { const k = keyOf(act), at = k.lastIndexOf("+", k.length - 2) + 1; return k.slice(0, at) + (MARKS[k.slice(at)] ?? k.slice(at)); };
 const HANGUL = "ㅁㅠㅊㅇㄷㄹㅎㅗㅑㅓㅏㅣㅡㅜㅐㅔㅂㄱㄴㅅㅕㅍㅈㅌㅛㅋ"; // A..Z 자리의 한글
@@ -454,7 +464,8 @@ function labels() {
 }
 let waiting = null; // 새 키를 기다리는 일
 const tellKeys = (m) => { $("keys-msg").textContent = m; };
-const HOW = tr("바꿀 것을 누른 뒤 새 키를 누르세요. Ctrl·Alt·Shift 와 함께 눌러도 됩니다.");
+let HOW;
+inWords(() => { HOW = tr("바꿀 것을 누른 뒤 새 키를 누르세요. Ctrl·Alt·Shift 와 함께 눌러도 됩니다."); });
 function shortcuts() {
   labels();
   if (!$("keys").children.length) {
@@ -576,6 +587,9 @@ async function settings() {
   }
   $("set").open();
   show();
+  about();
+}
+async function about() {
   const a = await call("about");
   if (a) $("about").replaceChildren(...[tr("버전"), a.version, tr("재생 엔진"), a.engine, tr("설정 위치"), a.config, tr("라이선스"), tr("MIT 또는 Apache-2.0")].map((x) => h("span", {}, x)));
 }
@@ -593,15 +607,28 @@ async function engine(name) {
   allowed();
   draw();
 }
+/// 말을 바꾼다. 화면을 다시 만들면 깜빡이므로 적힌 말만 한꺼번에 갈아 끼운다
+async function speak() {
+  if (!(await use(prefs.language))) return;
+  repage();
+  for (const f of spokenFor) f();
+  retell();
+  field("skip_seconds").options = field("skip_seconds").options.slice(0, 3); // 목록에 없던 값은 fill 이 다시 넣는다
+  $("keys").replaceChildren();
+  fill();
+  sized();
+  unsure();
+  if ($("entries").textContent && !$("entries").children.length) $("entries").textContent = tr("영상이나 폴더가 없습니다");
+  draw();
+  about();
+  outputs().then(fill);
+  for (const f of [servers, cameras, recent]) f();
+}
 when("set", "change", async ({ target: el }) => {
   if (el.name === "engine") return engine(el.value);
   const spoke = prefs.language;
   prefs = (await call("preferences_set", { value: { ...prefs, [el.name]: typeof prefs[el.name] === "number" ? Number(el.value) : el.value } })) ?? prefs;
-  if (prefs.language !== spoke) {
-    // 말은 화면을 만들 때 입힌다. 다시 만들고, 앱이 모르는 것만 넘겨준다
-    sessionStorage.setItem("again", JSON.stringify({ speed, fit }));
-    return location.reload();
-  }
+  if (prefs.language !== spoke) return speak();
   fill();
   upright();
 });
@@ -646,12 +673,15 @@ $("top").ondblclick = (e) => { if (!e.target.closest("ui-button")) grow(); };
 when("w-min", "press", host.minimize);
 when("w-max", "press", grow);
 when("w-close", "press", host.close);
-host.onWindow(({ maximized, fullscreen }) => {
+let frame = {};
+function sized({ maximized, fullscreen } = frame) {
+  frame = { maximized, fullscreen };
   document.body.classList.toggle("max", maximized || fullscreen);
   $("w-max").icon = maximized || fullscreen ? "restore" : "max";
   $("w-max").setAttribute("label", fullscreen ? tr("전체 화면 끝내기") : maximized ? tr("이전 크기로") : tr("최대화"));
   $("full").icon = fullscreen ? "full-exit" : "full";
-});
+}
+host.onWindow(sized);
 
 const full = () => turn(() => host.fullscreen());
 const step = (by) => call("player_step", { by });
@@ -741,13 +771,9 @@ await host.onPlayer((u) => {
 });
 prefs = (await call("preferences_get")) ?? prefs;
 labels();
-const again = JSON.parse(sessionStorage.getItem("again")); // 말을 바꿔 화면을 다시 만들었다
-sessionStorage.removeItem("again");
-if (again) ({ speed, fit } = again);
 const info = await call("player_ready");
 caps = info?.capabilities ?? {};
 draw();
-if (again) settings();
 if (info?.opening) call("window_show"); // 창이 없으면 영상이 시작하지 못하는 엔진이 있다
 await Promise.race([info?.opening ? first : lists, wait(700)]);
 // 로고는 다 움직인 뒤에 걷는다. 영상을 바로 틀거나 로고가 없으면 기다리지 않는다
