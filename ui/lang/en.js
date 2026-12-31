@@ -212,6 +212,7 @@ export default {
   "앱을 켤 때 로고 보기": "Show the logo at startup",
   "음량을 125%까지 키우기": "Allow volume up to 125%",
   "소리가 작은 영상에 좋습니다. 100%를 넘기면 큰 소리가 찢어질 수 있습니다": "Good for quiet videos. Loud sounds may distort above 100%",
+  "아직 본 영상이 없습니다": "Nothing watched yet",
   "그래픽 카드로 디코딩": "Decode with the graphics card",
   "영상이 깨지거나 색이 이상하면 끄세요": "Turn off if the picture is broken or the colors look wrong",
   "글꼴": "Font",

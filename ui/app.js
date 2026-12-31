@@ -47,7 +47,8 @@ function retry(v) {
 }
 async function recent() {
   const r = (await call("recent_list")) ?? [];
-  $("recent").hidden = !r.length;
+  $("recent-clear").hidden = !r.length;
+  $("no-recent").hidden = !!r.length;
   $("recents").replaceChildren(...r.slice(0, 5).map((x) => h("ui-item", {
     icon: "film", name: x.name, note: x.position ? tr("{0} 부터", clock(x.position)) : x.duration ? clock(x.duration) : "", onpress: () => call("recent_open", { index: x.index }),
   })));
