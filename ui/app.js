@@ -336,6 +336,7 @@ async function browse(s, folder, trail) {
   $("busy").hidden = true;
   if (!l) return;
   unhint();
+  const moved = at?.id !== s.id || at.folder !== folder; // 새로 고침이면 보던 자리에 둔다
   at = { id: s.id, folder, server: s, trail };
   const steps = [{ name: s.name, path: "" }, ...trail];
   $("crumbs").replaceChildren(...steps.flatMap((p, i) => {
@@ -347,6 +348,7 @@ async function browse(s, folder, trail) {
     : filmItem(s, e)));
   if (!l.length) $("entries").textContent = tr("영상이나 폴더가 없습니다");
   draw();
+  if (moved) $("browse").scrollTop = 0;
 }
 /// 처음 ← 네트워크 ← 서버의 폴더
 function back() {

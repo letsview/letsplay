@@ -13,11 +13,14 @@ h2{font-size:16px;margin:0;font-weight:600}
 #win{display:flex}#win button{height:40px;border-radius:0}.max #top{padding-right:0}#w-close button:hover{background:var(--close)}
 .empty #top{background:none}.empty #stop,.empty #info,.empty #count{display:none}.empty #title{padding-left:10px;font-size:16px;font-weight:700}
 
-#start,#net,#browse{position:fixed;inset:40px 0 0;display:none;flex-direction:column;align-items:center;padding:12vh 24px 24px;overflow:auto;scrollbar-gutter:stable both-edges}/* 첫 화면·네트워크·폴더는 같은 높이, 같은 폭에서 시작한다. 내용이 늘거나 비어도 자리가 움직이지 않는다 */
+#start,#net,#browse{position:fixed;inset:40px 0 0;display:none;flex-direction:column;align-items:center;--from:12vh;padding:var(--from) 24px 24px;overflow:auto;scrollbar-gutter:stable both-edges}/* 첫 화면·네트워크·폴더는 같은 높이, 같은 폭에서 시작한다. 내용이 늘거나 비어도 자리가 움직이지 않는다 */
 .empty #start{display:flex;gap:28px}:is(.browsing,.networking) #start{display:none}.networking #net,.browsing #browse{display:flex}
 #start>*,#net>*,#browse>*{flex:none;width:min(640px,100%)}
 #from{display:grid;grid-template-columns:1fr 1fr;gap:12px}#recent h2{padding-left:12px;font-size:13px;color:var(--dim)}
-#net>.row,#browse>.row{margin-bottom:8px}#recent>.row{min-height:32px}#no-recent{margin:4px 0 0;padding:10px 12px;color:var(--dim);font-size:13px}
+#net>.row{margin-bottom:8px}
+/* 뒤로와 현재 위치는 제자리에 두고 목록만 그 아래로 지나간다. 위의 빈 곳까지 이 줄이 가린다 */
+#browse{padding-top:0;scroll-padding-top:calc(var(--from) + 48px)}#browse>.row{position:sticky;top:0;z-index:1;padding:var(--from) 0 8px;background:var(--bg)}
+#recent>.row{min-height:32px}#no-recent{margin:4px 0 0;padding:10px 12px;color:var(--dim);font-size:13px}
 #url{flex-direction:row;gap:8px;margin-top:16px}#url ui-field{flex:1}#url ui-button button{height:40px;border-radius:var(--round-note)}
 #recents{margin-top:4px}.reg{display:flex;align-items:center}.reg ui-item{flex:1;min-width:0}
 @media(hover:hover){.reg:not(:hover,:focus-within)>ui-button{opacity:0}}
