@@ -541,13 +541,19 @@ impl Player {
     pub fn recent(&self, n: usize) -> Vec<Recent> {
         self.lock().history.recent(n)
     }
-    pub fn open_recent(&self, index: usize) -> Result<(), PlayError> {
+    /// `anew` 면 보던 자리를 잊고 처음부터
+    pub fn open_recent(&self, index: usize, anew: bool) -> Result<(), PlayError> {
         let m = self.lock().history.media(index).ok_or(PlayError::new(ErrorKind::Open, "기록에 없음"))?;
         let m = match &m.origin {
             Some(o) => self.source.media(o)?, // 네트워크를 쓸 수 있어 잠그지 않고
             None => m,
         };
-        self.open(vec![m])
+        if anew { self.open_anew(vec![m], 0) } else { self.open(vec![m]) }
+    }
+    pub fn forget_recent(&self, index: usize) {
+        let mut g = self.lock();
+        g.history.forget(index);
+        g.save();
     }
     pub fn clear_recent(&self) {
         let mut g = self.lock();
@@ -1354,7 +1360,7 @@ mod tests {
         assert!(!saved.contains("비밀") && saved.contains("s1"), "{saved}");
         assert_eq!(p.recent(1)[0].name, "2화.mp4");
         wait(&rx, "그만", state(State::Idle));
-        p.open_recent(0).unwrap();
+        p.open_recent(0, false).unwrap();
         wait(&rx, "다시 재생", state(State::Playing));
         assert!(p.lock().list[0].credentials.is_some());
     }
@@ -1454,14 +1460,20 @@ mod tests {
         drop(p);
         let (p, rx) = player(&paths);
         assert_eq!(p.recent(1)[0].position, 40.0);
-        p.open_recent(0).unwrap();
+        p.open_recent(0, false).unwrap();
         assert_eq!(p.lock().position, 40.0);
         wait(&rx, "음량 0.3", |u| matches!(u, Update::Playlist(PlaylistUpdate::Playlist { volume, .. }) if *volume == 0.3));
         // 이어 볼 자리가 있어도 처음부터
         p.stop().unwrap();
         p.lock().history.record(&m, 40.0, Some(100.0), 0.0, None, None);
-        p.open_anew(vec![m.clone()], 0).unwrap();
+        p.open_recent(0, true).unwrap();
         assert_eq!(p.lock().position, 0.0);
+        // 하나만 지운다
+        p.stop().unwrap();
+        p.lock().history.record(&Media::file("/v/둘.mp4"), 0.0, Some(100.0), 0.0, None, None);
+        p.forget_recent(0);
+        p.forget_recent(9);
+        assert_eq!(History::load(&paths).recent(9).iter().map(|r| r.name.clone()).collect::<Vec<_>>(), [m.display_name()]);
         p.clear_recent();
         assert!(History::load(&paths).recent(9).is_empty());
     }

@@ -361,6 +361,11 @@ impl History {
     pub fn media(&self, index: usize) -> Option<Media> {
         self.entries.get(index).map(|e| e.at.media())
     }
+    pub fn forget(&mut self, index: usize) {
+        if index < self.entries.len() {
+            self.entries.remove(index);
+        }
+    }
     pub fn clear(&mut self) {
         self.entries.clear();
     }

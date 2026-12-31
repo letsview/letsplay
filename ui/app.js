@@ -49,9 +49,18 @@ async function recent() {
   const r = (await call("recent_list")) ?? [];
   $("recent-clear").hidden = !r.length;
   $("no-recent").hidden = !!r.length;
-  $("recents").replaceChildren(...r.slice(0, 5).map((x) => h("ui-item", {
-    icon: "film", name: x.name, note: x.position ? tr("{0} 부터", clock(x.position)) : x.duration ? clock(x.duration) : "", onpress: () => call("recent_open", { index: x.index }),
-  })));
+  $("recents").replaceChildren(...r.slice(0, 5).map((x) => {
+    const open = (more) => call("recent_open", { index: x.index, ...more }), on = () => x.position && prefs.resume; // 설정은 목록보다 늦게 온다
+    return offer(h("ui-item", {
+      icon: "film", name: x.name, note: x.position ? tr("{0} 부터", clock(x.position)) : x.duration ? clock(x.duration) : "", onpress: () => open(),
+    }), () => [
+      act("play", on() ? tr("이어서 재생") : tr("재생"), null, () => open()),
+      on() && act("history", tr("처음부터 재생"), null, () => open({ anew: true })),
+      { line: true },
+      act("close", tr("기록에서 지우기"), null, async () => { await call("recent_remove", { index: x.index }); recent(); }),
+      drop(forget, tr("모두 비우기"), tr("정말 비우기")),
+    ]);
+  }));
 }
 
 function draw() {
@@ -215,7 +224,7 @@ const options = () => ({ items: [
 /// 오른쪽 버튼 메뉴의 한 줄
 const act = (icon, label, key, f, more) => ({ icon, label, key, press: () => { $("options").close(); f(); }, ...more });
 /// 한 번 더 물어보고 지운다
-const drop = (f) => ({ icon: "trash", label: tr("지우기"), page: () => ({ title: tr("지우기"), items: [act("trash", tr("정말 지우기"), null, f)] }) });
+const drop = (f, label = tr("지우기"), sure = tr("정말 지우기")) => ({ icon: "trash", label, page: () => ({ title: label, items: [act("trash", sure, null, f)] }) });
 /// 그것의 오른쪽 버튼 메뉴를 붙인다. items 는 줄들을 주는 것
 const offer = (el, items) => Object.assign(el, { offers: () => ({ items: items().filter(Boolean) }) });
 /// 오른쪽 버튼 메뉴. 제 메뉴가 없는 곳에 쓴다
