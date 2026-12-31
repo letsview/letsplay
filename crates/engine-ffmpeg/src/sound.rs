@@ -60,9 +60,9 @@ impl Sound {
         (self.rate, self.channels) = (rate as f64, channels.max(1) as usize);
         self.tempo = Tempo::new(self.rate, self.channels);
     }
-    /// 0..1 을 귀에 고르게 들리는 크기로(libmpv 와 같은 곡선)
+    /// 1 이 원래 크기인 음량을 귀에 고르게 들리는 크기로(libmpv 와 같은 곡선)
     pub fn volume(&mut self, v: f64) {
-        self.volume = v.clamp(0.0, 1.0).powi(3) as f32;
+        self.volume = v.clamp(0.0, lp_core::MAX_VOLUME).powi(3) as f32;
     }
     pub fn gain(&mut self, db: f64) {
         self.even = 10f64.powf(db / 20.0) as f32;
@@ -341,6 +341,11 @@ mod tests {
         s.pause(false);
         s.fill(&mut out, NOW);
         assert!((out[50] - 0.125).abs() < 1e-4);
+        // 증폭은 125% 까지
+        s.volume(9.0);
+        s.push(s.end(), &[0.1; 200], false);
+        (0..2).for_each(|_| s.fill(&mut out, NOW));
+        assert!((out[50] - 0.1 * 1.25f32.powi(3)).abs() < 1e-4, "{}", out[50]);
     }
     /// 시작하는 소리는 정한 크기를 넘지 않고, 앞에 듣던 크기가 묻어나지 않고, 0 에서 커진다
     #[test]

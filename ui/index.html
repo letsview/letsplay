@@ -75,6 +75,7 @@
   </ui-tab>
   <ui-tab id="set-audio" name="오디오" icon="sound">
     <ui-row id="set-out" label="소리 출력 장치" note="고른 장치가 연결되어 있지 않으면 시스템 기본 장치로 나옵니다"><ui-select name="audio_device"><ui-option value="">시스템 기본</ui-option></ui-select></ui-row>
+    <ui-row id="set-boost" label="음량을 125%까지 키우기" note="소리가 작은 영상에 좋습니다. 100%를 넘기면 큰 소리가 찢어질 수 있습니다"><ui-switch name="volume_boost"></ui-switch></ui-row>
     <ui-row id="set-level" label="작은 소리는 키우고 큰 소리는 줄이기" note="대사가 작고 효과음이 큰 영상에 좋습니다. 카메라에는 쓰지 않습니다"><ui-switch name="level_sound"></ui-switch></ui-row>
     <ui-row id="set-match" label="영상마다 소리 크기 맞추기" note="서버의 영상은 재생하면서 재므로 처음에는 크기가 서서히 바뀝니다. 카메라에는 쓰지 않습니다. 5.1채널은 스테레오로 나올 수 있습니다. 바로 위의 것을 켜면 쓰지 않습니다"><ui-switch name="match_loudness"></ui-switch></ui-row>
     <ui-row id="set-target" label="맞출 소리 크기" note="0 에 가까울수록 큽니다. 기본은 방송 기준인 -23 입니다. 높이면 영상마다 크기가 달라질 수 있습니다"><ui-slider name="loudness_target" min="-32" max="-14" step="1" snap></ui-slider></ui-row>
@@ -114,7 +115,7 @@
     <ui-button id="prev" variant="icon" icon="prev" label="이전"></ui-button>
     <ui-button id="play" variant="icon" icon="play" label="재생"></ui-button>
     <ui-button id="next" variant="icon" icon="next" label="다음"></ui-button>
-    <span id="sound"><ui-button id="mute" variant="icon" icon="volume" label="음소거"></ui-button><ui-slider id="vol" max="100" value="100" step="5" label="음량"></ui-slider></span>
+    <span id="sound"><ui-button id="mute" variant="icon" icon="volume" label="음소거"></ui-button><ui-slider id="vol" max="100" mark="100" value="100" step="5" label="음량"></ui-slider></span>
     <span id="live" hidden>실시간</span>
     <span id="time">0:00</span>
     <span class="gap"></span>

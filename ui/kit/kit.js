@@ -73,13 +73,14 @@ class Item extends Part {
   }
 }
 
-/// <ui-slider min max step value label name snap> — slide(끄는 동안), commit·change(놓았을 때). snap 이면 step 단위로만 움직인다. words(v) 를 주면 가리킨 자리의 값을 보인다
+/// <ui-slider min max step value label name snap mark> — slide(끄는 동안), commit·change(놓았을 때). snap 이면 step 단위로만 움직인다. mark 는 눈금을 둘 값이고, 끌 때 그 근처에서는 거기에 붙는다. words(v) 를 주면 가리킨 자리의 값을 보인다
 class Slider extends Part {
   static observedAttributes = ["min", "max", "value", "disabled"];
   build() {
     this.tabIndex = 0;
     this.setAttribute("role", "slider");
-    this.append(h("div", { class: "track" }, (this.fill = h("div", { class: "fill" }))), (this.knob = h("div", { class: "knob" })));
+    this.notch = this.hasAttribute("mark") && h("div", { class: "notch" });
+    this.append(h("div", { class: "track" }, (this.fill = h("div", { class: "fill" })), ...(this.notch ? [this.notch] : [])), (this.knob = h("div", { class: "knob" })));
     this.v = this.num("value", 0);
     this.held = false;
     // 마우스로 쓴 뒤에 초점이 남으면 앱의 화살표 키를 가로챈다
@@ -119,7 +120,8 @@ class Slider extends Part {
   num(k, d) { return this.hasAttribute(k) ? Number(this.getAttribute(k)) : d; }
   at(e) {
     const r = this.getBoundingClientRect(), lo = this.num("min", 0), hi = this.num("max", 100);
-    const v = lo + Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1) * (hi - lo), s = this.num("step", 1);
+    const v = lo + Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1) * (hi - lo), s = this.num("step", 1), mark = this.num("mark", hi);
+    if (mark < hi && Math.abs(v - mark) < (hi - lo) * 0.04) return mark;
     return this.hasAttribute("snap") ? Math.round((lo + Math.round((v - lo) / s) * s) * 1000) / 1000 : v;
   }
   done() { tell(this, "commit", this.v); tell(this, "change"); }
@@ -130,6 +132,11 @@ class Slider extends Part {
     this.v = Math.min(Math.max(v, lo), hi);
     // CSS 변수로 넘기면 WebKit 이 값이 바뀔 때마다 메모리를 남긴다(재생 한 시간에 수백 MB)
     this.fill.style.width = this.knob.style.left = `${hi > lo ? ((this.v - lo) / (hi - lo)) * 100 : 0}%`;
+    if (this.notch) {
+      const mark = this.num("mark", hi);
+      this.notch.hidden = mark >= hi;
+      this.notch.style.left = `${((mark - lo) / (hi - lo)) * 100}%`;
+    }
     if (this.out) this.out.textContent = this.words ? this.words(this.v) : this.v;
     this.setAttribute("aria-valuemin", lo);
     this.setAttribute("aria-valuemax", hi);

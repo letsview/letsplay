@@ -485,6 +485,14 @@ impl Player {
         if let Ok(e) = g.engine() {
             e.configure(&p.options())?;
         }
+        // 증폭을 껐으면 원래 크기로
+        if g.settings.volume > p.loudest() {
+            let v = p.loudest();
+            g.settings.volume = v;
+            if let Ok(e) = g.engine() {
+                let _ = e.set_volume(v);
+            }
+        }
         g.match_loudness();
         Ok(p)
     }
@@ -514,8 +522,9 @@ impl Player {
     }
     pub fn volume(&self, volume: f64) -> Result<(), PlayError> {
         let mut g = self.lock();
+        let volume = volume.clamp(0.0, g.settings.preferences.loudest());
         g.engine()?.set_volume(volume)?;
-        g.settings.volume = volume.clamp(0.0, 1.0);
+        g.settings.volume = volume;
         g.dirty = true; // 끌 때마다 쓰지 않고 묶어서 저장한다
         Ok(())
     }
@@ -1422,8 +1431,16 @@ mod tests {
         {
             let mut g = p.lock();
             (g.list, g.current, g.played, g.position, g.duration) = (vec![m.clone()], Some(0), true, 40.0, Some(100.0));
-            g.settings.volume = 0.3;
+            g.settings.volume = 1.2;
         }
+        // 100% 를 넘는 음량은 증폭을 켠 동안에만 남는다
+        let boost = |volume_boost| p.set_preferences(Preferences { volume_boost, ..p.preferences() }).unwrap();
+        boost(true);
+        p.save();
+        assert_eq!(Settings::load(&paths).volume, 1.2);
+        boost(false);
+        assert_eq!(p.lock().settings.volume, 1.0);
+        p.lock().settings.volume = 0.3;
         p.save();
         drop(p);
         let (p, rx) = player(&paths);

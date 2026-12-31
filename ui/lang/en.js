@@ -210,6 +210,8 @@ export default {
   "맞출 소리 크기": "Target loudness",
   "0 에 가까울수록 큽니다. 기본은 방송 기준인 -23 입니다. 높이면 영상마다 크기가 달라질 수 있습니다": "Closer to 0 is louder. The default is the broadcast standard, -23. Higher values may leave videos at different levels",
   "앱을 켤 때 로고 보기": "Show the logo at startup",
+  "음량을 125%까지 키우기": "Allow volume up to 125%",
+  "소리가 작은 영상에 좋습니다. 100%를 넘기면 큰 소리가 찢어질 수 있습니다": "Good for quiet videos. Loud sounds may distort above 100%",
   "그래픽 카드로 디코딩": "Decode with the graphics card",
   "영상이 깨지거나 색이 이상하면 끄세요": "Turn off if the picture is broken or the colors look wrong",
   "글꼴": "Font",

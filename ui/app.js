@@ -520,8 +520,16 @@ function fill() {
     el.value = v;
   }
   $("set-target").hidden = !caps.match_loudness || !prefs.match_loudness || prefs.level_sound; // 쓰일 때만
+  boost();
   sample();
   shortcuts();
+}
+/// 음량 막대의 끝. 늘리거나 줄여도 음량은 그대로 두되, 증폭을 끄면 앱과 같이 100 으로 줄인다
+function boost() {
+  const v = $("vol").value;
+  $("vol").setAttribute("max", prefs.volume_boost ? 125 : 100);
+  $("vol").value = v;
+  loud = Math.min(loud, prefs.volume_boost ? 125 : 100);
 }
 /// 자막 미리보기. 실제 크기의 절반쯤으로 보인다
 function sample() {
@@ -560,9 +568,10 @@ for (const k of ["subtitle_scale", "subtitle_outline"]) field(k).addEventListene
 function allowed() {
   $("set-hw").hidden = !caps.hardware_decoding;
   $("set-hold").hidden = !caps.speed;
+  $("set-boost").hidden = !caps.audio;
   $("set-level").hidden = !caps.level_sound;
   $("set-match").hidden = !caps.match_loudness;
-  $("set").querySelector("ui-tabs").allow($("set-audio"), ["set-out", "set-level", "set-match"].some((id) => !$(id).hidden));
+  $("set").querySelector("ui-tabs").allow($("set-audio"), ["set-out", "set-boost", "set-level", "set-match"].some((id) => !$(id).hidden));
   $("set").querySelector("ui-tabs").allow($("set-sub"), caps.tracks);
   $("set").querySelector("ui-tabs").allow($("set-lab"), caps.tracks); // 지금은 세로 자막뿐이다
 }
@@ -703,7 +712,7 @@ when("menu", "press", panel);
 when("cc", "press", captions);
 when("gear", "press", () => $("options").toggle($("gear"), options));
 when("mute", "press", mute);
-when("vol", "slide", (e) => volume(e.detail));
+when("vol", "slide", (e) => volume(e.detail, prefs.volume_boost)); // 100% 를 넘는지 알 수 있게 숫자도 보인다
 $("seek").words = (v) => clock(v * (dur ?? 0));
 when("seek", "slide", (e) => { pos = e.detail * dur; draw(); });
 when("seek", "commit", (e) => seekTo(e.detail * dur));
@@ -770,6 +779,7 @@ await host.onPlayer((u) => {
   draw();
 });
 prefs = (await call("preferences_get")) ?? prefs;
+boost();
 labels();
 const info = await call("player_ready");
 caps = info?.capabilities ?? {};

@@ -16,7 +16,7 @@ pub trait MediaEngine: Send {
     fn seek(&mut self, _seconds: f64) -> Result<(), PlayError> {
         Err(unsupported("탐색"))
     }
-    /// 0.0 ~ 1.0
+    /// 0.0 ~ [`MAX_VOLUME`]. 1.0 이 원래 크기이고, 넘기면 큰 소리는 찢어질 수 있다
     fn set_volume(&mut self, _volume: f64) -> Result<(), PlayError> {
         Err(unsupported("음량"))
     }
@@ -64,6 +64,9 @@ pub trait MediaEngine: Send {
         Err(unsupported("싱크 조절"))
     }
 }
+
+/// 증폭을 켰을 때의 가장 큰 음량. 귀에 고르게 들리는 눈금(세제곱이 배수)이라 원래의 약 2배(+5.8 dB)다
+pub const MAX_VOLUME: f64 = 1.25;
 
 /// 영상을 화면에 맞추는 법
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]

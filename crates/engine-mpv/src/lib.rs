@@ -402,7 +402,7 @@ impl MediaEngine for MpvEngine {
         self.mpv.command(&["seek", &format!("{:.3}", seconds.max(0.0)), "absolute"])
     }
     fn set_volume(&mut self, volume: f64) -> Result<(), PlayError> {
-        self.volume = volume.clamp(0.0, 1.0);
+        self.volume = volume.clamp(0.0, MAX_VOLUME);
         self.loudness()
     }
     fn set_gain(&mut self, db: f64) -> Result<(), PlayError> {
@@ -932,6 +932,10 @@ mod tests {
         e.set_gain(20.0).unwrap();
         let v: f64 = e.mpv.get("volume").unwrap().parse().unwrap();
         assert!(((v / 100.0).powi(3) - 0.125 * 10.0).abs() < 0.01, "{v}");
+        // 증폭
+        e.set_gain(0.0).unwrap();
+        e.set_volume(9.0).unwrap();
+        assert_eq!(e.mpv.get("volume").unwrap().parse::<f64>().unwrap(), 125.0);
         for match_loudness in [true, false] {
             e.configure(&EngineOptions { hardware: false, level_sound: false, match_loudness, audio_device: String::new(), subtitle: Default::default(), subtitle_by_app: false }).unwrap();
             assert_eq!(e.mpv.get("audio-channels").unwrap() == "stereo,mono", match_loudness);

@@ -43,8 +43,8 @@ impl Default for Settings {
 impl Settings {
     pub fn load(p: &AppPaths) -> Self {
         let mut s: Self = read(&p.settings());
-        s.volume = if s.volume.is_finite() { s.volume.clamp(0.0, 1.0) } else { 1.0 };
         s.preferences = s.preferences.sane();
+        s.volume = if s.volume.is_finite() { s.volume.clamp(0.0, s.preferences.loudest()) } else { 1.0 };
         // 전에는 기본이던 libmpv 를 고르지 않아도 적었다. 이제 기본을 따른다
         if !s.chose_engine && s.preferences.engine == "mpv" {
             s.preferences.engine.clear();
@@ -74,6 +74,8 @@ pub struct Preferences {
     pub hardware: bool,
     /// 작은 소리는 키우고 큰 소리는 줄인다
     pub level_sound: bool,
+    /// 음량을 100% 위로도 올릴 수 있다
+    pub volume_boost: bool,
     /// 영상마다 다른 소리 크기를 맞춘다. level_sound 를 켜면 그것이 맞추므로 쓰지 않는다
     pub match_loudness: bool,
     /// 그때 맞출 크기(LUFS)
@@ -110,6 +112,7 @@ impl Default for Preferences {
             hold_fast: true,
             hardware: true,
             level_sound: false,
+            volume_boost: false,
             match_loudness: false,
             loudness_target: Loudness::STANDARD,
             audio_device: String::new(),
@@ -160,6 +163,10 @@ impl Preferences {
             self.keys.pop_last();
         }
         self
+    }
+    /// 올릴 수 있는 가장 큰 음량
+    pub(crate) fn loudest(&self) -> f64 {
+        if self.volume_boost { lp_core::MAX_VOLUME } else { 1.0 }
     }
     /// 영상마다 크기를 맞추나
     pub(crate) fn matches(&self) -> bool {
