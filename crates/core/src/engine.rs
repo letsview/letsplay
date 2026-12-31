@@ -183,6 +183,8 @@ pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
 pub enum Event {
     State(State),
     Position(f64),
+    /// 네트워크에서 여기까지 받아 두었다(초). 실시간과 파일에서는 오지 않는다
+    Buffered(f64),
     /// None = 길이를 모름(실시간)
     Duration(Option<f64>),
     Tracks(Vec<Track>),

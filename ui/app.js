@@ -75,6 +75,7 @@ function draw() {
   $("play").setAttribute("label", going ? tr("일시정지") : tr("재생"));
   $("seek").hidden = !caps.seek || !dur;
   $("seek").value = dur ? pos / dur : 0;
+  $("seek").ahead = dur && ready > pos ? Math.min(ready / dur, 1) : 0;
   $("sound").hidden = !caps.audio;
   $("mute").icon = $("vol").value === 0 ? "mute" : $("vol").value < 50 ? "volume-low" : "volume";
   $("mute").setAttribute("label", $("vol").value === 0 ? tr("소리 켜기") : tr("음소거"));
@@ -87,6 +88,7 @@ function draw() {
 }
 /// 조작줄은 이만큼 가만히 두거나 영상을 누르면 숨는다. 마우스를 움직이거나 다시 누르면 나온다
 const QUIET = 2500;
+let ready = 0; // 네트워크에서 받아 둔 자리
 const hidden = () => document.body.classList.contains("hide");
 function show() {
   document.body.classList.remove("hide");
@@ -425,12 +427,13 @@ const on = {
     if (v === "playing" || v === "paused" || v === "idle") retry(null);
     show(); // 재생을 시작하면 숨기는 시계도 다시 돈다
     if (v === "opening" || v === "idle") on.subtitle("");
-    if (v === "opening") { seen = false; pos = 0; dur = null; $("info").textContent = ""; tracks([]); }
+    if (v === "opening") { seen = false; pos = ready = 0; dur = null; $("info").textContent = ""; tracks([]); }
     if (v === "idle") { recent(); $("title").textContent = "LetsPlay"; host.title("LetsPlay"); $("list").hidden = true; $("options").close(); $("sub-dlg").close(); $("facts").close(); }
     if (v === "playing" && dialog() === $("facts")) facts(); // 다음 영상으로 넘어갔다
     $("options").refresh();
   },
   position(v) { pos = v; },
+  buffered(v) { ready = v; },
   subtitle(v) { spoken = v.trim(); upright(); },
   duration(v) { dur = v; },
   tracks,
@@ -440,7 +443,7 @@ const on = {
   error(e) { toast(why(e)); },
 };
 
-const seekTo = (s) => { if (caps.seek && dur) { pos = Math.min(Math.max(s, 0), dur); call("player_seek", { seconds: pos }); draw(); } };
+const seekTo = (s) => { if (caps.seek && dur) { ready = 0; pos = Math.min(Math.max(s, 0), dur); call("player_seek", { seconds: pos }); draw(); } };
 const toggle = () => state === "ended" ? (seekTo(0), call("player_pause", { paused: false })) : call("player_pause", { paused: state !== "paused" });
 function volume(v, say) {
   if (!caps.audio) return;

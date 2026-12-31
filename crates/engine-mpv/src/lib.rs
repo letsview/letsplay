@@ -226,6 +226,7 @@ impl MpvEngine {
             ("idle-active", ffi::FORMAT_FLAG),
             ("time-pos", ffi::FORMAT_DOUBLE),
             ("duration", ffi::FORMAT_DOUBLE),
+            ("demuxer-cache-time", ffi::FORMAT_DOUBLE),
             // 바뀐 것만 알면 된다. 값은 그때 읽는다
             ("track-list", ffi::FORMAT_NONE),
             ("dwidth", ffi::FORMAT_NONE),
@@ -239,6 +240,7 @@ impl MpvEngine {
         mpv.check(unsafe { (mpv.api.request_log)(h, c"warn".as_ptr()) })?;
         let normal = LIVE.iter().filter_map(|(k, _)| Some((*k, mpv.get(k)?))).collect();
         let ass_override = mpv.get("sub-ass-override").unwrap_or("yes".into());
+        let _ = mpv.set("cache-pause-wait", "3"); // 바닥나면 이만큼(초) 모은 뒤에 잇는다
         let _ = mpv.set("deinterlace", "auto"); // 비월 주사로 표시된 그림만. 옛 mpv 에는 없는 값이다
         let channels = mpv.get("audio-channels").unwrap_or("auto-safe".into());
         let own_ratio = mpv.get("video-aspect-override").unwrap_or("-1".into());
@@ -510,6 +512,8 @@ struct Pump {
     loaded: bool,
     pause: bool,
     cache: bool,
+    /// 마지막으로 알린 받아 둔 자리
+    stored: f64,
     eof: bool,
     pos: f64,
     video: Option<VideoInfo>,
@@ -529,7 +533,7 @@ struct Pump {
 
 impl Pump {
     fn new(mpv: Arc<Mpv>, sink: EventSink) -> Self {
-        Self { mpv, sink, last: State::Idle, loaded: false, pause: false, cache: false, eof: false, pos: -1.0, video: None, text: String::new(), denied: false, linear: false, moved: false, empty: false, hurry: false }
+        Self { mpv, sink, last: State::Idle, loaded: false, pause: false, cache: false, stored: 0.0, eof: false, pos: -1.0, video: None, text: String::new(), denied: false, linear: false, moved: false, empty: false, hurry: false }
     }
     fn state(&mut self, s: State) {
         if self.last != s {
@@ -562,7 +566,7 @@ impl Pump {
                 ffi::EVENT_NONE => {}
                 ffi::EVENT_SHUTDOWN => return,
                 ffi::EVENT_START_FILE => {
-                    (self.loaded, self.eof, self.cache, self.pos, self.video) = (false, false, false, -1.0, None);
+                    (self.loaded, self.eof, self.cache, self.stored, self.pos, self.video) = (false, false, false, 0.0, -1.0, None);
                     (self.denied, self.linear, self.moved, self.empty, self.hurry) = (false, false, false, false, false);
                     self.text.clear();
                     let _ = self.mpv.cover.compare_exchange(WAITING_FILE, WAITING_PICTURE, Ordering::SeqCst, Ordering::SeqCst);
@@ -639,6 +643,14 @@ impl Pump {
                 }
             }
             b"duration" if self.loaded => (self.sink)(Event::Duration(num())),
+            b"demuxer-cache-time" if self.loaded && !self.mpv.live.load(Ordering::SeqCst) => {
+                if let Some(t) = num().filter(|t| (t - self.stored).abs() >= 0.5) {
+                    if self.mpv.get("demuxer-via-network").as_deref() == Some("yes") {
+                        self.stored = t;
+                        (self.sink)(Event::Buffered(t));
+                    }
+                }
+            }
             b"track-list" if self.loaded => self.tracks(),
             b"sub-text" if self.loaded => {
                 let t = self.mpv.get("sub-text").unwrap_or_default();
@@ -993,6 +1005,58 @@ mod tests {
                 assert!(l.is_none_or(|l| (l.lufs + 20.0).abs() < 0.6 && (l.peak + 20.0).abs() < 1.0), "채널 {channels}: {l:?}");
             }
         }
+    }
+
+    /// 받아 둔 자리를 알리고, 바닥나면 조금 모은 뒤에 잇는다
+    #[test]
+    fn stores_and_refills() {
+        use std::io::{Read, Write};
+        // 여는 데 읽는 양보다 4초가 훨씬 크도록 48kHz 스테레오로 고친다
+        let mut b = silent_wav(480);
+        b[22..24].copy_from_slice(&2u16.to_le_bytes());
+        b[24..28].copy_from_slice(&48000u32.to_le_bytes());
+        b[28..32].copy_from_slice(&192000u32.to_le_bytes());
+        b[32..34].copy_from_slice(&4u16.to_le_bytes());
+        let body: &'static [u8] = b.leak();
+        let second = body.len() / 40;
+        let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let far = Media::parse(&format!("http://{}/a.wav", web.local_addr().unwrap())).unwrap();
+        let (again, when) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut c = web.accept().unwrap().0;
+            let _ = c.read(&mut [0; 4096]);
+            let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes());
+            let _ = c.write_all(&body[..4 * second]);
+            std::thread::sleep(std::time::Duration::from_secs(6));
+            let _ = again.send(std::time::Instant::now());
+            for part in body[4 * second..].chunks(second / 5) {
+                if c.write_all(part).is_err() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let mut e = MpvEngine::with_options(std::sync::Arc::new(move |v| drop(tx.lock().unwrap().send(v))), &[("ao", "null")]).unwrap();
+        e.open(&far, 0.0).unwrap();
+        let mut seen = vec![];
+        let mut wait = |f: &dyn Fn(&Event) -> bool| loop {
+            let v = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap_or_else(|_| panic!("{seen:?}"));
+            let done = f(&v);
+            seen.push(v);
+            if done {
+                break;
+            }
+        };
+        wait(&|v| *v == Event::State(State::Playing));
+        wait(&|v| *v == Event::State(State::Buffering));
+        let again = when.recv().unwrap();
+        wait(&|v| *v == Event::State(State::Playing));
+        let took = again.elapsed().as_secs_f64();
+        assert!((1.0..3.0).contains(&took), "다시 받은 지 {took}초 뒤에 이어짐");
+        wait(&|v| matches!(v, Event::Position(p) if *p > 6.0));
+        assert!(seen.iter().any(|v| matches!(v, Event::Buffered(b) if (3.0..5.0).contains(b))) && seen.iter().any(|v| matches!(v, Event::Buffered(b) if *b > 7.0)), "{seen:?}");
     }
 
     /// 작은 소리와 큰 소리의 차이가 줄고, 실시간에는 쓰지 않는다

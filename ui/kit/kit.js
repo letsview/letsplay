@@ -81,7 +81,7 @@ class Slider extends Part {
     this.tabIndex = 0;
     this.setAttribute("role", "slider");
     this.notch = this.hasAttribute("mark") && h("div", { class: "notch" });
-    this.append(h("div", { class: "track" }, (this.fill = h("div", { class: "fill" })), ...(this.notch ? [this.notch] : [])), (this.knob = h("div", { class: "knob" })));
+    this.append(h("div", { class: "track" }, (this.far = h("div", { class: "far" })), (this.fill = h("div", { class: "fill" })), ...(this.notch ? [this.notch] : [])), (this.knob = h("div", { class: "knob" })));
     this.v = this.num("value", 0);
     this.held = false;
     // 마우스로 쓴 뒤에 초점이 남으면 앱의 화살표 키를 가로챈다
@@ -125,6 +125,8 @@ class Slider extends Part {
     if (mark < hi && Math.abs(v - mark) < (hi - lo) * 0.04) return mark;
     return this.hasAttribute("snap") ? Math.round((lo + Math.round((v - lo) / s) * s) * 1000) / 1000 : v;
   }
+  /// 옅게 칠할 데까지(0~1). 받아 둔 만큼
+  set ahead(v) { this.far.style.width = `${v * 100}%`; }
   done() { tell(this, "commit", this.v); tell(this, "change"); }
   get name() { return this.getAttribute("name"); }
   move(v) { this.put(v); tell(this, "slide", this.v); }

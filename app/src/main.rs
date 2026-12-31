@@ -364,7 +364,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         make_engine,
         servers.clone(),
         Arc::new(move |u| {
-            if !matches!(u, Update::Engine(Event::Position(_))) {
+            if !matches!(u, Update::Engine(Event::Position(_) | Event::Buffered(_))) {
                 log(|| format!("{u:?}"));
             }
             if let Some(on) = watching.lock().unwrap().see(&u) {

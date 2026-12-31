@@ -131,6 +131,10 @@ struct Ctl {
     end: Option<c_int>,
     /// 여기까지의 영상 조각을 읽었다
     reached: f64,
+    /// 소리 조각도
+    heard: f64,
+    /// 네트워크에서 받는다 — 많이 받아 두고, 바닥나면 조금 모은 뒤에 잇는다
+    net: bool,
     /// 자리를 옮길 때마다 오른다. 앞 번호의 것은 버린다
     turn: u64,
     /// 읽는 스레드가 옮길 자리
@@ -185,15 +189,37 @@ impl Ctl {
         self.kept = false;
         self.video.clear();
         self.audio.clear();
-        (self.bytes, self.end, self.reached, self.from) = (0, None, at, at);
+        (self.bytes, self.end, self.reached, self.heard, self.from) = (0, None, at, at, at);
         self.turn += 1;
     }
-    /// 미리 읽어 둘 만큼 읽었나
-    fn full(&self, video: bool, audio: bool) -> bool {
-        const MANY: usize = 200;
-        self.bytes > 64 << 20 || self.video.len() > MANY * 8 || self.audio.len() > MANY * 40 || ((!video || self.video.len() > MANY) && (!audio || self.audio.len() > MANY))
+    /// `now` 부터 몇 초를 더 받아 두었나. 덜 받은 쪽과 더 받은 쪽(한쪽이 한참 비는 영상도 있다)
+    fn ahead(&self, now: f64, video: bool, audio: bool) -> (f64, f64) {
+        let (v, a) = (self.reached - now, self.heard - now);
+        match (video, audio) {
+            (true, true) => (v.min(a), v.max(a)),
+            (true, _) => (v, v),
+            _ => (a, a),
+        }
+    }
+    /// 미리 읽어 둘 만큼 읽었나. `now` 는 지금 들리는 자리
+    fn full(&self, now: f64, video: bool, audio: bool) -> bool {
+        if !self.net {
+            return self.enough(video, audio);
+        }
+        let (least, most) = self.ahead(now, video, audio);
+        self.bytes > MOST || (self.video.len() + self.audio.len() > MANY && (least >= AHEAD || most >= AHEAD * 3.0))
+    }
+    /// 끊기지 않고 틀 만큼은 있나
+    fn enough(&self, video: bool, audio: bool) -> bool {
+        self.bytes > MOST || self.video.len() > MANY * 8 || self.audio.len() > MANY * 40 || ((!video || self.video.len() > MANY) && (!audio || self.audio.len() > MANY))
     }
 }
+/// 미리 읽어 두는 한도(바이트와 조각)
+const MOST: usize = 64 << 20;
+const MANY: usize = 200;
+/// 네트워크에서 미리 받아 두는 것과, 바닥났을 때 다시 틀기 전에 모으는 것(초)
+const AHEAD: f64 = 60.0;
+const REFILL: f64 = 3.0;
 const AGAIN: i32 = 2;
 #[derive(Default)]
 struct Shared {
@@ -303,6 +329,7 @@ impl MediaEngine for FfmpegEngine {
         self.tell(true, |c| {
             (c.next, c.paused, c.sound, c.live) = (Some((media.clone(), start.max(0.0))), false, -1, media.is_live());
             c.remote = matches!(media.location, Location::Http(_));
+            c.net = matches!(media.location, Location::Http(_));
             let mut a = self.s.sound();
             a.speed(if media.is_live() { 1.0 } else { self.speed });
             a.restart(start.max(0.0)); // 앞의 소리는 바로 끊는다
@@ -567,7 +594,7 @@ fn play(s: &Arc<Shared>, sink: &EventSink, out: Option<&dyn AudioOutput>, media:
         (g.tracks, g.redo, g.retrack) = (tracks, true, true);
     }
     let r = std::thread::scope(|t| {
-        t.spawn(|| read(s, &d, video, audio));
+        t.spawn(|| read(s, sink, &d, video, audio));
         if audio {
             t.spawn(|| listen(s, sink, &d, live));
         }
@@ -656,12 +683,22 @@ fn tracks(s: &Shared, d: &Decoder) -> Vec<Track> {
 }
 
 /// 조각을 읽어 줄에 세운다. 자리를 옮기는 것도 여기서 한다
-fn read(s: &Shared, d: &Decoder, video: bool, audio: bool) {
+fn read(s: &Shared, sink: &EventSink, d: &Decoder, video: bool, audio: bool) {
     let seekable = unsafe { lpff_seekable(d.0) } != 0;
+    let mut told = (0, 0.0);
     loop {
         let (turn, seek) = {
             let mut g = s.ctl.lock().unwrap();
-            while !s.stopped() && g.seek.is_none() && (g.end.is_some() || g.full(video, audio)) {
+            loop {
+                let mut a = s.sound();
+                let full = g.end.is_some() || g.full(a.now(), video, audio);
+                if full || g.enough(video, audio) || g.ahead(a.now(), video, audio).1 >= REFILL {
+                    a.starve(false);
+                }
+                drop(a);
+                if s.stopped() || g.seek.is_some() || !full {
+                    break;
+                }
                 g = s.wake.wait(g).unwrap();
             }
             (g.turn, g.seek.take())
@@ -702,16 +739,23 @@ fn read(s: &Shared, d: &Decoder, video: bool, audio: bool) {
         match k {
             Some(k) if r == 1 || audio => {
                 g.bytes += k.size;
-                if r == 1 {
-                    g.reached = g.reached.max(at);
-                }
+                let to = if r == 1 { &mut g.reached } else { &mut g.heard };
+                *to = to.max(at);
                 g.queue(r == 2).push_back(k);
             }
             Some(_) => continue,
             None => g.end = Some(r),
         }
+        let to = g.ahead(0.0, video, audio).1;
+        let tell = g.net && (told.0 != g.turn || to - told.1 >= 0.5 || g.end.is_some());
+        if tell {
+            told = (g.turn, to);
+        }
         drop(g);
         s.wake.notify_all();
+        if tell {
+            sink(Event::Buffered(to));
+        }
     }
 }
 
@@ -928,7 +972,7 @@ impl Show<'_> {
             let going = {
                 let mut a = self.s.sound();
                 // 소리만 있거나 그림이 한참 뒤에 나오면 소리부터 낸다
-                if !a.going() && if video { g.full(true, true) } else { a.stored() > 0.1 } {
+                if !a.going() && if video { g.enough(true, true) } else { a.stored() > 0.1 } {
                     a.go(0.0);
                 }
                 a.going()
@@ -940,14 +984,38 @@ impl Show<'_> {
             } else if going && (!video || late) && self.moving() {
                 self.follow();
             } else if late {
-                self.tell(State::Buffering);
+                self.starve(video);
             }
             g = self.s.ctl.lock().unwrap();
         }
     }
+    fn state(&self, paused: bool) -> State {
+        match (paused, self.s.sound().starved()) {
+            (true, _) => State::Paused,
+            (_, true) => State::Buffering,
+            _ => State::Playing,
+        }
+    }
+    /// 늦는다고 알린다. 네트워크에서 받아 둔 것이 바닥났으면 조금 모일 때까지 시계를 세운다 — 오는 대로 틀면 자꾸 끊긴다
+    fn starve(&mut self, video: bool) {
+        {
+            let g = self.s.ctl.lock().unwrap();
+            let mut a = self.s.sound();
+            if g.net && g.end.is_none() && !g.paused && a.going() && !g.enough(video, a.device) && g.ahead(a.now(), video, a.device).1 < 0.5 {
+                a.starve(true);
+            }
+        }
+        self.tell(State::Buffering);
+    }
     /// 시계가 가고 있나(0.5초 넘게 서 있으면 아니다)
     fn moving(&mut self) -> bool {
-        let p = self.s.sound().now();
+        let (p, starved) = {
+            let a = self.s.sound();
+            (a.now(), a.starved())
+        };
+        if starved {
+            return false;
+        }
         if p != self.clock.0 {
             self.clock = (p, Instant::now());
         }
@@ -976,7 +1044,7 @@ impl Show<'_> {
             let now = Instant::now();
             if paused || self.told == Some(State::Paused) {
                 drop(g);
-                self.tell(if paused { State::Paused } else { State::Playing });
+                self.tell(self.state(paused));
                 g = self.s.ctl.lock().unwrap();
                 if g.paused && !g.redo && g.turn == self.turn && !self.s.stopped() {
                     g = self.s.wake.wait(g).unwrap();
@@ -993,7 +1061,7 @@ impl Show<'_> {
             }
             if !self.moving() {
                 drop(g);
-                self.tell(State::Buffering); // 소리가 늦어 시계가 서 있다
+                self.starve(true); // 소리가 늦어 시계가 서 있다
                 g = self.s.ctl.lock().unwrap();
             }
             g = self.s.wake.wait_timeout(g, left).unwrap().0;
@@ -1135,7 +1203,7 @@ fn put(me: &mut Show, pts: f64, (f, hardware): (VideoFrame, Option<String>)) {
             me.room = old.data;
         }
     }
-    me.tell(if paused { State::Paused } else { State::Playing });
+    me.tell(me.state(paused));
     if me.info.as_ref() != Some(&info) {
         me.info = Some(info.clone());
         (me.sink)(Event::Video(info));
@@ -1613,6 +1681,68 @@ mod tests {
                     assert!((l.lufs - whole.lufs).abs() < 0.5 && (l.peak - whole.peak).abs() < 0.5, "재생하며 {l:?}, 통째로 {whole:?}");
                 });
             }
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 서버의 것은 1분까지 받아 두고, 바닥나면 조금 모은 뒤에 잇는다
+    #[test]
+    fn stores_and_refills() {
+        use std::io::{Read, Write};
+        let dir = std::env::temp_dir().join(format!("lp-ff-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 압축하지 않은 소리가 대부분이라 바이트가 시간에 비례한다
+        let f = dir.join("a.mkv");
+        make(&f, "-f lavfi -i color=red:s=64x64:r=25:d=100 -f lavfi -i sine=d=100:r=48000 -c:v mpeg4 -g 25 -c:a pcm_s16le");
+        let body: &'static [u8] = std::fs::read(&f).unwrap().leak();
+        let second = body.len() / 100;
+        // 처음 4초를 바로 주고 6초를 쉰 뒤 두 배 빠르기로 준다. 언제부터 다시 주었는지 알린다
+        let serve = move |slow: bool| {
+            let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let far = Media::parse(&format!("http://{}/a.mkv", web.local_addr().unwrap())).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut c = web.accept().unwrap().0;
+                let _ = c.read(&mut [0; 4096]);
+                let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes());
+                if !slow {
+                    let _ = c.write_all(body);
+                    return;
+                }
+                let _ = c.write_all(&body[..4 * second]);
+                std::thread::sleep(Duration::from_secs(6));
+                let _ = tx.send(Instant::now());
+                for part in body[4 * second..].chunks(second / 5) {
+                    if c.write_all(part).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+            (far, rx)
+        };
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                let mut s = Stage::new();
+                s.e.open(&serve(false).0, 0.0).unwrap();
+                s.wait("1초", |e| matches!(e, Event::Position(p) if *p > 1.0));
+                let most = s.events.lock().unwrap().iter().filter_map(|(_, e)| if let Event::Buffered(b) = e { Some(*b) } else { None }).fold(0.0, f64::max);
+                assert!((58.0..66.0).contains(&most), "{most}초까지 받음");
+            });
+            t.spawn(|| {
+                let mut s = Stage::new();
+                let (far, rx) = serve(true);
+                s.e.open(&far, 0.0).unwrap();
+                s.wait("시작", |e| *e == Event::State(State::Playing));
+                s.wait("바닥", |e| *e == Event::State(State::Buffering));
+                let again = rx.recv().unwrap();
+                s.clear();
+                s.wait("이어서", |e| *e == Event::State(State::Playing));
+                let took = again.elapsed().as_secs_f64();
+                assert!((1.0..3.0).contains(&took), "다시 받은 지 {took}초 뒤에 이어짐");
+                s.wait("그 뒤로", |e| matches!(e, Event::Position(p) if *p > 7.0));
+                assert!(!s.events.lock().unwrap().iter().any(|(_, e)| *e == Event::State(State::Buffering)), "또 끊김");
+            });
         });
         std::fs::remove_dir_all(dir).unwrap();
     }

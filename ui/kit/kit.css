@@ -28,7 +28,8 @@ ui-item svg{width:22px;height:22px;color:var(--dim)}
 
 ui-slider{position:relative;height:16px;cursor:pointer;touch-action:none}
 ui-slider .track{position:absolute;left:0;right:0;top:50%;height:var(--track-size);margin-top:calc(var(--track-size)/-2);background:var(--track);transition:height .1s,margin .1s}
-ui-slider .fill{height:100%;width:0;background:var(--fill,var(--accent))}
+ui-slider .far{position:absolute;left:0;top:0;height:100%;width:0;background:var(--far)}
+ui-slider .fill{position:relative;height:100%;width:0;background:var(--fill,var(--accent))}
 ui-slider .notch{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:var(--fill,var(--accent))}
 ui-slider .knob{position:absolute;left:0;top:50%;width:var(--knob);height:var(--knob);margin:calc(var(--knob)/-2);border-radius:50%;background:var(--fill,var(--accent));transform:scale(var(--knob-rest,0));transition:transform .1s}
 ui-slider:hover .knob,ui-slider.held .knob,ui-slider:focus-visible .knob{transform:none}

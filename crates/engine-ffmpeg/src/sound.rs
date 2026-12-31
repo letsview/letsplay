@@ -16,6 +16,8 @@ pub struct Sound {
     /// 끝난 소리의 마지막 시각
     last: f64,
     paused: bool,
+    /// 네트워크가 늦어 모이기를 기다린다. 멈춘 것과 같다
+    starved: bool,
     /// 첫 그림이 준비되기 전에는 소리를 내지 않는다
     go: bool,
     volume: f32,
@@ -51,7 +53,7 @@ const FADE: f64 = 0.01;
 impl Default for Sound {
     fn default() -> Self {
         let t = Instant::now();
-        Self { ring: VecDeque::new(), next: 0.0, rate: 48000.0, channels: 2, device: false, ended: false, last: 0.0, paused: false, go: false, volume: 1.0, even: 1.0, ramp: 1.0, fade: 0.0, rest: VecDeque::new(), quiet: t, pos: 0.0, at: t, pace: 1.0, coming: VecDeque::new(), running: false, filled: t, speed: 1.0, tempo: Tempo::new(48000.0, 2), delay: 0.0 }
+        Self { ring: VecDeque::new(), next: 0.0, rate: 48000.0, channels: 2, device: false, ended: false, last: 0.0, paused: false, starved: false, go: false, volume: 1.0, even: 1.0, ramp: 1.0, fade: 0.0, rest: VecDeque::new(), quiet: t, pos: 0.0, at: t, pace: 1.0, coming: VecDeque::new(), running: false, filled: t, speed: 1.0, tempo: Tempo::new(48000.0, 2), delay: 0.0 }
     }
 }
 
@@ -99,7 +101,7 @@ impl Sound {
         self.ring.clear();
         self.tempo.clear();
         self.coming.clear();
-        (self.next, self.pos, self.running, self.go, self.ended) = (at, at, false, false, false);
+        (self.next, self.pos, self.running, self.go, self.ended, self.starved) = (at, at, false, false, false, false);
     }
     /// 내던 소리를 여기서 끊는다. 바로 이어서 다시 내면 둘이 겹쳐 끊긴 티가 나지 않는다
     fn cut(&mut self) {
@@ -130,19 +132,32 @@ impl Sound {
     pub fn set(&mut self, pts: f64) {
         if !self.device {
             self.hold(pts);
-            (self.pace, self.running) = (self.speed, !self.paused);
+            (self.pace, self.running) = (self.speed, !self.still());
         }
     }
     pub fn pause(&mut self, paused: bool) {
-        if self.paused != paused {
-            if paused {
+        self.settle(paused, self.starved);
+    }
+    pub fn starve(&mut self, starved: bool) {
+        self.settle(self.paused, starved);
+    }
+    pub fn starved(&self) -> bool {
+        self.starved
+    }
+    fn still(&self) -> bool {
+        self.paused || self.starved
+    }
+    fn settle(&mut self, paused: bool, starved: bool) {
+        let (before, still) = (self.still(), paused || starved);
+        if before != still {
+            if still {
                 self.cut();
             }
             self.hold(self.now());
             self.filled = Instant::now();
-            self.paused = paused;
-            self.running = !paused && self.go && !self.device;
+            self.running = !still && self.go && !self.device;
         }
+        (self.paused, self.starved) = (paused, starved);
     }
     pub fn now(&self) -> f64 {
         if !self.running {
@@ -164,7 +179,7 @@ impl Sound {
     }
     /// 장치가 소리를 가져가지 않으면 그만큼 버려 영상은 이어지게 한다
     pub fn rescue(&mut self) {
-        if !self.device || !self.go || self.paused || self.filled.elapsed() < LOST {
+        if !self.device || !self.go || self.still() || self.filled.elapsed() < LOST {
             return;
         }
         if !self.running {
@@ -231,7 +246,7 @@ impl Sound {
     fn make(&mut self, out: &mut [f32], delay: Duration) {
         self.filled = Instant::now();
         out.fill(0.0);
-        if self.paused || !self.go {
+        if self.still() || !self.go {
             return;
         }
         // 만들어 두고 못 내보낸 것이 먼저 나간다

@@ -19,7 +19,7 @@
   --warn:#fbbf24;
   --focus:#3ea6ff;
   --beam-1:#ff2038; --beam-2:#10e060; --beam-3:#2a48ff; /* 로고의 세 빛. 겹치면 희다 — app/icons/icon.svg 와 같게 */
-  --track:#ffffff33;
+  --track:#ffffff33; --far:#ffffff52; /* 막대의 바탕과 받아 둔 만큼 */
   --scrim:#0009;
   --note:#000000b3;
   --hint:#1c1c1ce6;
