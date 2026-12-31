@@ -27,7 +27,14 @@ fn make_engine(name: &str, sink: EventSink) -> Result<Box<dyn MediaEngine>, Play
         "fake" => Ok(Box::new(fake::FakeEngine::new(sink))),
         #[cfg(feature = "ffmpeg")]
         "ffmpeg" => Ok(Box::new(lp_engine_ffmpeg::FfmpegEngine::new(sink, Some(Arc::new(lp_audio_cpal::System)))?)),
-        "mpv" => Ok(Box::new(lp_engine_mpv::MpvEngine::new(sink)?)),
+        "mpv" => {
+            let e = lp_engine_mpv::MpvEngine::new(sink)?;
+            #[cfg(target_os = "linux")]
+            let e = e.with_speakers(lp_platform_linux::speakers);
+            #[cfg(windows)]
+            let e = e.with_speakers(lp_platform_windows::speakers);
+            Ok(Box::new(e))
+        }
         other => Err(PlayError::new(ErrorKind::Engine, format!("이 빌드에 없는 재생 엔진: {other}"))),
     }
 }

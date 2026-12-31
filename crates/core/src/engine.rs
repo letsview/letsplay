@@ -88,7 +88,7 @@ pub struct EngineOptions {
     pub hardware: bool,
     /// 작은 소리는 키우고 큰 소리는 줄인다. 앞을 미리 들어야 해서 실시간에는 쓰지 않는다
     pub level_sound: bool,
-    /// set_gain 으로 영상의 소리 크기를 맞춘다. 잰 대로 들리게, 엔진은 스테레오로 섞는 일을 소리 서버에 맡기지 않는다(맡기면 더 작아진다)
+    /// set_gain 으로 영상의 소리 크기를 맞춘다. 잰 대로 들리게, 스테레오 장치면 엔진이 직접 섞는다(소리 서버에 맡기면 더 작아진다). 채널이 더 많은 장치에는 있는 채널을 그대로 낸다
     pub match_loudness: bool,
     /// 소리를 내보낼 장치([`crate::AudioDevice::id`]). 비었거나 지금 없으면 시스템의 기본
     pub audio_device: String,
@@ -151,7 +151,9 @@ impl Loudness {
 /// 크기를 재는 FFmpeg 필터(스테레오로 바꾼 뒤에). 결과는 소리에 붙어 나온다: lavfi.r128.I, lavfi.r128.sample_peaks_ch*(배수)
 pub const METER_FILTER: &str = "ebur128=metadata=1:peak=sample";
 /// 재생하는 소리에 끼워 재는 것. 소리는 그대로 지나간다. 지금의 크기는 lavfi.r128.M
-pub const HEAR_FILTER: &str = "aformat=channel_layouts=stereo|mono,ebur128=metadata=1:peak=sample:dualmono=true";
+pub const HEAR_FILTER: &str = "ebur128=metadata=1:peak=sample:dualmono=true";
+/// 스테레오로 낼 때 그 앞에 둔다. 섞은 소리로 재야 최고점이 맞다
+pub const HEAR_MIXED: &str = "aformat=channel_layouts=stereo|mono,";
 
 fn unsupported(what: &str) -> PlayError {
     PlayError::new(crate::ErrorKind::Unsupported, format!("이 재생 엔진은 지원하지 않음: {what}"))

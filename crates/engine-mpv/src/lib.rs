@@ -152,6 +152,10 @@ pub struct MpvEngine {
     device: String,
     /// 소리의 채널을 고르는 이 mpv 의 원래 방식
     channels: String,
+    /// 장치의 채널 수를 알아내는 법. mpv 는 소리 서버를 쓸 때 이것을 모른다
+    speakers: Option<fn(&str) -> Option<usize>>,
+    /// 채널을 그대로 낸다
+    wide: bool,
     /// 모양이 정해진 자막을 다루는 이 mpv 의 원래 방식
     ass_override: String,
     /// 영상에 적힌 비율을 따르게 하는 이 mpv 의 값
@@ -240,7 +244,7 @@ impl MpvEngine {
         let own_ratio = mpv.get("video-aspect-override").unwrap_or("-1".into());
         let m = mpv.clone();
         let events = std::thread::Builder::new().name("mpv-events".into()).spawn(move || Pump::new(m, sink).run()).map_err(|e| engine(e.to_string()))?;
-        Ok(Self { address: None, speed: 1.0, level: false, remote: false, filter: String::new(), volume: 1.0, gain: 0.0, even: false, device: String::new(), channels, ass_override, own_ratio, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
+        Ok(Self { address: None, speed: 1.0, level: false, remote: false, filter: String::new(), volume: 1.0, gain: 0.0, even: false, device: String::new(), channels, speakers: None, wide: false, ass_override, own_ratio, normal, video: Some(VideoOutput::Renderer(Box::new(render::MpvRenderer::new(mpv.clone())))), mpv, events: Some(events) })
     }
 }
 
@@ -253,21 +257,30 @@ fn ca_file() -> Option<&'static str> {
 }
 
 impl MpvEngine {
+    /// 장치의 이름(비었으면 기본 장치)을 받아 채널 수를 알려 주는 것
+    pub fn with_speakers(mut self, how: fn(&str) -> Option<usize>) -> Self {
+        self.speakers = Some(how);
+        self
+    }
+    /// 크기를 맞출 때 채널을 그대로 내도 되나. 장치를 모르면 스테레오로 본다
+    fn look(&mut self) {
+        self.wide = !self.even || self.speakers.and_then(|f| f(&self.device)).is_some_and(|n| n > 2);
+    }
     /// 같은 값이면 mpv 가 소리를 다시 여느라 끊기지 않게 그대로 둔다
     fn filter(&mut self) -> Result<(), PlayError> {
         let level = self.level && !self.mpv.live.load(Ordering::SeqCst);
         let hears = !level && self.even && self.remote;
         self.mpv.hears.store(hears, Ordering::SeqCst);
-        let want = if level { format!("lavfi=[{LEVEL_FILTER}]") } else if hears { format!("@m:lavfi=[{HEAR_FILTER}]") } else { String::new() };
+        let want = if level { format!("lavfi=[{LEVEL_FILTER}]") } else if hears { format!("@m:lavfi=[{}{HEAR_FILTER}]", if self.wide { "" } else { HEAR_MIXED }) } else { String::new() };
         if self.filter != want {
             self.mpv.set("af", &want)?;
             self.filter = want;
         }
         Ok(())
     }
-    /// 크기를 맞출 때는 소리 서버가 아니라 mpv 가 스테레오로 섞는다. 모노는 그대로 낸다 — 스테레오로 바꾸면 3dB 작아진다
+    /// 스테레오 장치에서 크기를 맞출 때는 소리 서버가 아니라 mpv 가 섞는다. 모노는 그대로 낸다 — 스테레오로 바꾸면 3dB 작아진다
     fn mix(&self) -> Result<(), PlayError> {
-        let channels = if self.even { "stereo,mono" } else { &self.channels };
+        let channels = if !self.wide { "stereo,mono" } else { &self.channels };
         if self.mpv.get("audio-channels").as_deref() == Some(channels) {
             return Ok(());
         }
@@ -368,6 +381,7 @@ impl MediaEngine for MpvEngine {
     fn open(&mut self, media: &Media, start: f64) -> Result<(), PlayError> {
         self.mpv.live.store(media.is_live(), Ordering::SeqCst);
         self.remote = matches!(media.location, Location::Http(_));
+        self.look();
         self.filter()?;
         let m = &self.mpv;
         m.set("pause", "no")?;
@@ -444,8 +458,9 @@ impl MediaEngine for MpvEngine {
         self.mpv.hardware.store(o.hardware, Ordering::SeqCst);
         self.mpv.choose_decoder()?;
         (self.level, self.even) = (o.level_sound, o.match_loudness);
-        self.filter()?;
         self.device = o.audio_device.clone();
+        self.look();
+        self.filter()?;
         self.route()?;
         // 바꾸면 소리를 다시 여느라 잠깐 끊긴다. 섞을 것이 없으면 다음에 열 때 한다
         if self.address.is_none() || self.mpv.get("audio-params/channel-count").and_then(|n| n.parse().ok()).is_some_and(|n: u32| n > 2) {
@@ -597,7 +612,7 @@ impl Pump {
     fn heard(&self) -> Option<(f64, f64)> {
         let found: serde_json::Value = serde_json::from_str(&self.mpv.get("af-metadata/m")?).ok()?;
         let read = |k: &str| found[k].as_str()?.parse::<f64>().ok();
-        let peak = (0..2).filter_map(|i| read(&format!("lavfi.r128.sample_peaks_ch{i}"))).fold(1e-6, f64::max);
+        let peak = (0..8).filter_map(|i| read(&format!("lavfi.r128.sample_peaks_ch{i}"))).fold(1e-6, f64::max);
         Some((read("lavfi.r128.M")?, 20.0 * peak.log10()))
     }
     fn property(&mut self, p: &ffi::event_property) {
@@ -940,6 +955,14 @@ mod tests {
             e.configure(&EngineOptions { hardware: false, level_sound: false, match_loudness, audio_device: String::new(), subtitle: Default::default(), subtitle_by_app: false }).unwrap();
             assert_eq!(e.mpv.get("audio-channels").unwrap() == "stereo,mono", match_loudness);
         }
+        // 5.1채널 장치면 그대로 낸다
+        let mut e = e.with_speakers(|_| Some(6));
+        let o = EngineOptions { hardware: false, level_sound: false, match_loudness: true, audio_device: String::new(), subtitle: Default::default(), subtitle_by_app: false };
+        e.configure(&o).unwrap();
+        assert_ne!(e.mpv.get("audio-channels").unwrap(), "stereo,mono");
+        let mut e = e.with_speakers(|_| Some(2));
+        e.configure(&o).unwrap();
+        assert_eq!(e.mpv.get("audio-channels").unwrap(), "stereo,mono");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

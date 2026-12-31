@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+mod speakers;
+pub use speakers::speakers;
+
 pub struct GtkVideoSurface {
     area: gtk::GLArea,
     slot: Rc<RefCell<Slot>>,

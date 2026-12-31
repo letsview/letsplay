@@ -18,6 +18,9 @@ use windows_sys::Win32::System::Power::*;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+mod speakers;
+pub use speakers::speakers;
+
 enum Job {
     /// 그리는 쪽을 바꾼다. 앞의 것은 놓아 준다
     Attach(Box<dyn FrameRenderer>, Sender<Result<(), String>>),

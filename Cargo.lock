@@ -2494,11 +2494,13 @@ dependencies = [
 name = "lp-platform-linux"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "gdk",
  "glib",
  "gtk",
  "libloading 0.8.9",
  "lp-core",
+ "pulseaudio",
 ]
 
 [[package]]
@@ -2508,6 +2510,7 @@ dependencies = [
  "lp-core",
  "lp-engine-mpv",
  "lp-render-gl",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

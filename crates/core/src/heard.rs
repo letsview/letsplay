@@ -47,6 +47,8 @@ impl Heard {
 pub struct Ear {
     rate: f64,
     channels: usize,
+    /// 채널마다 크기에 넣는 정도. 스테레오로 섞었을 때와 같게 — 저음은 빼고 옆과 뒤는 반
+    weights: Vec<f64>,
     /// 귀에 들리는 대로 만드는 두 필터의 계수(b0 b1 b2 a1 a2)와 채널마다의 상태
     how: [[f64; 5]; 2],
     kept: Vec<[[f64; 2]; 2]>,
@@ -71,13 +73,14 @@ impl Ear {
         let shelf = make(1681.974450955533, q, &|k| [vh + vb * k / q + k * k, 2.0 * (k * k - vh), vh - vb * k / q + k * k]);
         let q = 0.5003270373238773;
         let high = make(38.13547087602444, q, &|k| [1.0, -2.0, 1.0].map(|b| b * (1.0 + k / q + k * k)));
-        Self { rate, channels: channels.max(1), how: [shelf, high], kept: vec![Default::default(); channels.max(1)], last: [0.0; 4], parts: 0, sum: 0.0, peak: 0.0, frames: 0 }
+        let weights = (0..channels.max(1)).map(|i| match (channels, i) { (6 | 8, 3) => 0.0, (6 | 8, 4..) => 0.5, _ => 1.0 }).collect();
+        Self { rate, weights, channels: channels.max(1), how: [shelf, high], kept: vec![Default::default(); channels.max(1)], last: [0.0; 4], parts: 0, sum: 0.0, peak: 0.0, frames: 0 }
     }
     /// 채널이 번갈아 든 소리를 받아, 0.1초마다 앞 0.4초의 (끝난 자리의 초, LUFS, dBFS)를 알린다. `end` 는 이 소리가 끝나는 자리
     pub fn hear(&mut self, data: &[f32], end: f64, mut tell: impl FnMut(f64, f64, f64)) {
         let frames = data.len() / self.channels;
         for (n, frame) in data.chunks_exact(self.channels).enumerate() {
-            for (s, kept) in frame.iter().zip(&mut self.kept) {
+            for ((s, kept), weight) in frame.iter().zip(&mut self.kept).zip(&self.weights) {
                 self.peak = self.peak.max(s.abs());
                 let mut x = *s as f64;
                 for (h, z) in self.how.iter().zip(kept) {
@@ -85,7 +88,7 @@ impl Ear {
                     *z = [h[1] * x - h[3] * y + z[1], h[2] * x - h[4] * y];
                     x = y;
                 }
-                self.sum += x * x;
+                self.sum += x * x * weight;
             }
             self.frames += 1;
             if self.frames as f64 >= self.rate * 0.1 {
@@ -124,6 +127,20 @@ mod tests {
         h.add(f64::NAN, 0.0, 0.0);
         h.add(-1.0, 0.0, 0.0);
         assert_eq!(h.loudness(0.0), Some(l));
+    }
+
+    /// 5.1채널도 스테레오로 섞은 것과 같은 크기로 듣는다
+    #[test]
+    fn hears_surround_as_mixed() {
+        let one = |on: usize| {
+            let mut ear = Ear::new(48000.0, 6);
+            let tone: Vec<f32> = (0..48000).flat_map(|i| (0..6).map(move |c| if c == on { (0.1 * (i as f64 / 48.0 * std::f64::consts::TAU).sin()) as f32 } else { 0.0 })).collect();
+            let mut last = 0.0;
+            ear.hear(&tone, 1.0, |_, lufs, _| last = lufs);
+            last
+        };
+        let front = one(0);
+        assert!((one(2) - front).abs() < 0.01 && (one(4) - front + 3.01).abs() < 0.01 && one(3) < -100.0, "{front} {} {} {}", one(2), one(3), one(4));
     }
 
     /// 1kHz 는 최고점과 같은 크기로 정해져 있다. 표본 수와 채널, 나눠 준 길이가 달라도 같다

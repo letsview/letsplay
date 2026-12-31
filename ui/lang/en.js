@@ -205,7 +205,7 @@ export default {
   "작은 소리는 키우고 큰 소리는 줄이기": "Raise quiet sounds and lower loud ones",
   "대사가 작고 효과음이 큰 영상에 좋습니다. 카메라에는 쓰지 않습니다": "Good for videos with quiet dialogue and loud effects. Not used for cameras",
   "영상마다 소리 크기 맞추기": "Match loudness across videos",
-  "서버의 영상은 재생하면서 재므로 처음에는 크기가 서서히 바뀝니다. 카메라에는 쓰지 않습니다. 5.1채널은 스테레오로 나올 수 있습니다. 바로 위의 것을 켜면 쓰지 않습니다": "Server videos are measured as they play, so the volume shifts gradually at first. Not used for cameras. 5.1 audio may be played in stereo. Not used while the option above is on",
+  "서버의 영상은 재생하면서 재므로 처음에는 크기가 서서히 바뀝니다. 카메라에는 쓰지 않습니다. 바로 위의 것을 켜면 쓰지 않습니다": "Server videos are measured as they play, so the volume shifts gradually at first. Not used for cameras. Not used while the option above is on",
   "맞출 소리 크기": "Target loudness",
   "0 에 가까울수록 큽니다. 기본은 방송 기준인 -23 입니다. 높이면 영상마다 크기가 달라질 수 있습니다": "Closer to 0 is louder. The default is the broadcast standard, -23. Higher values may leave videos at different levels",
   "앱을 켤 때 로고 보기": "Show the logo at startup",
