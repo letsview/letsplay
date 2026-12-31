@@ -1,4 +1,4 @@
-use crate::store::{delay, Measured, Stamp, MAX_AUDIO_DELAY, MAX_SUBTITLE_DELAY};
+use crate::store::{delay, Choice, Measured, Stamp, MAX_AUDIO_DELAY, MAX_SUBTITLE_DELAY};
 use crate::{AppPaths, History, Preferences, Recent, Settings};
 use lp_core::*;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -126,6 +126,12 @@ struct Inner {
     chose: bool,
     /// 자막을 꺼 두었다. 다음 영상에도 켜지 않는다
     subtitles_off: bool,
+    /// 이 영상에서 메뉴로 고른 자막
+    choice: Option<Choice>,
+    /// 다시 켜야 할 자막. 켰거나 사용자가 다른 것을 고르면 비운다
+    want: Option<Choice>,
+    /// 지금 영상의 트랙
+    tracks: Vec<Track>,
     /// 영상을 바꿀 때마다 오른다. 뒤에서 찾던 것이 늦게 와 다른 영상에 붙지 않게
     turn: u64,
     source: Arc<dyn Source>,
@@ -242,6 +248,9 @@ impl Player {
             subtitles: vec![],
             chose: false,
             subtitles_off: false,
+            choice: None,
+            want: None,
+            tracks: vec![],
             turn: 0,
             source: source.clone(),
             me: me.clone(),
@@ -344,6 +353,7 @@ impl Player {
         }
         if !g.played {
             g.subtitles = list; // 고른 것이 기억해 둔 것보다 먼저다
+            (g.choice, g.want, g.chose) = (None, None, false);
             return Ok(());
         }
         let turn = g.turn;
@@ -357,6 +367,7 @@ impl Player {
             g.attach(&parts, true)?;
             g.subtitles.push(m);
             (g.chose, g.subtitles_off) = (true, false);
+            (g.choice, g.want) = (None, None); // 마지막에 붙인 것을 켜는 것은 subtitles 로 안다
         }
         g.remember();
         g.dirty = true;
@@ -476,6 +487,16 @@ impl Player {
         g.engine()?.select_track(kind, id)?;
         if kind == TrackKind::Subtitle {
             (g.chose, g.subtitles_off) = (true, id.is_none());
+            (g.choice, g.want) = (Choice::of(&g.tracks, id), None);
+            // 따로 붙인 것을 골랐으면 다음에 그것을 붙이게
+            if let Some(Choice::Track { title: Some(t), .. }) = &g.choice {
+                if let Some(i) = g.subtitles.iter().position(|m| m.display_name() == *t) {
+                    let m = g.subtitles.remove(i);
+                    g.subtitles.push(m);
+                }
+            }
+            g.remember();
+            g.dirty = true;
         }
         Ok(())
     }
@@ -628,7 +649,8 @@ impl Inner {
         let (audio, sub) = (self.settings.audio_delay, self.subtitle_delay);
         let ended = state == State::Ended;
         let at = if ended || self.live.is_some() { 0.0 } else { at };
-        (self.switching, self.played, self.position, self.chose, self.state) = (true, false, at, false, State::Opening);
+        (self.switching, self.played, self.position, self.state) = (true, false, at, State::Opening);
+        self.recall();
         self.match_loudness();
         let e = self.engine()?;
         if e.capabilities().delay {
@@ -656,7 +678,9 @@ impl Inner {
         self.live = m.is_live().then(|| Live::new(self.pace));
         self.subtitle_delay = self.history.subtitle_delay(&m);
         self.subtitles = self.history.subtitle(&m).into_iter().collect();
-        (self.chose, self.turn) = (false, self.turn + 1);
+        self.choice = self.history.choice(&m);
+        self.recall();
+        self.turn += 1;
         (self.heard, self.before) = (Heard::default(), self.history.loudness(&m).filter(|x| x.heard.is_some()));
         self.tell_list();
         let (sub, audio) = (self.subtitle_delay, self.settings.audio_delay);
@@ -787,6 +811,33 @@ impl Inner {
             stop.store(1, Ordering::SeqCst);
         }
     }
+    /// 영상을 열기 직전에. 이 영상에서 골랐던 자막을 다시 켤 준비를 한다
+    fn recall(&mut self) {
+        // 꺼 둔 것은 다음 영상에도 이어지지만, 따로 붙였던 자막이 있으면 그것을 켠다
+        let off = self.subtitles_off && self.subtitles.is_empty();
+        self.want = self.choice.clone().or(off.then_some(Choice::Off));
+        self.chose = self.want == Some(Choice::Off);
+        self.tracks.clear();
+    }
+    /// 골랐던 자막이 나타났으면 켠다
+    fn restore(&mut self) {
+        let shown = self.tracks.iter().find(|t| t.kind == TrackKind::Subtitle && t.selected).map(|t| t.id);
+        let to = match &self.want {
+            None => return,
+            Some(Choice::Off) if shown.is_none() => return, // 파일에 든 것이 나중에 켜질 수 있다
+            Some(Choice::Off) => None,
+            Some(c) => match c.find(&self.tracks) {
+                Some(id) => Some(id),
+                None => return,
+            },
+        };
+        (self.want, self.chose) = (None, true);
+        if to != shown {
+            if let Err(e) = self.engine().and_then(|e| e.select_track(TrackKind::Subtitle, to)) {
+                eprintln!("골랐던 자막을 켜지 못함: {}", e.message);
+            }
+        }
+    }
     /// 자막 하나를 붙인다. 언어가 여럿이면 첫 번째만 고르고 나머지는 붙여만 둔다
     fn attach(&mut self, parts: &[Media], select: bool) -> Result<(), PlayError> {
         let e = self.engine()?;
@@ -913,7 +964,8 @@ impl Inner {
         l.retry_at = None;
         let at = l.at;
         // 새로 연 것이라 자막도 다시 붙인다
-        (self.switching, self.played, self.position, self.chose, self.turn) = (true, false, at, false, self.turn + 1);
+        (self.switching, self.played, self.position, self.turn) = (true, false, at, self.turn + 1);
+        self.recall();
         self.engine()?.open(&m, at)
     }
     /// 다시 열 때가 됐는지. 실시간이면 화면이 멎었는지도
@@ -969,7 +1021,7 @@ impl Inner {
             } else {
                 Stamp::of(&m).and_then(|file| Some(Measured { file, loudness: self.known(&m, file)??, heard: None }))
             };
-            self.history.record(&m, at, self.duration, self.subtitle_delay, self.subtitles.last(), measured);
+            self.history.record(&m, at, self.duration, self.subtitle_delay, self.subtitles.last(), self.choice.clone(), measured);
         }
     }
     fn save(&mut self) {
@@ -1041,17 +1093,22 @@ impl Inner {
                     self.before = None; // 그 사이 다른 영상이 됐다
                 }
             }
+            Event::Tracks(t) => self.tracks = t.clone(),
             Event::State(State::Playing) if !std::mem::replace(&mut self.played, true) => attach = true,
             _ => {}
         }
         let (failed, ended) = (matches!(e, Event::Error(_)), e == Event::State(State::Ended));
         let settled = matches!(e, Event::State(State::Paused | State::Idle));
+        let tracks = matches!(e, Event::Tracks(_));
         (self.notify)(Update::Engine(e));
+        if tracks {
+            self.restore();
+        }
         if attach && self.engine().is_ok_and(|e| e.capabilities().external_subtitles) {
             let (far, near): (Vec<_>, Vec<_>) = std::mem::take(&mut self.subtitles).into_iter().partition(|m| m.origin.is_some());
             for m in near {
                 let parts = prepared(&*self.source, &m);
-                match self.attach(&parts, true) {
+                match self.attach(&parts, !self.chose) {
                     Ok(()) => self.subtitles.push(m),
                     Err(e) => (self.notify)(Update::Engine(Event::Error(e))), // 지웠거나 옮긴 자막은 잊는다
                 }
@@ -1466,21 +1523,21 @@ mod tests {
         wait(&rx, "음량 0.3", |u| matches!(u, Update::Playlist(PlaylistUpdate::Playlist { volume, .. }) if *volume == 0.3));
         // 이어 볼 자리가 있어도 처음부터
         p.stop().unwrap();
-        p.lock().history.record(&m, 40.0, Some(100.0), 0.0, None, None);
+        p.lock().history.record(&m, 40.0, Some(100.0), 0.0, None, None, None);
         p.open_recent(0, true).unwrap();
         assert_eq!(p.lock().position, 0.0);
         // 하나만 지운다
         p.stop().unwrap();
-        p.lock().history.record(&Media::file("/v/둘.mp4"), 0.0, Some(100.0), 0.0, None, None);
+        p.lock().history.record(&Media::file("/v/둘.mp4"), 0.0, Some(100.0), 0.0, None, None, None);
         p.hide_recent(Some(0));
         p.hide_recent(Some(9));
         assert_eq!(History::load(&paths).recent(9).iter().map(|r| r.name.clone()).collect::<Vec<_>>(), [m.display_name()]);
         // 목록에서 지워도 보던 자리는 남고, 다시 보면 도로 나온다
-        p.lock().history.record(&m, 40.0, Some(100.0), 0.0, None, None);
+        p.lock().history.record(&m, 40.0, Some(100.0), 0.0, None, None, None);
         p.hide_recent(None);
         let h = History::load(&paths);
         assert_eq!((h.recent(9).len(), h.resume(&m)), (0, 40.0));
-        p.lock().history.record(&m, 50.0, Some(100.0), 0.0, None, None);
+        p.lock().history.record(&m, 50.0, Some(100.0), 0.0, None, None, None);
         assert_eq!(p.recent(9).len(), 1);
         p.clear_history();
         let h = History::load(&paths);
@@ -1612,6 +1669,37 @@ mod tests {
         p.open(vec![Media::file("/v/가.mp4")]).unwrap();
         wait(&rx, "재생", state(State::Ended));
         assert!(!rx.try_iter().any(|u| failed(&u)), "못 연 자막을 기억함");
+    }
+
+    /// 메뉴에서 고른 자막은 영상마다 기억한다. 앱을 다시 켜도, 엔진이 번호를 다르게 붙여도 이름으로 찾는다
+    #[test]
+    fn remembers_the_picked_subtitle() {
+        let paths = temp_paths("picked");
+        let on = |id: Option<i64>| move |u: &Update| matches!(u, Update::Engine(Event::Tracks(t)) if t.iter().find(|t| t.selected).map(|t| t.id) == id);
+        let open = |p: &Player, n: &str| p.open(vec![Media::file(n)]).unwrap();
+        {
+            let (p, rx) = player(&paths);
+            open(&p, "/v/트랙 가.mp4");
+            wait(&rx, "처음에는 기본", on(Some(1)));
+            p.track(TrackKind::Subtitle, Some(3)).unwrap();
+            wait(&rx, "고름", on(Some(3)));
+            open(&p, "/v/트랙 나.mp4");
+            wait(&rx, "다른 영상은 기본", on(Some(1)));
+            p.track(TrackKind::Subtitle, None).unwrap();
+            wait(&rx, "끔", on(None));
+            open(&p, "/v/트랙 다.mp4");
+            wait(&rx, "끈 채로 이어짐", on(None));
+            open(&p, "/v/트랙 가.mp4");
+            wait(&rx, "이 영상은 고른 것", on(Some(3)));
+            p.save();
+        }
+        let (p, rx) = player(&paths);
+        open(&p, "/v/트랙 가.mp4");
+        wait(&rx, "다시 켠 뒤에도", on(Some(3)));
+        open(&p, "/v/트랙 나.mp4");
+        wait(&rx, "끈 것도", on(None));
+        open(&p, "/v/트랙 라.mp4");
+        wait(&rx, "기억한 끔은 다음 영상으로 이어지지 않음", on(Some(1)));
     }
 
     #[test]

@@ -18,6 +18,7 @@ struct Shared {
     quit: bool,
     /// 서버의 것이면 재생하면서 알릴 크기
     sound: Option<f64>,
+    tracks: Vec<Track>,
 }
 struct Frames(Arc<Mutex<Shared>>);
 impl FrameStream for Frames {
@@ -31,6 +32,7 @@ impl FrameStream for Frames {
 
 /// 이름에 "없는" 이 든 것은 열지 못하고, "암호" 는 계정이 틀리고, "멈춤" 은 0.5 초에서 멎는다.
 /// 소리 크기는 "크기-13" 처럼 이름에 적힌 것이고, 받은 dB 는 `gains` 에 적는다(바뀐 것만).
+/// "트랙" 에는 자막이 셋 들어 있고 첫 번째가 켜진다. 둘째와 셋째는 이름이 같다.
 /// "끊김" 은 1 초 앞에서 열면 1 초에서, "짧음" 은 언제나 1 초에서 끝난다(길이는 2 초라고 한다)
 pub struct FakeEngine {
     s: Arc<Mutex<Shared>>,
@@ -107,6 +109,12 @@ impl MediaEngine for FakeEngine {
         }
         (self.sink)(Event::Duration(Some(LENGTH)));
         (self.sink)(Event::Video(VideoInfo { width: 16, height: 9, hardware: None }));
+        let title = |id| Some(if id == 1 { "하나" } else { "둘" }.to_string());
+        let tracks: Vec<_> = (1..=3).filter(|_| name.contains("트랙")).map(|id| Track { kind: TrackKind::Subtitle, id, title: title(id), language: None, codec: None, selected: id == 1 }).collect();
+        self.s.lock().unwrap().tracks = tracks.clone();
+        if !tracks.is_empty() {
+            (self.sink)(Event::Tracks(tracks));
+        }
         (self.sink)(Event::State(State::Playing));
         let mut g = self.s.lock().unwrap();
         g.end = if name.contains("짧음") || (name.contains("끊김") && start < 0.99) { 1.0 } else { LENGTH };
@@ -138,6 +146,16 @@ impl MediaEngine for FakeEngine {
             return Err(PlayError::new(ErrorKind::Subtitle, "열 수 없음"));
         }
         (self.sink)(Event::Tracks(vec![Track { kind: TrackKind::Subtitle, id: 1, title: Some(title), language: None, codec: None, selected: select }]));
+        Ok(())
+    }
+    fn select_track(&mut self, _: TrackKind, id: Option<i64>) -> Result<(), PlayError> {
+        let mut t = self.s.lock().unwrap().tracks.clone();
+        if t.is_empty() {
+            return Err(PlayError::new(ErrorKind::Unsupported, "트랙 고르기"));
+        }
+        t.iter_mut().for_each(|t| t.selected = Some(t.id) == id);
+        self.s.lock().unwrap().tracks = t.clone();
+        (self.sink)(Event::Tracks(t));
         Ok(())
     }
     fn set_gain(&mut self, db: f64) -> Result<(), PlayError> {

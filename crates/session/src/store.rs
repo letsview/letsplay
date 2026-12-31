@@ -1,4 +1,4 @@
-use lp_core::{EngineOptions, Location, Loudness, Media, Origin, SubtitleStyle};
+use lp_core::{EngineOptions, Location, Loudness, Media, Origin, SubtitleStyle, Track, TrackKind};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -255,6 +255,9 @@ struct Entry {
     /// 자막을 늦추는 초 — 파일 탓이므로 영상마다 기억한다
     #[serde(default, skip_serializing_if = "is_zero")]
     subtitle_delay: f64,
+    /// 메뉴에서 고른 자막. 고른 적이 없으면 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    choice: Option<Choice>,
     /// 따로 붙인 자막 파일
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subtitle: Option<Saved>,
@@ -301,6 +304,29 @@ fn is_zero(v: &f64) -> bool {
     *v == 0.0
 }
 
+/// 고른 자막. 번호는 엔진마다, 붙는 순서마다 달라서 이름과 언어로 알아본다
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Choice {
+    Off,
+    /// `nth`: 이름과 언어가 같은 것 가운데 몇 번째인가
+    Track { title: Option<String>, language: Option<String>, nth: usize },
+}
+impl Choice {
+    pub fn of(all: &[Track], id: Option<i64>) -> Option<Self> {
+        let Some(id) = id else { return Some(Self::Off) };
+        let is = |t: &&Track| t.kind == TrackKind::Subtitle;
+        let t = all.iter().filter(is).find(|t| t.id == id)?;
+        let nth = all.iter().filter(is).filter(|x| (&x.title, &x.language) == (&t.title, &t.language)).position(|x| x.id == id)?;
+        Some(Self::Track { title: t.title.clone(), language: t.language.clone(), nth })
+    }
+    /// 아직 붙지 않았거나 없어졌으면 None
+    pub fn find(&self, all: &[Track]) -> Option<i64> {
+        let Self::Track { title, language, nth } = self else { return None };
+        all.iter().filter(|t| t.kind == TrackKind::Subtitle && (&t.title, &t.language) == (title, language)).nth(*nth).map(|t| t.id)
+    }
+}
+
 /// 최근에 본 것(앞이 최신)과 보던 자리
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -326,12 +352,12 @@ impl History {
         write(&p.history(), self)
     }
     /// 맨 앞에 적는다. 끝까지 봤으면 자리는 0. 주소에 계정이 있으면 남기지 않는다
-    pub(crate) fn record(&mut self, m: &Media, position: f64, duration: Option<f64>, subtitle_delay: f64, subtitle: Option<&Media>, loudness: Option<Measured>) {
+    pub(crate) fn record(&mut self, m: &Media, position: f64, duration: Option<f64>, subtitle_delay: f64, subtitle: Option<&Media>, choice: Option<Choice>, loudness: Option<Measured>) {
         let Some(at) = Saved::new(m) else { return };
         let loudness = loudness.or_else(|| self.loudness(m));
         self.entries.retain(|e| e.at != at);
         let position = if resumable(position, duration) { position } else { 0.0 };
-        self.entries.insert(0, Entry { at, position, duration, subtitle_delay, subtitle: subtitle.and_then(Saved::new), loudness, hidden: false });
+        self.entries.insert(0, Entry { at, position, duration, subtitle_delay, choice, subtitle: subtitle.and_then(Saved::new), loudness, hidden: false });
         self.entries.truncate(KEEP);
     }
     fn find(&self, m: &Media) -> Option<&Entry> {
@@ -340,6 +366,9 @@ impl History {
     }
     pub fn subtitle_delay(&self, m: &Media) -> f64 {
         self.find(m).map_or(0.0, |e| delay(e.subtitle_delay, MAX_SUBTITLE_DELAY))
+    }
+    pub(crate) fn choice(&self, m: &Media) -> Option<Choice> {
+        self.find(m)?.choice.clone()
     }
     pub fn subtitle(&self, m: &Media) -> Option<Media> {
         self.find(m)?.subtitle.as_ref().map(Saved::media)
@@ -423,13 +452,13 @@ pub(crate) mod tests {
         let p = temp_paths("history");
         let mut h = History::load(&p);
         let (a, b) = (Media::file("/v/가.mkv"), Media::parse("https://h/b.mp4?t=1").unwrap());
-        h.record(&a, 60.0, Some(100.0), -1.5, Some(&Media::file("/v/가.smi")), None);
-        h.record(&b, 97.0, Some(100.0), 0.0, None, None); // 거의 끝 → 처음부터
-        h.record(&Media::parse("rtsp://u:p@cam/1").unwrap(), 50.0, None, 0.0, None, None); // 계정이 있어 남기지 않음
+        h.record(&a, 60.0, Some(100.0), -1.5, Some(&Media::file("/v/가.smi")), None, None);
+        h.record(&b, 97.0, Some(100.0), 0.0, None, None, None); // 거의 끝 → 처음부터
+        h.record(&Media::parse("rtsp://u:p@cam/1").unwrap(), 50.0, None, 0.0, None, None, None); // 계정이 있어 남기지 않음
         #[cfg(unix)]
         let odd = Media::file(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b"/v/\xbf\xb5.mkv".to_vec()));
         #[cfg(unix)]
-        h.record(&odd, 30.0, Some(100.0), 0.0, None, None);
+        h.record(&odd, 30.0, Some(100.0), 0.0, None, None, None);
         h.save(&p).unwrap();
         let h = History::load(&p);
         assert_eq!((h.resume(&a), h.resume(&b), h.resume(&Media::file("/v/나.mkv"))), (60.0, 0.0, 0.0));

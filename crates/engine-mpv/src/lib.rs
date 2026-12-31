@@ -399,6 +399,7 @@ impl MediaEngine for MpvEngine {
         if !((media.is_live() || start > 0.0) && self.address.as_ref() == Some(&here)) {
             m.cover(WAITING_FILE);
         }
+        m.set("sid", "auto")?; // 앞 영상에서 고른 번호를 그대로 쓰려고 한다
         self.address = Some(here);
         m.set("start", &if start > 0.0 { format!("{start:.3}") } else { "none".into() })?;
         let address = CString::new(media.address()?).map_err(|_| PlayError::new(ErrorKind::BadAddress, "쓸 수 없는 글자가 있음"))?;
