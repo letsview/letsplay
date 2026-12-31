@@ -152,6 +152,33 @@ static int part_open(LpFf *s, Part *p, enum AVMediaType kind, int want, int near
     return 0;
 }
 
+static const char *ca; // 인증서 목록. NULL = FFmpeg 이 아는 자리
+void lpff_ca(const char *path) { __atomic_store_n(&ca, path, __ATOMIC_SEQ_CST); }
+// 서버의 인증서를 확인하게 한다. FFmpeg 은 기본이 꺼짐이다
+void lpff_tls(AVDictionary **o) {
+    const char *f = __atomic_load_n(&ca, __ATOMIC_SEQ_CST);
+    av_dict_set(o, "tls_verify", "1", 0);
+    if (f) av_dict_set(o, "ca_file", f, 0);
+}
+// HLS·DASH 의 조각과 열쇠도 여기를 지난다. FFmpeg 은 위의 설정을 거기까지 넘기지 않는다
+static int (*open_default)(AVFormatContext *, AVIOContext **, const char *, int, AVDictionary **);
+static int open_checked(AVFormatContext *f, AVIOContext **io, const char *url, int flags, AVDictionary **o) {
+    AVDictionary *mine = NULL;
+    if (!o) o = &mine;
+    lpff_tls(o);
+    int r = open_default(f, io, url, flags, o);
+    av_dict_free(&mine);
+    return r;
+}
+static AVFormatContext *new_input(int *stop) {
+    AVFormatContext *f = avformat_alloc_context();
+    if (!f) return NULL;
+    __atomic_store_n(&open_default, f->io_open, __ATOMIC_SEQ_CST); // 늘 같은 것이다
+    f->io_open = open_checked;
+    f->interrupt_callback = (AVIOInterruptCB){stop_asked, stop};
+    return f;
+}
+
 // sound: 소리 트랙의 번호. -1 = 알아서, -2 = 없이
 // card: 그래픽 카드로 풀 수 있으면 그렇게 한다
 // stop: 0 이 아니게 되면 읽기를 그만둔다(닫을 때까지 살아 있어야 한다)
@@ -163,9 +190,8 @@ int lpff_open(const char *url, int live, int udp, int sound, int card, int *stop
     av_log_set_level(AV_LOG_QUIET); // 주소의 비밀번호가 로그에 찍히지 않게
     s->v.i = s->a.i = -1;
     s->live = live;
-    if (!(s->f = avformat_alloc_context())) goto fail;
-    s->f->interrupt_callback = (AVIOInterruptCB){stop_asked, stop};
-    av_dict_set(&o, "tls_verify", "1", 0);
+    if (!(s->f = new_input(stop))) goto fail;
+    lpff_tls(&o);
     if (live) {
         av_dict_set(&o, "rtsp_transport", udp ? "udp" : "tcp", 0);
         av_dict_set(&o, LIBAVFORMAT_VERSION_MAJOR < 59 ? "stimeout" : "timeout", "10000000", 0); // 마이크로초
@@ -709,7 +735,7 @@ static int meter_open(AVFilterGraph *g, const AVFrame *f, const char *how, AVFil
 }
 // 파일의 소리를 끝까지 풀어 크기를 잰다. 재생할 때 저절로 고르는 소리 트랙으로. 1 = 쟀다, 0 이하 = 못 쟀거나 그만뒀다
 int lpff_measure(const char *url, const char *how, int *stop, double *lufs, double *peak) {
-    AVFormatContext *f = avformat_alloc_context();
+    AVFormatContext *f = new_input(stop);
     AVPacket *k = av_packet_alloc();
     AVFrame *fr = av_frame_alloc(), *res = av_frame_alloc();
     AVCodecContext *c = NULL;
@@ -719,7 +745,6 @@ int lpff_measure(const char *url, const char *how, int *stop, double *lufs, doub
     int r = AVERROR(ENOMEM), i, got = 0, rate = 0, fmt = 0, ch = 0;
     av_log_set_level(AV_LOG_QUIET);
     if (!f || !k || !fr || !res) goto end;
-    f->interrupt_callback = (AVIOInterruptCB){stop_asked, stop};
     if ((r = avformat_open_input(&f, url, NULL, NULL)) < 0 || (r = avformat_find_stream_info(f, NULL)) < 0) goto end;
     if ((r = i = av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0), (void *)&dec, 0)) < 0) goto end;
     for (unsigned n = 0; n < f->nb_streams; n++)

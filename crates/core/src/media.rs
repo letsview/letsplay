@@ -262,6 +262,14 @@ impl std::fmt::Display for PlayError {
 }
 impl std::error::Error for PlayError {}
 
+/// 함께 넣은 FFmpeg 은 인증서를 데비안·우분투의 자리에서만 찾는다. 다른 배포판이면 그 자리를 알려 준다
+pub fn ca_file() -> Option<&'static str> {
+    if !cfg!(target_os = "linux") || std::path::Path::new("/etc/ssl/certs/ca-certificates.crt").exists() {
+        return None;
+    }
+    ["/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"].into_iter().find(|p| std::path::Path::new(p).exists())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

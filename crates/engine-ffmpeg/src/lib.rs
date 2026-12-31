@@ -16,6 +16,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 extern "C" {
+    fn lpff_ca(path: *const c_char);
     fn lpff_open(url: *const c_char, live: c_int, udp: c_int, sound: c_int, card: c_int, stop: *const AtomicI32, out: *mut *mut c_void) -> c_int;
     fn lpff_close(s: *mut c_void);
     fn lpff_duration(s: *mut c_void) -> f64;
@@ -253,6 +254,10 @@ pub struct FfmpegEngine {
 impl FfmpegEngine {
     /// `out` 이 없거나 열리지 않으면 소리 없이 재생한다
     pub fn new(sink: EventSink, out: Option<Arc<dyn AudioOutput>>) -> Result<Self, PlayError> {
+        static CA: std::sync::OnceLock<Option<CString>> = std::sync::OnceLock::new();
+        if let Some(f) = CA.get_or_init(|| CString::new(ca_file()?).ok()) {
+            unsafe { lpff_ca(f.as_ptr()) };
+        }
         let s = Arc::new(Shared::default());
         let s2 = s.clone();
         let worker = std::thread::Builder::new().name("ffmpeg-video".into()).spawn({

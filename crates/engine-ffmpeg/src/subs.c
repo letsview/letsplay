@@ -163,12 +163,13 @@ end:
     av_packet_free(&k);
     return t;
 }
+void lpff_tls(AVDictionary **o); // shim.c
 // 주소나 파일을 통째로. 돌려준 것은 av_free 로. 너무 크면 실패
 int lpsub_load(const char *url, int64_t most, uint8_t **out, int64_t *size) {
     AVIOContext *io = NULL;
     AVDictionary *o = NULL;
     av_log_set_level(AV_LOG_QUIET);
-    av_dict_set(&o, "tls_verify", "1", 0);
+    lpff_tls(&o);
     av_dict_set(&o, "rw_timeout", "15000000", 0);
     int r = avio_open2(&io, url, AVIO_FLAG_READ, NULL, &o);
     av_dict_free(&o);

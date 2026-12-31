@@ -248,14 +248,6 @@ impl MpvEngine {
     }
 }
 
-/// 함께 넣은 FFmpeg 은 인증서를 데비안·우분투의 자리에서만 찾는다. 다른 배포판이면 그 자리를 알려 준다
-fn ca_file() -> Option<&'static str> {
-    if !cfg!(target_os = "linux") || std::path::Path::new("/etc/ssl/certs/ca-certificates.crt").exists() {
-        return None;
-    }
-    ["/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"].into_iter().find(|p| std::path::Path::new(p).exists())
-}
-
 impl MpvEngine {
     /// 장치의 이름(비었으면 기본 장치)을 받아 채널 수를 알려 주는 것
     pub fn with_speakers(mut self, how: fn(&str) -> Option<usize>) -> Self {
