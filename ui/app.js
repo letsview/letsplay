@@ -57,8 +57,8 @@ async function recent() {
       act("play", on() ? tr("이어서 재생") : tr("재생"), null, () => open()),
       on() && act("history", tr("처음부터 재생"), null, () => open({ anew: true })),
       { line: true },
-      act("close", tr("기록에서 지우기"), null, async () => { await call("recent_remove", { index: x.index }); recent(); }),
-      drop(forget, tr("모두 비우기"), tr("정말 비우기")),
+      act("close", tr("목록에서 지우기"), null, async () => { await call("recent_hide", { index: x.index }); recent(); }),
+      drop(tidy, tr("모두 비우기"), tr("정말 비우기")),
     ]);
   }));
 }
@@ -702,13 +702,16 @@ when("set-sub-reset", "press", async () => {
   upright();
 });
 when("set-b", "press", settings);
-const forget = async () => { await call("recent_clear"); recent(); note1(tr("기록을 지웠습니다")); };
+/// 보던 자리까지 모두 잊는다
+const forget = async () => { await call("history_clear"); recent(); note1(tr("기록을 지웠습니다")); };
+/// 첫 화면의 목록만 비운다
+const tidy = async () => { await call("recent_hide"); recent(); note1(tr("목록을 비웠습니다")); };
 when("set-clear", "press", forget);
 // 한 번 더 눌러야 비운다
 let emptying = 0;
 const unsure = () => { clearTimeout(emptying); emptying = 0; $("recent-clear").text = tr("비우기"); };
 when("recent-clear", "press", () => {
-  if (emptying) { unsure(); unhint(); return forget(); }
+  if (emptying) { unsure(); unhint(); return tidy(); }
   $("recent-clear").text = tr("정말 비우기");
   emptying = setTimeout(unsure, 3000);
 });

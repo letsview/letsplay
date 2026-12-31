@@ -550,12 +550,13 @@ impl Player {
         };
         if anew { self.open_anew(vec![m], 0) } else { self.open(vec![m]) }
     }
-    pub fn forget_recent(&self, index: usize) {
+    /// 최근 본 것에서만 지운다. `index` 가 없으면 모두
+    pub fn hide_recent(&self, index: Option<usize>) {
         let mut g = self.lock();
-        g.history.forget(index);
+        g.history.hide(index);
         g.save();
     }
-    pub fn clear_recent(&self) {
+    pub fn clear_history(&self) {
         let mut g = self.lock();
         g.history.clear();
         g.save();
@@ -1471,11 +1472,19 @@ mod tests {
         // 하나만 지운다
         p.stop().unwrap();
         p.lock().history.record(&Media::file("/v/둘.mp4"), 0.0, Some(100.0), 0.0, None, None);
-        p.forget_recent(0);
-        p.forget_recent(9);
+        p.hide_recent(Some(0));
+        p.hide_recent(Some(9));
         assert_eq!(History::load(&paths).recent(9).iter().map(|r| r.name.clone()).collect::<Vec<_>>(), [m.display_name()]);
-        p.clear_recent();
-        assert!(History::load(&paths).recent(9).is_empty());
+        // 목록에서 지워도 보던 자리는 남고, 다시 보면 도로 나온다
+        p.lock().history.record(&m, 40.0, Some(100.0), 0.0, None, None);
+        p.hide_recent(None);
+        let h = History::load(&paths);
+        assert_eq!((h.recent(9).len(), h.resume(&m)), (0, 40.0));
+        p.lock().history.record(&m, 50.0, Some(100.0), 0.0, None, None);
+        assert_eq!(p.recent(9).len(), 1);
+        p.clear_history();
+        let h = History::load(&paths);
+        assert_eq!((h.recent(9).len(), h.resume(&m)), (0, 0.0));
     }
 
     fn live(name: &str) -> (Player, Receiver<Update>) {

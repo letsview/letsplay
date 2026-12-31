@@ -260,6 +260,9 @@ struct Entry {
     subtitle: Option<Saved>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     loudness: Option<Measured>,
+    /// 최근 본 것에서 지웠다. 보던 자리는 남아 있고, 다시 보면 도로 나온다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hidden: bool,
 }
 
 /// 잰 소리 크기와 그때의 파일. 파일이 바뀌었으면 다시 잰다
@@ -328,7 +331,7 @@ impl History {
         let loudness = loudness.or_else(|| self.loudness(m));
         self.entries.retain(|e| e.at != at);
         let position = if resumable(position, duration) { position } else { 0.0 };
-        self.entries.insert(0, Entry { at, position, duration, subtitle_delay, subtitle: subtitle.and_then(Saved::new), loudness });
+        self.entries.insert(0, Entry { at, position, duration, subtitle_delay, subtitle: subtitle.and_then(Saved::new), loudness, hidden: false });
         self.entries.truncate(KEEP);
     }
     fn find(&self, m: &Media) -> Option<&Entry> {
@@ -356,16 +359,16 @@ impl History {
         }
     }
     pub fn recent(&self, n: usize) -> Vec<Recent> {
-        self.entries.iter().take(n).enumerate().map(|(index, e)| Recent { index, name: e.at.media().display_name(), position: e.position, duration: e.duration }).collect()
+        self.entries.iter().enumerate().filter(|(_, e)| !e.hidden).take(n).map(|(index, e)| Recent { index, name: e.at.media().display_name(), position: e.position, duration: e.duration }).collect()
     }
     pub fn media(&self, index: usize) -> Option<Media> {
         self.entries.get(index).map(|e| e.at.media())
     }
-    pub fn forget(&mut self, index: usize) {
-        if index < self.entries.len() {
-            self.entries.remove(index);
-        }
+    /// 최근 본 것에서만 지운다. `index` 가 없으면 모두
+    pub fn hide(&mut self, index: Option<usize>) {
+        self.entries.iter_mut().enumerate().filter(|(i, _)| index.is_none_or(|n| n == *i)).for_each(|(_, e)| e.hidden = true);
     }
+    /// 보던 자리까지 모두 잊는다
     pub fn clear(&mut self) {
         self.entries.clear();
     }
