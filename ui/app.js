@@ -212,9 +212,14 @@ const options = () => ({ items: [
   caps.delay && (has("subtitle") || has("audio")) && { icon: "sync", label: tr("자막·소리 싱크"), value: delay.subtitle || delay.audio ? tr("맞춤") : tr("그대로"), page: syncPage },
   state !== "idle" && { icon: "info", label: tr("미디어 정보"), key: keyName("facts"), press: () => { $("options").close(); facts(); } },
 ].filter(Boolean) });
-/// 오른쪽 버튼 메뉴
+/// 오른쪽 버튼 메뉴의 한 줄
+const act = (icon, label, key, f, more) => ({ icon, label, key, press: () => { $("options").close(); f(); }, ...more });
+/// 한 번 더 물어보고 지운다
+const drop = (f) => ({ icon: "trash", label: tr("지우기"), page: () => ({ title: tr("지우기"), items: [act("trash", tr("정말 지우기"), null, f)] }) });
+/// 그것의 오른쪽 버튼 메뉴를 붙인다. items 는 줄들을 주는 것
+const offer = (el, items) => Object.assign(el, { offers: () => ({ items: items().filter(Boolean) }) });
+/// 오른쪽 버튼 메뉴. 제 메뉴가 없는 곳에 쓴다
 const quick = () => {
-  const act = (icon, label, key, f, more) => ({ icon, label, key, press: () => { $("options").close(); f(); }, ...more });
   const on = state !== "idle", going = state === "playing" || state === "buffering", many = on && !$("next").hidden, own = on ? options().items : [];
   return { items: [
     on && act(going ? "pause" : "play", going ? tr("일시정지") : tr("재생"), keyName("toggle"), toggle),
@@ -238,7 +243,10 @@ addEventListener("contextmenu", (e) => {
   const edit = editMenu(e, () => $("options").close());
   if (!edit && dialog()) return;
   show();
-  $("options").at(e.clientX, e.clientY, edit ? () => ({ items: edit }) : quick);
+  let own = dialog() ? null : e.target;
+  while (own && !own.offers) own = own.parentElement;
+  unhint();
+  $("options").at(e.clientX, e.clientY, edit ? () => ({ items: edit }) : own?.offers ?? quick);
 });
 
 let WHY;
@@ -250,18 +258,26 @@ async function registered(kind, box, note, onpress, edit) {
   const l = (await call(`${kind}_list`)) ?? [];
   $(box).replaceChildren(...l.map((s) => {
     // 한 번 더 눌러야 지운다
-    const x = h("ui-button", { variant: "link", onpress: async () => {
-      if (x.sure) { await call(`${kind}_remove`, { id: s.id }); return registered(kind, box, note, onpress, edit); }
+    const remove = async () => { await call(`${kind}_remove`, { id: s.id }); registered(kind, box, note, onpress, edit); };
+    const x = h("ui-button", { variant: "link", onpress: () => {
+      if (x.sure) return remove();
       x.sure = true;
       x.text = tr("정말 지우기");
       setTimeout(() => { x.sure = false; x.text = tr("지우기"); }, 3000);
     } }, tr("지우기"));
-    return h("div", { class: "reg" }, h("ui-item", { icon: kind, name: s.name, note: note(s), onpress: () => onpress(s) }), ...(edit ? [h("ui-button", { variant: "link", onpress: () => edit(s) }, tr("수정"))] : []), x);
+    return offer(h("div", { class: "reg" }, h("ui-item", { icon: kind, name: s.name, note: note(s), onpress: () => onpress(s) }), ...(edit ? [h("ui-button", { variant: "link", onpress: () => edit(s) }, tr("수정"))] : []), x), () => [
+      act(kind === "camera" ? "play" : "folder", kind === "camera" ? tr("재생") : tr("열기"), null, () => onpress(s)),
+      edit && act("edit", tr("수정"), null, () => edit(s)),
+      { line: true },
+      drop(remove),
+    ]);
   }));
 }
 const servers = () => registered("server", "srv-list", (s) => s.user, (s) => browse(s, "", []), server);
 const cameras = () => registered("camera", "cam-list", (c) => c.transport === "udp" ? "UDP" : "", (c) => call("camera_play", { id: c.id }));
-when("cam-new", "press", () => { $("cam-form").reset(); $("cam-msg").textContent = ""; $("cam-dlg").open(); });
+const camera = () => { $("cam-form").reset(); $("cam-msg").textContent = ""; $("cam-dlg").open(); };
+when("cam-new", "press", camera);
+offer($("net"), () => [act("server", tr("서버 추가"), null, () => server()), act("camera", tr("카메라 추가"), null, camera)]);
 when("cam-cancel", "press", () => $("cam-dlg").close());
 when("cam-form", "send", async (e) => {
   try {
@@ -274,6 +290,34 @@ when("cam-form", "send", async (e) => {
     $("cam-msg").textContent = said(x?.message ?? String(x));
   }
 });
+function folderItem(s, e, trail) {
+  const open = () => browse(s, e.path, [...trail, e]);
+  return offer(h("ui-item", { icon: "folder", name: e.name, onpress: open }), () => [
+    act("folder", tr("열기"), null, open),
+    act("play", tr("이 폴더 재생"), null, async () => {
+      const l = await call("server_browse", { id: s.id, folder: e.path }), film = l?.find((x) => !x.folder);
+      if (film) call("server_play", { id: s.id, path: film.path });
+      else if (l) toast(tr("이 폴더에는 바로 재생할 영상이 없습니다"));
+    }),
+    { line: true }, ...here(),
+  ]);
+}
+function filmItem(s, e) {
+  const play = (more) => call("server_play", { id: s.id, path: e.path, ...more });
+  return offer(h("ui-item", { icon: "film", name: e.name, note: size(e.size), onpress: () => play() }), () => [
+    act("play", tr("여기부터 이어서 재생"), null, () => play()),
+    act("film", tr("이것만 재생"), null, () => play({ only: true })),
+    prefs.resume && act("history", tr("처음부터 재생"), null, () => play({ anew: true })),
+    { line: true }, ...here(),
+  ]);
+}
+/// 보고 있는 폴더에 하는 일
+const here = () => [
+  at.trail.length && act("up", tr("상위 폴더로"), null, () => browse(at.server, at.trail.at(-2)?.path ?? "", at.trail.slice(0, -1))),
+  act("refresh", tr("새로 고침"), null, () => browse(at.server, at.folder, at.trail)),
+  act("edit", tr("서버 수정"), null, () => server(at.server)),
+];
+offer($("browse"), () => here());
 let asked = 0;
 async function browse(s, folder, trail) {
   const mine = ++asked;
@@ -283,15 +327,15 @@ async function browse(s, folder, trail) {
   $("busy").hidden = true;
   if (!l) return;
   unhint();
-  at = { id: s.id, folder, server: s };
+  at = { id: s.id, folder, server: s, trail };
   const steps = [{ name: s.name, path: "" }, ...trail];
   $("crumbs").replaceChildren(...steps.flatMap((p, i) => {
     const b = h("ui-button", { variant: "link", disabled: i === steps.length - 1, onpress: () => browse(s, p.path, trail.slice(0, i)) }, p.name);
     return i ? ["/", b] : [b];
   }));
   $("entries").replaceChildren(...l.map((e) => e.folder
-    ? h("ui-item", { icon: "folder", name: e.name, onpress: () => browse(s, e.path, [...trail, e]) })
-    : h("ui-item", { icon: "film", name: e.name, note: size(e.size), onpress: () => call("server_play", { id: s.id, path: e.path }) })));
+    ? folderItem(s, e, trail)
+    : filmItem(s, e)));
   if (!l.length) $("entries").textContent = tr("영상이나 폴더가 없습니다");
   draw();
 }

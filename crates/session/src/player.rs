@@ -386,6 +386,15 @@ impl Player {
         g.current = None;
         g.play(first)
     }
+    /// 보던 자리를 잊고 처음부터
+    pub fn open_anew(&self, list: Vec<Media>, first: usize) -> Result<(), PlayError> {
+        if let Some(m) = list.get(first) {
+            let mut g = self.lock();
+            g.remember(); // 지금 보는 것이 그것일 수도 있다
+            g.history.rewind(m);
+        }
+        self.open_at(list, first)
+    }
     /// 목록 뒤에 넣는다. 재생 중인 것이 없으면 바로 재생한다
     pub fn enqueue(&self, list: Vec<Media>) -> Result<(), PlayError> {
         if self.lock().current.is_none() {
@@ -1448,6 +1457,11 @@ mod tests {
         p.open_recent(0).unwrap();
         assert_eq!(p.lock().position, 40.0);
         wait(&rx, "음량 0.3", |u| matches!(u, Update::Playlist(PlaylistUpdate::Playlist { volume, .. }) if *volume == 0.3));
+        // 이어 볼 자리가 있어도 처음부터
+        p.stop().unwrap();
+        p.lock().history.record(&m, 40.0, Some(100.0), 0.0, None, None);
+        p.open_anew(vec![m.clone()], 0).unwrap();
+        assert_eq!(p.lock().position, 0.0);
         p.clear_recent();
         assert!(History::load(&paths).recent(9).is_empty());
     }

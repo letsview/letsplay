@@ -254,11 +254,14 @@ fn server_remove(s: S, id: String) -> Done {
 fn server_browse(s: S, id: String, folder: String) -> Result<Vec<Entry>, PlayError> {
     s.browse(&id, &folder)
 }
-/// 고른 영상부터, 같은 폴더의 영상을 재생 목록으로
+/// 고른 영상부터, 같은 폴더의 영상을 재생 목록으로. `only` 면 그것 하나만, `anew` 면 보던 자리를 잊고 처음부터
 #[tauri::command(async)]
-fn server_play(s: S, p: P, id: String, path: String) -> Done {
-    let (list, first) = s.playlist(&id, &path)?;
-    p.open_at(list, first)
+fn server_play(s: S, p: P, id: String, path: String, only: Option<bool>, anew: Option<bool>) -> Done {
+    let (mut list, mut first) = s.playlist(&id, &path)?;
+    if only == Some(true) {
+        (list, first) = (vec![list.swap_remove(first)], 0);
+    }
+    if anew == Some(true) { p.open_anew(list, first) } else { p.open_at(list, first) }
 }
 
 /// 보고 있는 영상의 서버에서 자막을 고른다. `folder` 가 없으면 영상이 든 폴더

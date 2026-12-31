@@ -348,6 +348,13 @@ impl History {
     pub fn resume(&self, m: &Media) -> f64 {
         self.find(m).map_or(0.0, |e| if resumable(e.position, e.duration) { e.position } else { 0.0 })
     }
+    /// 보던 자리만 잊는다. 자막과 소리 크기는 남긴다
+    pub(crate) fn rewind(&mut self, m: &Media) {
+        let at = Saved::new(m);
+        if let Some(e) = self.entries.iter_mut().find(|e| Some(&e.at) == at.as_ref()) {
+            e.position = 0.0;
+        }
+    }
     pub fn recent(&self, n: usize) -> Vec<Recent> {
         self.entries.iter().take(n).enumerate().map(|(index, e)| Recent { index, name: e.at.media().display_name(), position: e.position, duration: e.duration }).collect()
     }
