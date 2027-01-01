@@ -1011,7 +1011,7 @@ mod tests {
     #[test]
     fn stores_and_refills() {
         use std::io::{Read, Write};
-        // 여는 데 읽는 양보다 4초가 훨씬 크도록 48kHz 스테레오로 고친다
+        // 48kHz 스테레오로 고친다. 여는 데 5초쯤 읽는 libmpv 가 있어 처음에 8초를 준다
         let mut b = silent_wav(480);
         b[22..24].copy_from_slice(&2u16.to_le_bytes());
         b[24..28].copy_from_slice(&48000u32.to_le_bytes());
@@ -1026,10 +1026,10 @@ mod tests {
             let mut c = web.accept().unwrap().0;
             let _ = c.read(&mut [0; 4096]);
             let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes());
-            let _ = c.write_all(&body[..4 * second]);
-            std::thread::sleep(std::time::Duration::from_secs(6));
+            let _ = c.write_all(&body[..8 * second]);
+            std::thread::sleep(std::time::Duration::from_secs(10));
             let _ = again.send(std::time::Instant::now());
-            for part in body[4 * second..].chunks(second / 5) {
+            for part in body[8 * second..].chunks(second / 5) {
                 if c.write_all(part).is_err() {
                     return;
                 }
@@ -1055,8 +1055,8 @@ mod tests {
         wait(&|v| *v == Event::State(State::Playing));
         let took = again.elapsed().as_secs_f64();
         assert!((1.0..3.0).contains(&took), "다시 받은 지 {took}초 뒤에 이어짐");
-        wait(&|v| matches!(v, Event::Position(p) if *p > 6.0));
-        assert!(seen.iter().any(|v| matches!(v, Event::Buffered(b) if (3.0..5.0).contains(b))) && seen.iter().any(|v| matches!(v, Event::Buffered(b) if *b > 7.0)), "{seen:?}");
+        wait(&|v| matches!(v, Event::Position(p) if *p > 10.0));
+        assert!(seen.iter().any(|v| matches!(v, Event::Buffered(b) if (7.0..9.0).contains(b))) && seen.iter().any(|v| matches!(v, Event::Buffered(b) if *b > 11.0)), "{seen:?}");
     }
 
     /// 작은 소리와 큰 소리의 차이가 줄고, 실시간에는 쓰지 않는다
