@@ -84,6 +84,10 @@ pub struct Preferences {
     pub resume: bool,
     /// 끝나면 목록의 다음 것
     pub autoplay_next: bool,
+    /// 목록을 섞어서
+    pub shuffle: bool,
+    /// "off", 목록 전체 "all", 한 영상만 "one"
+    pub repeat: String,
     /// ← → 로 옮기는 초
     pub skip_seconds: f64,
     /// 화면을 누르고 있는 동안 2배속
@@ -125,6 +129,8 @@ impl Default for Preferences {
             engine: String::new(),
             resume: true,
             autoplay_next: true,
+            shuffle: false,
+            repeat: "off".into(),
             skip_seconds: 5.0,
             hold_fast: true,
             hardware: true,
@@ -165,6 +171,9 @@ impl Preferences {
         }
         if !["left", "right"].contains(&self.subtitle_place.as_str()) {
             self.subtitle_place = d.subtitle_place;
+        }
+        if !["all", "one"].contains(&self.repeat.as_str()) {
+            self.repeat = d.repeat;
         }
         if self.subtitle_font.len() > 200 || self.subtitle_font.contains(char::is_control) {
             self.subtitle_font.clear();

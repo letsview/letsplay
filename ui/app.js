@@ -7,6 +7,7 @@ const spokenFor = [], inWords = (f) => { spokenFor.push(f); f(); };
 const when = (id, type, f) => $(id).addEventListener(type, f);
 
 let caps = {}, state = "idle", pos = 0, dur = null, list = [], current = null, net = false, at = null, live = false, speed = 1, fit = 0, seen = false, loud = 100, hideAt, prefs = { skip_seconds: 5 };
+let around = {}; // 이전·다음을 누르면 갈 곳
 let own = { audio: [], subtitle: [] }, lastSubtitle = null;
 
 const call = (cmd, args) => host.call(cmd, args).catch((e) => toast(e?.kind === "subtitle" ? why(e) : said(e?.message ?? String(e))));
@@ -22,6 +23,7 @@ const clock = (s) => {
 
 function playlist(v) {
   ({ items: list, current, live } = v);
+  around = { prev: v.prev, next: v.next };
   Object.assign(delay, { subtitle: v.subtitle_delay, audio: v.audio_delay });
   retry(null);
   $("vol").value = v.volume * 100;
@@ -200,6 +202,28 @@ async function facts() {
 }
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2], pace = (v) => v === 1 ? tr("보통") : tr("{0}배", v);
 const speedPage = () => ({ title: tr("재생 속도"), items: SPEEDS.map((v) => ({ label: pace(v), checked: v === speed, press: () => { speed = v; call("player_speed", { speed: v }); } })) });
+// ── 재생 모드: 섞기와 되풀이는 따로 정한다
+let AGAIN;
+inWords(() => { AGAIN = { off: tr("반복 안 함"), all: tr("목록 전체 반복"), one: tr("한 영상 반복") }; });
+async function mode(change, say) {
+  prefs = (await call("preferences_set", { value: { ...prefs, ...change } })) ?? prefs;
+  modes();
+  $("options").refresh();
+  if (say) note1("shuffle" in change ? prefs.shuffle ? tr("무작위 재생 켬") : tr("무작위 재생 끔") : AGAIN[prefs.repeat]);
+}
+const shuffle = () => mode({ shuffle: !prefs.shuffle }, true);
+const repeat = () => mode({ repeat: { off: "all", all: "one" }[prefs.repeat] ?? "off" }, true);
+function modes() {
+  $("shuffle").setAttribute("aria-pressed", String(!!prefs.shuffle));
+  $("repeat").setAttribute("aria-pressed", String(["all", "one"].includes(prefs.repeat)));
+  $("repeat").icon = prefs.repeat === "one" ? "repeat-one" : "repeat";
+  $("repeat").setAttribute("label", AGAIN[prefs.repeat] ?? AGAIN.off);
+  labels();
+}
+const modePage = () => ({ title: tr("재생 모드"), items: [
+  { label: tr("무작위 재생"), checked: !!prefs.shuffle, press: () => mode({ shuffle: !prefs.shuffle }) }, { line: true },
+  ...Object.entries(AGAIN).map(([k, label]) => ({ label, checked: prefs.repeat === k, press: () => mode({ repeat: k }) })),
+] });
 /// 화면 비율. 앱을 끌 때까지 남는다
 let FITS;
 inWords(() => { FITS = [[tr("원본"), "original"], ["16:9", { ratio: 16 / 9 }], ["4:3", { ratio: 4 / 3 }], ["1.85:1", { ratio: 1.85 }], ["2.35:1", { ratio: 2.35 }], [tr("잘라서 채우기"), "crop"], [tr("늘려서 채우기"), "stretch"]]; });
@@ -219,6 +243,7 @@ const options = () => ({ items: [
   (caps.external_subtitles || (caps.tracks && has("subtitle"))) && { icon: "captions", label: tr("자막"), value: picked("subtitle") ? called(picked("subtitle")) : tr("끔"), page: trackPage("subtitle") },
   caps.tracks && own.audio.length > 1 && { icon: "sound", label: tr("소리"), value: picked("audio") ? called(picked("audio")) : tr("끔"), page: trackPage("audio") }, // 고를 것이 있을 때만
   caps.speed && dur && { icon: "speed", label: tr("재생 속도"), value: pace(speed), page: speedPage },
+  state !== "idle" && !live && { icon: prefs.repeat === "one" ? "repeat-one" : prefs.repeat === "all" || !prefs.shuffle ? "repeat" : "shuffle", label: tr("재생 모드"), value: [prefs.shuffle && tr("무작위"), prefs.repeat !== "off" && AGAIN[prefs.repeat]].filter(Boolean).join(" · ") || tr("차례로"), page: modePage },
   caps.fit && seen && { icon: "fit", label: tr("화면 비율"), value: FITS[fit][0], page: fitPage },
   caps.delay && (has("subtitle") || has("audio")) && { icon: "sync", label: tr("자막·소리 싱크"), value: delay.subtitle || delay.audio ? tr("맞춤") : tr("그대로"), page: syncPage },
   state !== "idle" && { icon: "info", label: tr("미디어 정보"), key: keyName("facts"), press: () => { $("options").close(); facts(); } },
@@ -477,6 +502,8 @@ inWords(() => { ACTS = {
   forward: [tr("앞으로 이동"), "ArrowRight", () => seekTo(pos + prefs.skip_seconds)],
   prev: [tr("이전 영상"), "PageUp", () => step(-1)],
   next: [tr("다음 영상"), "PageDown", () => step(1)],
+  shuffle: [tr("무작위 재생 켜기 / 끄기"), "S", () => shuffle()],
+  repeat: [tr("반복 바꾸기"), "R", () => repeat()],
   louder: [tr("소리 크게"), "ArrowUp", () => volume($("vol").value + 5, true)],
   quieter: [tr("소리 작게"), "ArrowDown", () => volume($("vol").value - 5, true)],
   mute: [tr("음소거"), "M", () => mute()],
@@ -516,9 +543,11 @@ const bound = (k) => {
 function labels() {
   const say = (id, act, name) => $(id).setAttribute("hint", keyName(act) ? `${name} (${keyName(act)})` : name);
   // 목록의 끝에서는 반대쪽으로 돈다. 하나뿐이면 처음부터
-  const near = (by, name) => list.length > 1 ? `${name}: ${list.at((current + by) % list.length).name}` : tr("처음부터");
-  say("prev", "prev", near(-1, tr("이전")));
-  say("next", "next", near(1, tr("다음")));
+  const near = (i, name) => list.length < 2 ? tr("처음부터") : list[i] ? `${name}: ${list[i].name}` : name;
+  say("prev", "prev", near(around.prev, tr("이전")));
+  say("next", "next", near(around.next, tr("다음")));
+  say("shuffle", "shuffle", tr("무작위 재생"));
+  say("repeat", "repeat", AGAIN[prefs.repeat] ?? AGAIN.off);
   for (const [id, act, name] of [["play", "toggle", tr("재생/일시정지")], ["mute", "mute", tr("음소거")], ["cc", "captions", tr("자막 켜기/끄기")], ["menu", "list", tr("재생 목록")], ["full", "full", tr("전체 화면")], ["set-b", "settings", tr("설정")]]) say(id, act, name);
 }
 let waiting = null; // 새 키를 기다리는 일
@@ -685,6 +714,7 @@ async function speak() {
   $("keys").replaceChildren();
   fill();
   sized();
+  modes();
   unsure();
   if ($("entries").textContent && !$("entries").children.length) $("entries").textContent = tr("영상이나 폴더가 없습니다");
   draw();
@@ -771,6 +801,8 @@ when("play", "press", toggle);
 when("stop", "press", () => call("player_stop"));
 when("full", "press", full);
 when("menu", "press", panel);
+when("shuffle", "press", shuffle);
+when("repeat", "press", repeat);
 when("cc", "press", captions);
 when("gear", "press", () => $("options").toggle($("gear"), options));
 when("mute", "press", mute);
@@ -842,7 +874,7 @@ await host.onPlayer((u) => {
 });
 prefs = (await call("preferences_get")) ?? prefs;
 boost();
-labels();
+modes();
 const info = await call("player_ready");
 caps = info?.capabilities ?? {};
 draw();

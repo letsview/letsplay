@@ -136,7 +136,10 @@ impl MediaEngine for FakeEngine {
         Ok(())
     }
     fn seek(&mut self, seconds: f64) -> Result<(), PlayError> {
-        self.s.lock().unwrap().pos = seconds.clamp(0.0, LENGTH);
+        let mut g = self.s.lock().unwrap();
+        g.pos = seconds.clamp(0.0, LENGTH);
+        g.open |= g.frame.is_some() && g.pos < g.end; // 끝난 뒤에도 되감으면 이어진다
+        drop(g);
         (self.sink)(Event::Position(seconds));
         Ok(())
     }

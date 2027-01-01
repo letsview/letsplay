@@ -25,7 +25,8 @@ pub enum Update {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum PlaylistUpdate {
-    Playlist { items: Vec<Item>, current: Option<usize>, volume: f64, live: bool, subtitle_delay: f64, audio_delay: f64 },
+    /// `prev`·`next`: 누르면 갈 곳. 새로 섞을 차례면 None
+    Playlist { items: Vec<Item>, current: Option<usize>, volume: f64, live: bool, subtitle_delay: f64, audio_delay: f64, prev: Option<usize>, next: Option<usize> },
     /// 끊겨서 다시 연결하려고 기다린다
     Retry { attempt: u32, seconds: f64 },
 }
@@ -132,6 +133,12 @@ struct Inner {
     want: Option<Choice>,
     /// 지금 영상의 트랙
     tracks: Vec<Track>,
+    /// 섞었을 때 볼 차례(목록의 번호). 섞지 않았으면 비었다
+    order: Vec<usize>,
+    /// 잇달아 못 연 수. 되풀이하다가 끝없이 돌지 않게
+    duds: usize,
+    /// 지금 것을 튼(되감은) 때
+    began: Instant,
     /// 영상을 바꿀 때마다 오른다. 뒤에서 찾던 것이 늦게 와 다른 영상에 붙지 않게
     turn: u64,
     source: Arc<dyn Source>,
@@ -161,6 +168,19 @@ impl Drop for Inner {
     fn drop(&mut self) {
         self.stop_measuring();
     }
+}
+
+/// 0 이상 n 미만
+fn random(n: usize) -> usize {
+    use std::hash::{BuildHasher, Hasher};
+    (std::collections::hash_map::RandomState::new().build_hasher().finish() % n.max(1) as u64) as usize
+}
+fn mixed(n: usize) -> Vec<usize> {
+    let mut v: Vec<_> = (0..n).collect();
+    for i in (1..n).rev() {
+        v.swap(i, random(i + 1));
+    }
+    v
 }
 
 const SAVE_EVERY: Duration = Duration::from_secs(10);
@@ -251,6 +271,9 @@ impl Player {
             choice: None,
             want: None,
             tracks: vec![],
+            order: vec![],
+            duds: 0,
+            began: Instant::now(),
             turn: 0,
             source: source.clone(),
             me: me.clone(),
@@ -394,6 +417,7 @@ impl Player {
         g.engine()?;
         g.remember();
         g.list = list;
+        g.order.clear();
         g.current = None;
         g.play(first)
     }
@@ -414,6 +438,7 @@ impl Player {
         let (subs, list): (Vec<_>, Vec<_>) = list.into_iter().partition(Media::is_subtitle);
         let mut g = self.lock();
         g.list.extend(list);
+        g.line_up();
         g.match_loudness(); // 다음 것이 생겼을 수 있다
         g.tell_list();
         drop(g);
@@ -422,13 +447,14 @@ impl Player {
     pub fn play(&self, index: usize) -> Result<(), PlayError> {
         let mut g = self.lock();
         g.remember();
+        g.cut_in(index);
         g.play(index)
     }
     /// 다음(+1)·이전(-1). 목록의 끝에서는 반대쪽으로 돈다
     pub fn step(&self, by: isize) -> Result<(), PlayError> {
         let mut g = self.lock();
         let Some(now) = g.current else { return Ok(()) };
-        let to = (now as isize + by).rem_euclid(g.list.len() as isize) as usize;
+        let to = g.beyond(by).unwrap_or_else(|| g.new_round());
         // 하나뿐이면 처음부터. 이어보기 자리에서 다시 열지 않게 옮기기만 한다
         if to == now && g.played && matches!(g.state, State::Playing | State::Paused | State::Buffering) {
             return g.engine()?.seek(0.0);
@@ -440,6 +466,7 @@ impl Player {
         let mut g = self.lock();
         g.remember();
         g.list.clear();
+        g.order.clear();
         g.current = None;
         g.lost = None;
         g.turn += 1;
@@ -510,8 +537,13 @@ impl Player {
     pub fn set_preferences(&self, p: Preferences) -> Result<Preferences, PlayError> {
         let (mut g, mut p) = (self.lock(), p.sane());
         p.engine = g.settings.preferences.engine.clone();
+        let mixed = g.settings.preferences.shuffle != p.shuffle;
         g.settings.preferences = p.clone();
         g.save();
+        if mixed {
+            g.line_up();
+            g.tell_list();
+        }
         if let Ok(e) = g.engine() {
             e.configure(&p.options())?;
         }
@@ -667,12 +699,96 @@ impl Inner {
         self.engine.as_mut().map_err(|e| e.clone())
     }
     fn neighbor(&self, by: isize) -> Option<usize> {
-        self.current?.checked_add_signed(by).filter(|i| *i < self.list.len())
+        let now = self.current?;
+        match self.order.iter().position(|i| *i == now) {
+            Some(at) => self.order.get(at.checked_add_signed(by)?).copied(),
+            None => now.checked_add_signed(by).filter(|i| *i < self.list.len()),
+        }
+    }
+    /// [`Self::neighbor`] 와 같되 끝에서는 반대쪽. 섞은 것을 다 봤으면 None — 새로 섞는다
+    fn beyond(&self, by: isize) -> Option<usize> {
+        let now = self.current?;
+        if let Some(i) = self.neighbor(by) {
+            return Some(i);
+        }
+        match (self.order.len(), by > 0) {
+            (0, _) => Some((now as isize + by).rem_euclid(self.list.len() as isize) as usize),
+            (1, _) => Some(now),
+            (_, true) => None,
+            (_, false) => self.order.last().copied(),
+        }
+    }
+    /// 설정이나 목록이 바뀐 뒤 볼 차례를 맞춘다. 지금 것이 맨 앞이고, 나중에 넣은 것은 남은 것 사이에 섞는다
+    fn line_up(&mut self) {
+        if !self.settings.preferences.shuffle {
+            return self.order.clear();
+        }
+        if self.order.is_empty() {
+            self.order = mixed(self.list.len());
+            if let Some(at) = self.order.iter().position(|i| Some(*i) == self.current) {
+                self.order.swap(0, at);
+            }
+        }
+        let after = self.order.iter().position(|i| Some(*i) == self.current).map_or(0, |i| i + 1);
+        for i in self.order.len()..self.list.len() {
+            let at = after + random(self.order.len() - after + 1);
+            self.order.insert(at, i);
+        }
+    }
+    /// 목록에서 직접 고른 것을 지금 것의 바로 뒤로 — 아직 안 본 것을 건너뛰지 않게
+    fn cut_in(&mut self, index: usize) {
+        if Some(index) == self.current || !self.order.contains(&index) {
+            return;
+        }
+        self.order.retain(|i| *i != index);
+        let at = self.order.iter().position(|i| Some(*i) == self.current).map_or(0, |i| i + 1);
+        self.order.insert(at, index);
+    }
+    /// 다음 바퀴의 첫 것. 섞었으면 새로 섞고, 방금 본 것이 바로 또 나오지 않게 한다
+    fn new_round(&mut self) -> usize {
+        if self.order.is_empty() {
+            return 0;
+        }
+        self.order = mixed(self.list.len());
+        let last = self.order.len() - 1;
+        if Some(self.order[0]) == self.current {
+            self.order.swap(0, last);
+        }
+        self.order[0]
+    }
+    /// 끝났거나 못 열었을 때 이어서 할 일
+    fn go_on(&mut self, ended: bool) -> Result<(), PlayError> {
+        // 틀자마자 끝나는 것도 못 여는 것으로 친다
+        let dud = !self.played || self.began.elapsed() < Duration::from_millis(300);
+        self.duds = if dud { self.duds + 1 } else { 0 };
+        let (p, now) = (&self.settings.preferences, self.current);
+        let (all, one) = (p.repeat == "all", p.repeat == "one");
+        if now.is_none() || (one && (dud || !ended)) || (all && self.duds >= self.list.len()) || !(all || one || p.autoplay_next) {
+            return Ok(());
+        }
+        let to = match self.neighbor(1) {
+            _ if one => now,
+            None if all => Some(self.new_round()),
+            to => to,
+        };
+        match to {
+            // 다시 열지 않는다 — 고른 자막과 소리가 그대로 남는다
+            Some(i) if ended && Some(i) == now && self.seeks() => {
+                (self.position, self.began) = (0.0, Instant::now());
+                let e = self.engine()?;
+                e.seek(0.0)?;
+                e.set_paused(false)
+            }
+            Some(i) => self.play(i),
+            None => Ok(()),
+        }
     }
     fn play(&mut self, index: usize) -> Result<(), PlayError> {
         let m = self.list.get(index).cloned().ok_or(PlayError::new(ErrorKind::Open, "목록에 없음"))?;
         let start = if self.settings.preferences.resume { self.history.resume(&m) } else { 0.0 };
         self.current = Some(index);
+        self.began = Instant::now();
+        self.line_up();
         (self.switching, self.played, self.position, self.duration, self.state) = (true, false, start, None, State::Opening);
         self.lost = None;
         self.live = m.is_live().then(|| Live::new(self.pace));
@@ -1004,7 +1120,7 @@ impl Inner {
     }
     fn tell_list(&self) {
         let items = self.list.iter().map(|m| Item { name: m.display_name(), server: m.origin.is_some() }).collect();
-        (self.notify)(Update::Playlist(PlaylistUpdate::Playlist { items, current: self.current, volume: self.settings.volume, live: self.live.is_some(), subtitle_delay: self.subtitle_delay, audio_delay: self.settings.audio_delay }));
+        (self.notify)(Update::Playlist(PlaylistUpdate::Playlist { items, current: self.current, volume: self.settings.volume, live: self.live.is_some(), subtitle_delay: self.subtitle_delay, audio_delay: self.settings.audio_delay, prev: self.beyond(-1), next: self.beyond(1) }));
     }
     /// 보던 자리를 적는다. 아직 열리지 않은 것은 적지 않는다
     fn remember(&mut self) {
@@ -1119,10 +1235,8 @@ impl Inner {
             if ended {
                 self.remember(); // 끝까지 봤으므로 다음에는 처음부터
             }
-            if let Some(i) = self.neighbor(1).filter(|_| self.settings.preferences.autoplay_next) {
-                if let Err(e) = self.play(i) {
-                    (self.notify)(Update::Engine(Event::Error(e)));
-                }
+            if let Err(e) = self.go_on(ended) {
+                (self.notify)(Update::Engine(Event::Error(e)));
             }
         } else if settled {
             self.remember();
@@ -1464,6 +1578,89 @@ mod tests {
         p.step(1).unwrap();
         wait(&rx, "끝난 뒤에도 다시", state(State::Playing));
         assert!(only(&p));
+    }
+
+    #[test]
+    fn mixes_the_list() {
+        let (p, rx) = player(&temp_paths("mix"));
+        let set = |shuffle, repeat: &str| p.set_preferences(Preferences { shuffle, repeat: repeat.into(), ..p.preferences() }).unwrap();
+        assert_eq!(set(true, "이상한 것").repeat, "off");
+        let now = || p.lock().current.unwrap();
+        p.open_at((0..12).map(|i| Media::file(format!("{i}.mp4"))).collect(), 5).unwrap();
+        // 고른 것부터 한 바퀴 도는 동안 겹치지 않는다
+        let mut seen = vec![now()];
+        for _ in 0..11 {
+            let next = p.lock().beyond(1);
+            p.step(1).unwrap();
+            assert_eq!(next, Some(now()), "화면에 알린 다음 것과 다름");
+            seen.push(now());
+        }
+        assert_eq!(seen[0], 5);
+        assert_eq!(seen.iter().collect::<std::collections::HashSet<_>>().len(), 12);
+        assert_ne!(seen[1..], [6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4], "섞이지 않음");
+        // 이전은 실제로 보던 것
+        p.step(-1).unwrap();
+        assert_eq!(now(), seen[10]);
+        p.step(1).unwrap();
+        // 다음 바퀴의 첫 것은 방금 본 것이 아니다
+        assert!(p.lock().beyond(1).is_none());
+        p.step(1).unwrap();
+        assert_ne!(now(), seen[11]);
+        // 직접 고른 것과 나중에 넣은 것도 한 번씩
+        let first = now();
+        let pick = p.lock().order[7];
+        p.play(pick).unwrap();
+        p.enqueue(vec![Media::file("뒤.mp4"), Media::file("끝.mp4")]).unwrap();
+        let mut seen = vec![first, now()];
+        while p.lock().neighbor(1).is_some() {
+            p.step(1).unwrap();
+            seen.push(now());
+        }
+        assert_eq!((seen.len(), seen.iter().collect::<std::collections::HashSet<_>>().len()), (14, 14));
+        // 끄면 목록의 차례대로
+        let at = now();
+        set(false, "off");
+        p.step(1).unwrap();
+        assert_eq!(now(), (at + 1) % 14);
+        drop(rx);
+    }
+
+    #[test]
+    fn repeats() {
+        let (p, rx) = player(&temp_paths("repeat"));
+        let set = |repeat: &str| p.set_preferences(Preferences { repeat: repeat.into(), autoplay_next: false, ..p.preferences() }).unwrap();
+        let back = |u: &Update| *u == Update::Engine(Event::Position(0.0));
+        set("one");
+        p.open(vec![Media::file("짧음.mp4"), Media::file("없는.mp4")]).unwrap();
+        let turn = p.lock().turn;
+        for _ in 0..2 {
+            wait(&rx, "끝", state(State::Ended));
+            wait(&rx, "처음으로", back);
+        }
+        let at = |p: &Player| {
+            let g = p.lock();
+            (g.current, g.turn)
+        };
+        assert_eq!(at(&p), (Some(0), turn), "다시 열면 안 된다");
+        // 못 여는 것은 건너뛰고 처음으로 돌아온다
+        set("all");
+        wait(&rx, "둘째", current(1));
+        wait(&rx, "다시 첫째", current(0));
+        wait(&rx, "끝", state(State::Ended));
+        // 하나뿐이면 그것을
+        p.open(vec![Media::file("짧음.mp4")]).unwrap();
+        wait(&rx, "끝", state(State::Ended));
+        wait(&rx, "처음으로", back);
+        // 모두 못 여는 것이면 한 바퀴만
+        p.open(vec![Media::file("없는1.mp4"), Media::file("없는2.mp4")]).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let tries = rx.try_iter().filter(|u| matches!(u, Update::Engine(Event::Error(_)))).count();
+        assert!((2..=3).contains(&tries), "{tries}번");
+        set("off");
+        p.open(vec![Media::file("짧음.mp4"), Media::file("나.mp4")]).unwrap();
+        wait(&rx, "끝", state(State::Ended));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(p.lock().current, Some(0));
     }
 
     #[test]
@@ -1860,6 +2057,6 @@ mod tests {
     fn updates_have_one_shape() {
         let j = |u| serde_json::to_string(&u).unwrap();
         assert_eq!(j(Update::Engine(Event::Position(1.5))), r#"{"type":"position","value":1.5}"#);
-        assert_eq!(j(Update::Playlist(PlaylistUpdate::Playlist { items: vec![], current: None, volume: 1.0, live: false, subtitle_delay: 0.0, audio_delay: 0.0 })), r#"{"type":"playlist","value":{"items":[],"current":null,"volume":1.0,"live":false,"subtitle_delay":0.0,"audio_delay":0.0}}"#);
+        assert_eq!(j(Update::Playlist(PlaylistUpdate::Playlist { items: vec![], current: None, volume: 1.0, live: false, subtitle_delay: 0.0, audio_delay: 0.0, prev: None, next: Some(1) })), r#"{"type":"playlist","value":{"items":[],"current":null,"volume":1.0,"live":false,"subtitle_delay":0.0,"audio_delay":0.0,"prev":null,"next":1}}"#);
     }
 }
