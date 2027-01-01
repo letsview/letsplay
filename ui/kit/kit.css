@@ -32,7 +32,7 @@ ui-slider .far{position:absolute;left:0;top:0;height:100%;width:0;background:var
 ui-slider .fill{position:relative;height:100%;width:0;background:var(--fill,var(--accent))}
 ui-slider .notch{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:var(--fill,var(--accent))}
 ui-slider .knob{position:absolute;left:0;top:50%;width:var(--knob);height:var(--knob);margin:calc(var(--knob)/-2);border-radius:50%;background:var(--fill,var(--accent));transform:scale(var(--knob-rest,0));transition:transform .1s}
-ui-slider:hover .knob,ui-slider.held .knob,ui-slider:focus-visible .knob{transform:none}
+ui-slider:hover .knob,ui-slider.held .knob,ui-slider:focus-visible .knob{transform:none}ui-slider.held .knob{transform:scale(var(--knob-held,1))}
 ui-slider:hover .track,ui-slider.held .track{height:var(--track-hover);margin-top:calc(var(--track-hover)/-2)}
 
 ui-switch button{display:block;position:relative;width:36px;height:14px;margin:5px 0;border-radius:7px;background:var(--track)}

@@ -30,6 +30,7 @@ h2{font-size:16px;margin:0;font-weight:600}
 #bar{bottom:0;padding:48px 14px 6px;background:var(--shade-bottom)}.empty #bar{display:none}
 #bar .row{gap:4px;height:44px}#bar .row svg{width:var(--bar-icon);height:var(--bar-icon)}#bar .row ui-button button{width:42px;height:42px}
 #time{font-variant-numeric:tabular-nums;font-size:13px;margin-left:8px}
+#seek{--knob-held:1.5}
 #sound{display:flex;align-items:center}#vol{--fill:var(--fg);--knob-rest:1;width:0;opacity:0;margin-left:2px;transition:width .15s,opacity .15s,margin .15s}
 #sound:hover #vol,#vol:focus-visible,#vol.held{width:64px;opacity:1;margin:0 8px 0 4px}#sound:hover #vol[max="125"],#vol[max="125"]:focus-visible,#vol[max="125"].held{width:80px}
 #cc[aria-pressed=true] button::after{content:"";position:absolute;left:10px;right:10px;bottom:6px;height:3px;border-radius:2px;background:var(--accent)}#cc button{position:relative}
