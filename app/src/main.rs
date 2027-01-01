@@ -355,6 +355,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     platform::on_quit(move || h.exit(0));
     let h = app.handle().clone();
     let paths = AppPaths { config: app.path().app_config_dir()?, data: app.path().app_data_dir()? };
+    paths.adopt("com.makers.letsplay"); // v0.1.0 까지의 이름
     let keyring: Arc<dyn Secrets> = Arc::new(secrets::Keyring);
     app.manage(Cameras::new(paths.clone(), keyring.clone()));
     let servers = Arc::new(Servers::new(paths.clone(), keyring, |s, who| Ok(Box::new(lp_webdav::WebDav::new(&s.id, &s.url, who)?.show_hidden(s.hidden)))));

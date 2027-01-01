@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "LetsPlay",
-  "identifier": "com.makers.letsplay",
+  "identifier": "im.makers.letsplay",
   "build": { "frontendDist": "../ui" },
   "app": {
     "withGlobalTauri": true,

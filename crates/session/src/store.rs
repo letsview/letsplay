@@ -22,6 +22,23 @@ impl AppPaths {
     fn history(&self) -> PathBuf {
         self.data.join("history.json")
     }
+    /// 앱 식별자가 `old` 이던 때의 것을 가져온다. 이미 있는 것은 덮지 않는다.
+    /// 복사하지 않고 옮긴다 — 지운 기록이 옛 폴더에 남아 있으면 안 된다
+    pub fn adopt(&self, old: &str) {
+        for to in [self.settings(), self.servers(), self.cameras(), self.history()] {
+            let (Some(folder), Some(name)) = (to.parent(), to.file_name()) else { continue };
+            let from = folder.with_file_name(old).join(name);
+            if to.exists() || !from.is_file() {
+                continue;
+            }
+            if let Err(e) = std::fs::create_dir_all(folder).and_then(|_| std::fs::rename(&from, &to)) {
+                eprintln!("{}: 옮기지 못함({e})", from.display());
+            }
+        }
+        for folder in [&self.config, &self.data] {
+            let _ = std::fs::remove_dir(folder.with_file_name(old)); // 비었을 때만 지워진다
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -445,6 +462,33 @@ pub(crate) mod tests {
         let d = std::env::temp_dir().join(format!("lp-session-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         AppPaths { config: d.join("config"), data: d.join("data") }
+    }
+
+    #[test]
+    fn adopts_what_the_old_name_left() {
+        let d = temp_paths("adopt").config.parent().unwrap().to_path_buf();
+        // 리눅스는 설정과 기록이 따로, Windows 는 한 폴더
+        for (config, data) in [("config", "share"), ("roaming", "roaming")] {
+            let at = |id: &str| AppPaths { config: d.join(config).join(id), data: d.join(data).join(id) };
+            let (old, new) = (at("com.old"), at("im.new"));
+            new.adopt("com.old"); // 처음 까는 사람
+            assert!(!new.config.exists());
+            Settings { volume: 0.3, ..Settings::default() }.save(&old).unwrap();
+            let all = |p: &AppPaths| [p.settings(), p.servers(), p.cameras(), p.history()];
+            for f in &all(&old)[1..] {
+                write(f, &vec![1]).unwrap();
+            }
+            // 웹 화면이 새 폴더를 먼저 만들어 둔다
+            std::fs::create_dir_all(new.data.join("WebKitCache")).unwrap();
+            new.adopt("com.old");
+            assert_eq!(Settings::load(&new).volume, 0.3);
+            assert!(all(&new).iter().all(|f| f.exists()) && !old.config.exists() && !old.data.exists());
+            // 옛 앱을 다시 켰더라도 지금 것을 덮지 않는다
+            Settings { volume: 0.9, ..Settings::default() }.save(&old).unwrap();
+            new.adopt("com.old");
+            assert_eq!((Settings::load(&new).volume, Settings::load(&old).volume), (0.3, 0.9));
+        }
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
