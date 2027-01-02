@@ -385,7 +385,7 @@ async function browse(s, folder, trail) {
     : filmItem(s, e)));
   if (!l.length) $("entries").textContent = tr("영상이나 폴더가 없습니다");
   draw();
-  if (moved) $("browse").scrollTop = 0;
+  if (moved) $("browse").scrollTop = $("entries").scrollTop = 0; // 휴대폰은 화면이, PC 는 목록이 움직인다
 }
 /// 처음 ← 네트워크 ← 서버의 폴더
 function back() {
