@@ -430,8 +430,9 @@ impl History {
             e.position = 0.0;
         }
     }
-    pub fn recent(&self, n: usize) -> Vec<Recent> {
-        self.entries.iter().enumerate().filter(|(_, e)| !e.hidden).take(n).map(|(index, e)| Recent { index, name: e.at.media().display_name(), position: e.position, duration: e.duration, still: e.still }).collect()
+    /// `unfinished` 면 이어서 볼 것만
+    pub fn recent(&self, n: usize, unfinished: bool) -> Vec<Recent> {
+        self.entries.iter().enumerate().filter(|(_, e)| !e.hidden && (!unfinished || resumable(e.position, e.duration))).take(n).map(|(index, e)| Recent { index, name: e.at.media().display_name(), position: e.position, duration: e.duration, still: e.still }).collect()
     }
     pub fn media(&self, index: usize) -> Option<Media> {
         self.entries.get(index).map(|e| e.at.media())
@@ -469,9 +470,9 @@ impl History {
     }
 }
 
-/// 앞 5 초와 끝 5%(길어도 30 초 전)는 이어보지 않는다. 길이를 모르면(실시간) 이어볼 자리가 없다
+/// 97% 를 넘겨 봤으면 다 본 것으로 친다. 앞 5 초도 이어보지 않는다. 길이를 모르면(실시간) 이어볼 자리가 없다
 fn resumable(position: f64, duration: Option<f64>) -> bool {
-    duration.is_some_and(|d| position.is_finite() && position >= 5.0 && position < d - (d * 0.05).min(30.0))
+    duration.is_some_and(|d| position.is_finite() && position >= 5.0 && position < d * 0.97)
 }
 
 /// 없으면 기본값. 깨졌으면 옆에 남겨 두고 기본값으로 — 앱이 못 켜지는 것보다 낫다
@@ -569,8 +570,11 @@ pub(crate) mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(p.history()).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        let names: Vec<_> = h.recent(9).into_iter().map(|r| r.name).collect();
+        let names: Vec<_> = h.recent(9, false).into_iter().map(|r| r.name).collect();
         assert_eq!(&names[names.len() - 2..], ["https://h/b.mp4", "가.mkv"]);
+        assert!(h.recent(9, true).iter().all(|r| r.name != "https://h/b.mp4") && h.recent(9, true).last().unwrap().name == "가.mkv", "다 본 것은 이어서 볼 것이 아니다");
+        let d = Some(7200.0);
+        assert_eq!([resumable(6983.0, d), resumable(6985.0, d), resumable(4.0, d), resumable(50.0, None)], [true, false, false, false]);
         assert!(!std::fs::read_to_string(p.history()).unwrap().contains("u:p"));
     }
 

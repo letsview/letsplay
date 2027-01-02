@@ -594,7 +594,11 @@ impl Player {
     }
 
     pub fn recent(&self, n: usize) -> Vec<Recent> {
-        self.lock().history.recent(n)
+        self.lock().history.recent(n, false)
+    }
+    /// 보다 만 것. 97% 를 넘겨 본 것은 빠진다
+    pub fn unfinished(&self, n: usize) -> Vec<Recent> {
+        self.lock().history.recent(n, true)
     }
     /// 마지막으로 본 장면(JPEG). 없으면 빈 것
     pub fn still(&self, id: u64) -> Vec<u8> {
@@ -1743,17 +1747,17 @@ mod tests {
         p.lock().history.record(&Media::file("/v/둘.mp4"), 0.0, Some(100.0), 0.0, None, None, None);
         p.hide_recent(Some(0));
         p.hide_recent(Some(9));
-        assert_eq!(History::load(&paths).recent(9).iter().map(|r| r.name.clone()).collect::<Vec<_>>(), [m.display_name()]);
+        assert_eq!(History::load(&paths).recent(9, false).iter().map(|r| r.name.clone()).collect::<Vec<_>>(), [m.display_name()]);
         // 목록에서 지워도 보던 자리는 남고, 다시 보면 도로 나온다
         p.lock().history.record(&m, 40.0, Some(100.0), 0.0, None, None, None);
         p.hide_recent(None);
         let h = History::load(&paths);
-        assert_eq!((h.recent(9).len(), h.resume(&m)), (0, 40.0));
+        assert_eq!((h.recent(9, false).len(), h.resume(&m)), (0, 40.0));
         p.lock().history.record(&m, 50.0, Some(100.0), 0.0, None, None, None);
         assert_eq!(p.recent(9).len(), 1);
         p.clear_history();
         let h = History::load(&paths);
-        assert_eq!((h.recent(9).len(), h.resume(&m)), (0, 0.0));
+        assert_eq!((h.recent(9, false).len(), h.resume(&m)), (0, 0.0));
     }
 
     fn live(name: &str) -> (Player, Receiver<Update>) {
