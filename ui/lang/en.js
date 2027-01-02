@@ -4,7 +4,7 @@ export default {
   "모든 파일": "All files",
   "연결이 끊겼습니다 — {0}초 뒤 다시 연결": "Connection lost — reconnecting in {0} s",
   "다시 연결하는 중…": "Reconnecting…",
-  "{0} 부터": "From {0}",
+  "더 보기": "More",
   "일시정지": "Pause",
   "재생": "Play",
   "소리 켜기": "Unmute",

@@ -10,3 +10,5 @@ repository.workspace = true
 lp-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# 마지막으로 본 장면을 남길 때
+jpeg-encoder = "0.6"

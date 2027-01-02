@@ -1,4 +1,4 @@
-use lp_core::{EngineOptions, Location, Loudness, Media, Origin, SubtitleStyle, Track, TrackKind};
+use lp_core::{EngineOptions, Location, Loudness, Media, Origin, Still, SubtitleStyle, Track, TrackKind};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,13 @@ impl AppPaths {
     }
     fn history(&self) -> PathBuf {
         self.data.join("history.json")
+    }
+    /// 마지막으로 본 장면들
+    fn stills(&self) -> PathBuf {
+        self.data.join("stills")
+    }
+    fn still(&self, id: u64) -> PathBuf {
+        self.stills().join(format!("{id}.jpg"))
     }
     /// 앱 식별자가 `old` 이던 때의 것을 가져온다. 이미 있는 것은 덮지 않는다.
     /// 복사하지 않고 옮긴다 — 지운 기록이 옛 폴더에 남아 있으면 안 된다
@@ -292,6 +299,9 @@ struct Entry {
     /// 최근 본 것에서 지웠다. 보던 자리는 남아 있고, 다시 보면 도로 나온다
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     hidden: bool,
+    /// 마지막으로 본 장면의 번호
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    still: Option<u64>,
 }
 
 /// 잰 소리 크기와 그때의 파일. 파일이 바뀌었으면 다시 잰다
@@ -366,6 +376,13 @@ pub struct Recent {
     pub name: String,
     pub position: f64,
     pub duration: Option<f64>,
+    /// 마지막으로 본 장면([`still`])
+    pub still: Option<u64>,
+}
+
+/// 마지막으로 본 장면(JPEG). 없으면 빈 것
+pub(crate) fn still(p: &AppPaths, id: u64) -> Vec<u8> {
+    std::fs::read(p.still(id)).unwrap_or_default()
 }
 
 const KEEP: usize = 200;
@@ -380,10 +397,10 @@ impl History {
     /// 맨 앞에 적는다. 끝까지 봤으면 자리는 0. 주소에 계정이 있으면 남기지 않는다
     pub(crate) fn record(&mut self, m: &Media, position: f64, duration: Option<f64>, subtitle_delay: f64, subtitle: Option<&Media>, choice: Option<Choice>, loudness: Option<Measured>) {
         let Some(at) = Saved::new(m) else { return };
-        let loudness = loudness.or_else(|| self.loudness(m));
+        let (loudness, still) = (loudness.or_else(|| self.loudness(m)), self.find(m).and_then(|e| e.still));
         self.entries.retain(|e| e.at != at);
         let position = if resumable(position, duration) { position } else { 0.0 };
-        self.entries.insert(0, Entry { at, position, duration, subtitle_delay, choice, subtitle: subtitle.and_then(Saved::new), loudness, hidden: false });
+        self.entries.insert(0, Entry { at, position, duration, subtitle_delay, choice, subtitle: subtitle.and_then(Saved::new), loudness, hidden: false, still });
         self.entries.truncate(KEEP);
     }
     fn find(&self, m: &Media) -> Option<&Entry> {
@@ -414,14 +431,37 @@ impl History {
         }
     }
     pub fn recent(&self, n: usize) -> Vec<Recent> {
-        self.entries.iter().enumerate().filter(|(_, e)| !e.hidden).take(n).map(|(index, e)| Recent { index, name: e.at.media().display_name(), position: e.position, duration: e.duration }).collect()
+        self.entries.iter().enumerate().filter(|(_, e)| !e.hidden).take(n).map(|(index, e)| Recent { index, name: e.at.media().display_name(), position: e.position, duration: e.duration, still: e.still }).collect()
     }
     pub fn media(&self, index: usize) -> Option<Media> {
         self.entries.get(index).map(|e| e.at.media())
     }
     /// 최근 본 것에서만 지운다. `index` 가 없으면 모두
     pub fn hide(&mut self, index: Option<usize>) {
-        self.entries.iter_mut().enumerate().filter(|(i, _)| index.is_none_or(|n| n == *i)).for_each(|(_, e)| e.hidden = true);
+        self.entries.iter_mut().enumerate().filter(|(i, _)| index.is_none_or(|n| n == *i)).for_each(|(_, e)| (e.hidden, e.still) = (true, None));
+    }
+    /// 기록에 있는 것의 마지막 장면을 바꾼다
+    pub(crate) fn picture(&mut self, p: &AppPaths, m: &Media, s: &Still) -> std::io::Result<()> {
+        let at = Saved::new(m);
+        let used: Vec<_> = self.entries.iter().filter_map(|e| e.still).collect();
+        let Some(e) = self.entries.iter_mut().find(|e| Some(&e.at) == at.as_ref()) else { return Ok(()) };
+        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64);
+        let id = e.still.unwrap_or_else(|| (now()..).find(|i| !used.contains(i)).unwrap_or(1));
+        let mut jpeg = vec![];
+        let size = |v: u32| u16::try_from(v).map_err(std::io::Error::other);
+        jpeg_encoder::Encoder::new(&mut jpeg, 80).encode(&s.rgb, size(s.width)?, size(s.height)?, jpeg_encoder::ColorType::Rgb).map_err(std::io::Error::other)?;
+        replace(&p.still(id), &jpeg, false)?;
+        e.still = Some(id);
+        Ok(())
+    }
+    /// 기록에서 사라진 것의 장면을 지운다. 지운 기록의 그림이 남아 있으면 안 된다
+    pub(crate) fn sweep(&self, p: &AppPaths) {
+        let keep: Vec<_> = self.entries.iter().filter_map(|e| e.still).map(|id| p.still(id)).collect();
+        for f in std::fs::read_dir(p.stills()).into_iter().flatten().flatten().map(|f| f.path()) {
+            if !keep.contains(&f) {
+                let _ = std::fs::remove_file(f);
+            }
+        }
     }
     /// 보던 자리까지 모두 잊는다
     pub fn clear(&mut self) {
@@ -444,21 +484,26 @@ pub(crate) fn read<T: Default + for<'a> Deserialize<'a>>(p: &Path) -> T {
     })
 }
 
-/// 다 쓴 뒤 바꿔치기한다 — 쓰다 꺼져도 앞의 것이 남는다. 본 것의 기록이라 본인만 읽게 한다
 pub(crate) fn write<T: Serialize>(p: &Path, v: &T) -> std::io::Result<()> {
+    replace(p, &serde_json::to_vec_pretty(v)?, true)
+}
+/// 다 쓴 뒤 바꿔치기한다 — 쓰다 꺼져도 앞의 것이 남는다. 본 것의 기록이라 본인만 읽게 한다.
+/// `sync`: 디스크에 닿을 때까지 기다린다
+fn replace(p: &Path, new: &[u8], sync: bool) -> std::io::Result<()> {
     std::fs::create_dir_all(p.parent().unwrap_or(Path::new(".")))?;
-    let new = serde_json::to_vec_pretty(v)?;
     if std::fs::read(p).is_ok_and(|old| old == new) {
         return Ok(()); // 멈춰 둔 동안에도 불린다 — 그대로면 디스크를 깨우지 않는다
     }
-    let tmp = p.with_extension("json.tmp");
+    let tmp = p.with_extension("tmp");
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     let mut f = o.open(&tmp)?;
-    f.write_all(&new)?;
-    f.sync_all()?;
+    f.write_all(new)?;
+    if sync {
+        f.sync_all()?;
+    }
     drop(f);
     std::fs::rename(&tmp, p)
 }

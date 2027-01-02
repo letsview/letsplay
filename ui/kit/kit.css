@@ -25,6 +25,9 @@ ui-item button{display:flex;align-items:center;gap:14px;width:100%;min-height:40
 ui-item button:hover,ui-item [aria-current]{background:var(--hover)}
 ui-item span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}ui-item small{color:var(--dim)}
 ui-item svg{width:22px;height:22px;color:var(--dim)}
+/* 앞에 그림을 둔 줄. 이름은 두 줄까지 */
+ui-item .thumb{flex:none;display:grid;place-items:center;width:var(--thumb,96px);aspect-ratio:16/9;border-radius:var(--round-note);background:var(--button);overflow:hidden}ui-item canvas{display:block;width:100%;height:100%;object-fit:cover}
+ui-item[thumb] span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere}
 
 ui-slider{position:relative;height:16px;cursor:pointer;touch-action:none}
 ui-slider .track{position:absolute;left:0;right:0;top:50%;height:var(--track-size);margin-top:calc(var(--track-size)/-2);background:var(--track);transition:height .1s,margin .1s}

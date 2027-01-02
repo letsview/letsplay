@@ -53,15 +53,20 @@ async function recent() {
   $("no-recent").hidden = !!r.length;
   $("recents").replaceChildren(...r.slice(0, 5).map((x) => {
     const open = (more) => call("recent_open", { index: x.index, ...more }), on = () => x.position && prefs.resume; // 설정은 목록보다 늦게 온다
-    return offer(h("ui-item", {
-      icon: "film", name: x.name, note: x.position ? tr("{0} 부터", clock(x.position)) : x.duration ? clock(x.duration) : "", onpress: () => open(),
-    }), () => [
+    const item = h("ui-item", { icon: "film", name: x.name, thumb: true, onpress: () => open() });
+    if (x.still) call("recent_still", { id: x.still }).then((jpeg) => jpeg && item.picture(jpeg));
+    const row = offer(h("div", { class: "reg" }, item, h("ui-button", { variant: "icon", icon: "more", label: tr("더 보기"), onpress: ({ currentTarget: b }) => {
+      if (dismissed) return; // 펴져 있던 것을 닫으려고 누른 것
+      const r = b.getBoundingClientRect();
+      $("options").at(r.right, r.bottom, row.offers);
+    } })), () => [
       act("play", on() ? tr("이어서 재생") : tr("재생"), null, () => open()),
       on() && act("history", tr("처음부터 재생"), null, () => open({ anew: true })),
       { line: true },
       act("close", tr("목록에서 지우기"), null, async () => { await call("recent_hide", { index: x.index }); recent(); }),
       drop(tidy, tr("모두 비우기"), tr("정말 비우기")),
     ]);
+    return row;
   }));
 }
 

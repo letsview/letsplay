@@ -232,6 +232,10 @@ fn recent_list(p: P) -> Vec<Recent> {
     p.recent(8)
 }
 #[tauri::command(async)]
+fn recent_still(p: P, id: u64) -> tauri::ipc::Response {
+    tauri::ipc::Response::new(p.still(id))
+}
+#[tauri::command(async)]
 fn recent_open(p: P, index: usize, anew: Option<bool>) -> Done {
     p.open_recent(index, anew == Some(true))
 }
@@ -460,7 +464,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            window_show, player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_fit, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, engine_list, audio_devices, media_details, engine_set, recent_list, recent_open, recent_hide, history_clear,
+            window_show, player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_fit, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, engine_list, audio_devices, media_details, engine_set, recent_list, recent_still, recent_open, recent_hide, history_clear,
             server_list, server_save, server_pick_key, server_remove, server_browse, server_play,
             subtitle_browse, subtitle_add, camera_list, camera_add, camera_remove, camera_play
         ])

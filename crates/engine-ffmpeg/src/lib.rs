@@ -325,6 +325,10 @@ impl MediaEngine for FfmpegEngine {
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
     }
+    fn still(&self) -> Option<Still> {
+        let f = self.s.ctl.lock().unwrap().frame.clone()?; // 줄이는 동안 재생을 막지 않는다
+        f.still()
+    }
     fn open(&mut self, media: &Media, start: f64) -> Result<(), PlayError> {
         self.tell(true, |c| {
             (c.next, c.paused, c.sound, c.live) = (Some((media.clone(), start.max(0.0))), false, -1, media.is_live());

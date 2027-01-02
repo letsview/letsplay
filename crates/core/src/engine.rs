@@ -55,6 +55,10 @@ pub trait MediaEngine: Send {
     fn details(&self) -> Option<MediaDetails> {
         None
     }
+    /// 지금 보이는 장면(자막 없이). 줄 수 없으면 None
+    fn still(&self) -> Option<crate::Still> {
+        None
+    }
     /// 자막을 화면 아래에서 이만큼(화면 높이의 0..0.5) 띄운다. 조작 화면이 자막을 가릴 때 쓴다. 자막이 없는 엔진은 무시한다
     fn set_subtitle_inset(&mut self, _fraction: f64) -> Result<(), PlayError> {
         Ok(())

@@ -248,13 +248,15 @@ impl Player {
         };
         let settings = Settings::load(&paths);
         let engine = ready(&make, &settings.preferences.engine, sink(&tx, 0), &settings);
+        let history = History::load(&paths);
+        history.sweep(&paths);
         let inner = Arc::new_cyclic(|me| Mutex::new(Inner {
             engine,
             engine_no: 0,
             state: State::Idle,
             notify,
             said,
-            history: History::load(&paths),
+            history,
             paths,
             settings,
             list: vec![],
@@ -594,6 +596,11 @@ impl Player {
     pub fn recent(&self, n: usize) -> Vec<Recent> {
         self.lock().history.recent(n)
     }
+    /// 마지막으로 본 장면(JPEG). 없으면 빈 것
+    pub fn still(&self, id: u64) -> Vec<u8> {
+        let paths = self.lock().paths.clone();
+        crate::store::still(&paths, id)
+    }
     /// `anew` 면 보던 자리를 잊고 처음부터
     pub fn open_recent(&self, index: usize, anew: bool) -> Result<(), PlayError> {
         let m = self.lock().history.media(index).ok_or(PlayError::new(ErrorKind::Open, "기록에 없음"))?;
@@ -608,11 +615,13 @@ impl Player {
         let mut g = self.lock();
         g.history.hide(index);
         g.save();
+        g.history.sweep(&g.paths);
     }
     pub fn clear_history(&self) {
         let mut g = self.lock();
         g.history.clear();
         g.save();
+        g.history.sweep(&g.paths);
     }
     /// 지금 목록과 음량을 다시 알린다(화면이 새로 떴을 때)
     pub fn refresh(&self) {
@@ -1138,6 +1147,12 @@ impl Inner {
                 Stamp::of(&m).and_then(|file| Some(Measured { file, loudness: self.known(&m, file)??, heard: None }))
             };
             self.history.record(&m, at, self.duration, self.subtitle_delay, self.subtitles.last(), self.choice.clone(), measured);
+            // 캄캄한 장면에서 멈췄으면 앞서 남긴 것을 둔다
+            if let Some(s) = self.engine().ok().and_then(|e| e.still()).filter(|s| !s.plain()) {
+                if let Err(e) = self.history.picture(&self.paths, &m, &s) {
+                    eprintln!("장면을 저장하지 못함: {e}");
+                }
+            }
         }
     }
     fn save(&mut self) {
@@ -1897,6 +1912,48 @@ mod tests {
         wait(&rx, "끈 것도", on(None));
         open(&p, "/v/트랙 라.mp4");
         wait(&rx, "기억한 끔은 다음 영상으로 이어지지 않음", on(Some(1)));
+    }
+
+    #[test]
+    fn keeps_the_last_scene() {
+        let paths = temp_paths("stills");
+        let (p, rx) = player(&paths);
+        let files = || std::fs::read_dir(paths.data.join("stills")).map_or(0, |d| d.count());
+        let watch = |name: &str| {
+            p.open(vec![Media::file(name)]).unwrap();
+            wait(&rx, "재생", state(State::Playing));
+            std::thread::sleep(Duration::from_millis(150));
+            p.stop().unwrap();
+            wait(&rx, "그만", state(State::Idle));
+        };
+        watch("/v/캄캄.mp4");
+        assert_eq!((p.recent(1)[0].still, files()), (None, 0), "무슨 영상인지 모를 장면은 남기지 않는다");
+        watch("/v/하나.mp4");
+        let id = p.recent(1)[0].still.unwrap();
+        assert!(p.still(id).starts_with(&[0xff, 0xd8]) && p.still(id + 1).is_empty());
+        watch("/v/둘.mp4");
+        watch("/v/하나.mp4");
+        assert_eq!((p.recent(1)[0].still, files()), (Some(id), 2), "다시 보면 그 자리에 덮는다");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(paths.data.join(format!("stills/{id}.jpg"))).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        p.hide_recent(Some(0));
+        assert!(files() == 1 && p.still(id).is_empty(), "목록에서 지우면 그림도 지운다");
+        p.clear_history();
+        assert_eq!(files(), 0);
+        // 꺼지는 바람에 남은 것은 다음에 켤 때 치운다
+        std::fs::write(paths.data.join("stills/7.jpg"), "x").unwrap();
+        drop(p);
+        let (p, rx) = player(&paths);
+        assert_eq!(files(), 0);
+        p.set_preferences(Preferences { keep_history: false, ..p.preferences() }).unwrap();
+        p.open(vec![Media::file("/v/셋.mp4")]).unwrap();
+        wait(&rx, "재생", state(State::Playing));
+        std::thread::sleep(Duration::from_millis(150));
+        p.stop().unwrap();
+        assert_eq!(files(), 0, "기록을 꺼 뒀으면 장면도 남기지 않는다");
     }
 
     #[test]

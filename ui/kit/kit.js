@@ -61,16 +61,24 @@ class Button extends Part {
   focus() { this.b.focus(); }
 }
 
-/// 누를 수 있는 한 줄 <ui-item icon name note current> — press
+/// 누를 수 있는 한 줄 <ui-item icon name note current thumb> — press. thumb 면 앞에 그림 자리를 두고, picture(JPEG) 를 받을 때까지 아이콘을 보인다
 class Item extends Part {
   build() {
     const i = this.getAttribute("icon");
-    this.append(h("button", { type: "button", "aria-current": this.hasAttribute("current") && "true", onclick: () => tell(this, "press") }, ...(i ? [icon(i)] : []), (this.name = h("span")), (this.note = h("small"))));
+    this.append(h("button", { type: "button", "aria-current": this.hasAttribute("current") && "true", onclick: () => tell(this, "press") }, ...(this.hasAttribute("thumb") ? [(this.thumb = h("div", { class: "thumb" }, icon(i)))] : i ? [icon(i)] : []), (this.name = h("span")), (this.note = h("small"))));
   }
   tongue() {
     this.name.textContent = this.getAttribute("name");
     this.note.textContent = this.getAttribute("note") ?? "";
     this.setAttribute("hint", this.getAttribute("name"));
+  }
+  async picture(jpeg) {
+    const p = await createImageBitmap(new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" })).catch(() => null);
+    if (!p) return;
+    const c = h("canvas", { width: p.width, height: p.height });
+    c.getContext("2d").drawImage(p, 0, 0);
+    p.close();
+    this.thumb.replaceChildren(c);
   }
 }
 

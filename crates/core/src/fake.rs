@@ -10,6 +10,7 @@ const TICK: f64 = 0.04;
 struct Shared {
     open: bool,
     freeze: bool,
+    dark: bool,
     paused: bool,
     end: f64,
     pos: f64,
@@ -97,6 +98,13 @@ impl MediaEngine for FakeEngine {
     fn take_video(&mut self) -> Option<VideoOutput> {
         self.video.take()
     }
+    /// "캄캄" 은 검은 장면뿐이다
+    fn still(&self) -> Option<Still> {
+        let g = self.s.lock().unwrap();
+        g.frame.as_ref()?;
+        let c = if g.dark { 0 } else { 255 };
+        Some(Still { width: 16, height: 9, rgb: [0, 0, 0, c, c, c].repeat(8 * 9) })
+    }
     fn open(&mut self, media: &Media, start: f64) -> Result<(), PlayError> {
         (self.sink)(Event::State(State::Opening));
         let name = media.display_name();
@@ -119,6 +127,7 @@ impl MediaEngine for FakeEngine {
         let mut g = self.s.lock().unwrap();
         g.end = if name.contains("짧음") || (name.contains("끊김") && start < 0.99) { 1.0 } else { LENGTH };
         g.freeze = name.contains("멈춤");
+        g.dark = name.contains("캄캄");
         g.sound = matches!(media.location, Location::Http(_)).then(|| said(media)).flatten();
         (g.open, g.paused, g.pos) = (true, false, start);
         Ok(())
