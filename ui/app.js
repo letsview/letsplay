@@ -852,6 +852,18 @@ when("repeat", "press", repeat);
 when("cc", "press", captions);
 when("gear", "press", () => $("options").toggle($("gear"), options));
 when("mute", "press", mute);
+/// 음량 위에서 휠. 마우스는 한 칸에 5, 잘게 오는 터치패드는 모아서
+let rolled = 0;
+$("sound").addEventListener("wheel", (e) => {
+  e.preventDefault(); // Ctrl 과 함께면 화면이 커진다
+  if (!e.deltaY || $("vol").held) return;
+  show(); // 마우스를 가만히 두고 굴려도 막대가 숨지 않게
+  if (rolled * e.deltaY < 0) rolled = 0;
+  rolled += e.deltaMode ? Math.sign(e.deltaY) * 40 : e.deltaY;
+  if (Math.abs(rolled) < 40) return;
+  volume($("vol").value - Math.sign(rolled) * 5, true);
+  rolled = 0;
+}, { passive: false });
 when("vol", "slide", (e) => volume(e.detail, prefs.volume_boost)); // 100% 를 넘는지 알 수 있게 숫자도 보인다
 $("seek").words = (v) => clock(v * (dur ?? 0));
 when("seek", "slide", (e) => { pos = e.detail * dur; draw(); });
