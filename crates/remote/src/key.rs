@@ -55,7 +55,8 @@ mod tests {
     fn opens_every_kind_of_key() {
         for (i, k) in OPEN.iter().enumerate() {
             // Windows 에서 저장한 것처럼 줄 끝과 앞머리가 달라도 된다. 쓸데없이 넣은 암호는 넘어간다
-            for t in [k.to_string(), format!("\u{feff}{}", k.replace('\n', "\r\n"))] {
+            let k = k.replace('\r', ""); // Windows 에서 받은 저장소는 벌써 바뀌어 있다
+            for t in [k.clone(), format!("\u{feff}{}", k.replace('\n', "\r\n"))] {
                 let t = key_text(t.into_bytes()).unwrap_or_else(|e| panic!("{i}: {e:?}"));
                 assert!(open(&t, "").is_ok() && open(&t, "x").is_ok(), "{i}");
             }
