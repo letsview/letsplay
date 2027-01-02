@@ -24,8 +24,10 @@
 </main>
 <section id="net">
   <div class="row"><ui-button id="net-back" variant="icon" icon="back" label="처음으로" hint="처음으로 (Esc)"></ui-button><h2>네트워크</h2></div>
-  <div id="srv-list"></div>
-  <div id="cam-list"></div>
+  <div id="places">
+    <div id="srv-list"></div>
+    <div id="cam-list"></div>
+  </div>
   <ui-item id="srv-new" icon="plus" name="서버 추가" note="WebDAV · SMB · SFTP · FTP"></ui-item>
   <ui-item id="cam-new" icon="plus" name="카메라 추가" note="RTSP"></ui-item>
   <ui-form id="url"><ui-field bare name="input" label="주소" placeholder="주소로 바로 열기 — rtsp:// 또는 https://" required></ui-field><ui-button submit>열기</ui-button></ui-form>

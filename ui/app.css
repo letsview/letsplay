@@ -23,9 +23,9 @@ h2{font-size:16px;margin:0;font-weight:600}
 #recent>.row{min-height:32px}#no-recent{margin:4px 0 0;padding:10px 12px;color:var(--dim);font-size:13px}
 #url{flex-direction:row;gap:8px;margin-top:16px}#url ui-field{flex:1}#url ui-button button{height:40px;border-radius:var(--round-note)}
 #recents{margin-top:4px}.reg{display:flex;align-items:center}.reg ui-item{flex:1;min-width:0}
-/* PC 의 첫 화면은 움직이지 않는다. 창이 낮으면 카드가 납작해지고, 그래도 넘치면 최근 본 것만 그 안에서 스크롤한다 */
-body:not(.phone) #start{overflow:hidden;padding-bottom:16px}body:not(.phone) #recent{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}body:not(.phone) #recent>*{flex:none}body:not(.phone) #recents{flex:0 1 auto;min-height:0;overflow:auto}
-@media(max-height:560px){body:not(.phone) #start{--from:12px;gap:12px}body:not(.phone) #from button{flex-direction:row;height:100%;padding:10px 12px;text-align:left}body:not(.phone) #from svg{width:28px;height:28px}}
+/* PC 의 첫 화면과 네트워크는 움직이지 않는다. 창이 낮으면 카드와 여백이 줄고, 그래도 넘치면 최근 본 것·등록한 서버와 카메라만 그 안에서 스크롤한다 */
+body:not(.phone) :is(#start,#net){overflow:hidden;padding-bottom:16px}body:not(.phone) #recent{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}body:not(.phone) #recent>*{flex:none}body:not(.phone) :is(#recents,#places){flex:0 1 auto;min-height:0;overflow:auto}
+@media(max-height:560px){body:not(.phone) :is(#start,#net,#browse){--from:12px}body:not(.phone) #start{gap:12px}body:not(.phone) #url{margin-top:8px}body:not(.phone) #from button{flex-direction:row;height:100%;padding:10px 12px;text-align:left}body:not(.phone) #from svg{width:28px;height:28px}}
 @media(hover:hover){.reg:not(:hover,:focus-within)>ui-button{opacity:0}}
 #entries{flex:1}#crumbs{display:flex;align-items:center;overflow:hidden;white-space:nowrap;color:var(--dim)}
 #crumbs ui-button[disabled] button{opacity:1;color:var(--fg)}
