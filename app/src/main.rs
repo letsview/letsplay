@@ -347,6 +347,16 @@ fn renderer(v: VideoOutput) -> Box<dyn FrameRenderer> {
     }
 }
 
+/// 서버의 종류는 주소가 말한다
+fn connect(s: &Server, who: Option<Credentials>) -> Result<Box<dyn Library>, PlayError> {
+    let scheme = s.url.split_once("://").map_or("", |(x, _)| x);
+    Ok(if lp_remote::SCHEMES.iter().any(|x| x.eq_ignore_ascii_case(scheme)) {
+        Box::new(lp_remote::Remote::new(&s.id, &s.url, who, s.key.clone())?.show_hidden(s.hidden))
+    } else {
+        Box::new(lp_webdav::WebDav::new(&s.id, &s.url, who)?.show_hidden(s.hidden))
+    })
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // 오른쪽 버튼 메뉴의 붙여넣기에 필요하다. 설정 파일로는 켤 수 없어 창을 여기서 만든다
     tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?.enable_clipboard_access().build()?;
@@ -358,7 +368,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     paths.adopt("com.makers.letsplay"); // v0.1.0 까지의 이름
     let keyring: Arc<dyn Secrets> = Arc::new(secrets::Keyring);
     app.manage(Cameras::new(paths.clone(), keyring.clone()));
-    let servers = Arc::new(Servers::new(paths.clone(), keyring, |s, who| Ok(Box::new(lp_webdav::WebDav::new(&s.id, &s.url, who)?.show_hidden(s.hidden)))));
+    let servers = Arc::new(Servers::new(paths.clone(), keyring, connect));
     let (awake, watching) = (platform::keep_awake(), Mutex::new(Watching::default()));
     let player = Player::new(
         paths,
@@ -423,6 +433,7 @@ fn window_show(w: tauri::WebviewWindow) {
 
 fn main() {
     platform::prepare();
+    lp_remote::spare_proxy();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![

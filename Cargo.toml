@@ -14,6 +14,7 @@ lp-render-gl = { path = "crates/render-gl" }
 lp-audio-cpal = { path = "crates/audio-cpal" }
 lp-session = { path = "crates/session" }
 lp-webdav = { path = "crates/webdav" }
+lp-remote = { path = "crates/remote" }
 lp-engine-mpv = { path = "crates/engine-mpv" }
 lp-engine-ffmpeg = { path = "crates/engine-ffmpeg" }
 lp-platform-linux = { path = "crates/platform-linux" }

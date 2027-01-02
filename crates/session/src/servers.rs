@@ -22,6 +22,9 @@ pub struct Server {
     /// 이름이 . 으로 시작하는 것도 보인다
     #[serde(default)]
     pub hidden: bool,
+    /// 처음 접속했을 때의 [`Library::identity`]. 달라지면 접속하지 않는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// 등록 창에서 쓴 것
@@ -70,18 +73,21 @@ impl Servers {
             None => None,
         };
         let name = if f.name.trim().is_empty() { host(url) } else { f.name.trim() };
-        let s = Server { id: id.map_or_else(|| format!("{stamp:x}"), Into::into), name: name.into(), url: url.into(), user: user.into(), hidden: f.hidden };
+        let mut s = Server { id: id.map_or_else(|| format!("{stamp:x}"), Into::into), name: name.into(), url: url.into(), user: user.into(), hidden: f.hidden, key: None };
         let mut password = f.password;
         let keep = password.is_empty() && !user.is_empty() && old.as_ref().is_some_and(|o| o.user == user);
         if let (true, Some(o)) = (keep, &old) {
             // 저장된 비밀번호를 다른 서버나 암호화되지 않은 길로 보내지 않는다
-            if host(&o.url) != host(url) || (secure(&o.url) && !secure(url)) {
+            if host(&o.url) != host(url) || !as_safe(&scheme(&o.url), &scheme(url)) {
                 return Err(PlayError::new(ErrorKind::Auth, "서버가 바뀌어 비밀번호를 다시 넣어야 합니다"));
             }
+            // 비밀번호를 다시 넣었을 때만 서버의 새 열쇠를 받아들인다
+            s.key = o.key.clone();
             password = self.secrets.get(&s.id).ok().flatten().ok_or_else(|| PlayError::new(ErrorKind::Auth, "저장된 비밀번호가 없어 다시 넣어야 합니다"))?;
         }
         let lib = (self.connect)(&s, who(&s, Some(password.clone())))?;
         lib.list("")?;
+        s.key = lib.identity();
         let warn = if user.is_empty() {
             self.secrets.remove(&s.id);
             None
@@ -172,8 +178,12 @@ fn host(url: &str) -> &str {
     let h = url.split_once("://").map_or(url, |(_, r)| r).split(['/', '?', '#']).next().unwrap_or(url);
     h.rsplit_once(':').filter(|(n, _)| !n.contains(':') || n.ends_with(']')).map_or(h, |(n, _)| n)
 }
-fn secure(url: &str) -> bool {
-    url.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+fn scheme(url: &str) -> String {
+    url.split_once("://").map_or(String::new(), |(s, _)| s.to_ascii_lowercase())
+}
+/// 전의 비밀번호를 그대로 보내도 되는 길인가 — 같은 방식이거나, 그것에 암호화를 더한 것
+fn as_safe(old: &str, new: &str) -> bool {
+    old == new || matches!((old, new), ("http", "https") | ("ftp", "ftps"))
 }
 
 fn who(s: &Server, password: Option<String>) -> Option<Credentials> {
@@ -202,7 +212,7 @@ pub(crate) mod tests {
             self.0.lock().unwrap().remove(id);
         }
     }
-    struct Fake(String, Option<Credentials>);
+    struct Fake(String, Option<Credentials>, Option<String>);
     impl Library for Fake {
         fn list(&self, folder: &str) -> Result<Vec<Entry>, PlayError> {
             if self.1.as_ref().is_some_and(|c| c.password != "맞음") {
@@ -219,9 +229,17 @@ pub(crate) mod tests {
         fn read(&self, path: &str, _: u64) -> Result<Vec<u8>, PlayError> {
             Ok(path.into())
         }
+        fn identity(&self) -> Option<String> {
+            self.2.clone()
+        }
     }
     pub fn connect(s: &Server, c: Option<Credentials>) -> Result<Box<dyn Library>, PlayError> {
-        Ok(Box::new(Fake(s.id.clone(), c)))
+        // sftp 서버의 열쇠는 경로가 정한다
+        let key = s.url.strip_prefix("sftp://").map(|r| r.rsplit('/').next().unwrap_or("").to_string());
+        if s.key.is_some() && s.key != key {
+            return Err(PlayError::new(ErrorKind::Auth, "열쇠가 다름"));
+        }
+        Ok(Box::new(Fake(s.id.clone(), c, key)))
     }
 
     fn form(name: &str, url: &str, user: &str, password: &str) -> ServerForm {
@@ -246,6 +264,23 @@ pub(crate) mod tests {
         s.save(Some(&a.id), form("", "https://nas/w", "", "")).unwrap();
         assert!(keys.0.lock().unwrap().is_empty() && s.save(Some("없는"), form("", "https://nas", "", "")).is_err());
         assert_eq!((host("http://[::1]:80/a"), host("https://h:1/a:b"), host("http://[::1]/")), ("[::1]", "h", "[::1]"));
+    }
+
+    #[test]
+    fn remembers_the_key_of_a_server() {
+        let (p, keys) = (temp_paths("key"), Memory::default());
+        let s = Servers::new(p.clone(), Arc::new(keys.clone()), connect);
+        let (a, _) = s.save(None, form("집", "sftp://nas/열쇠1", "u", "맞음")).unwrap();
+        assert_eq!(a.key.as_deref(), Some("열쇠1"));
+        assert_eq!(Servers::new(p, Arc::new(keys), connect).list()[0].key, a.key);
+        // 전의 비밀번호로는 열쇠가 바뀐 서버에 접속하지 않는다. 다시 넣으면 새 열쇠를 받아들인다
+        assert_eq!(s.save(Some(&a.id), form("", "sftp://nas/열쇠2", "u", "")).unwrap_err().message, "열쇠가 다름");
+        assert_eq!(s.save(Some(&a.id), form("", "sftp://nas/열쇠2", "u", "맞음")).unwrap().0.key.as_deref(), Some("열쇠2"));
+        // 다른 방식으로 바꿔도 비밀번호를 다시 넣어야 한다
+        assert_eq!(s.save(Some(&a.id), form("", "ftp://nas/", "u", "")).unwrap_err().kind, ErrorKind::Auth);
+        for (o, n, ok) in [("http", "https", true), ("ftp", "ftps", true), ("smb", "smb", true), ("ftps", "ftp", false), ("https", "http", false), ("https", "ftp", false), ("sftp", "smb", false)] {
+            assert_eq!(as_safe(o, n), ok, "{o} → {n}");
+        }
     }
 
     #[test]

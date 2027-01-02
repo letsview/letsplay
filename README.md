@@ -1,6 +1,6 @@
 # LetsPlay
 
-로컬 파일·WebDAV·RTSP 영상을 재생하는 플레이어. Tauri v2 + Rust. 리눅스와 Windows.
+로컬 파일·WebDAV·SMB·SFTP·FTP·RTSP 영상을 재생하는 플레이어. Tauri v2 + Rust. 리눅스와 Windows.
 
 설치 파일은 [릴리스](https://github.com/letsview/letsplay/releases)에서 받는다. 바뀐 것은 [CHANGELOG.md](CHANGELOG.md)에 있다.
 
@@ -14,6 +14,7 @@ ui/theme/              모양 값(색·글꼴·모서리). 기본은 youtube.css
 app/                   Tauri 앱. 엔진은 main.rs, 플랫폼은 platform.rs 에서 고른다
 crates/core            중립 계층: MediaEngine · VideoSurface · FrameRenderer · FrameStream · Media
 crates/webdav          WebDAV 폴더 훑기(core 의 Library). 재생은 엔진이 http 로 직접
+crates/remote          SMB·SFTP·FTP(S) 폴더 훑기와 재생. 엔진은 이 셋을 모르므로 앱 안의 중계(127.0.0.1)가 읽어 http 로 건넨다
 crates/session         서버 등록·카메라·실시간 재연결·재생 목록·이어보기·최근 본 것·설정(엔진과 OS 를 모른다)
 crates/engine-mpv      libmpv 엔진. 실행 중에 불러온다. FFmpeg 엔진 없이 빌드하면 이것이 기본이다
 crates/engine-ffmpeg   FFmpeg 엔진(기본. 소리·자막·색 변환을 직접 맡는다)
@@ -30,7 +31,9 @@ crates/platform-windows  웹 화면 아래의 자식 창에 따로 도는 스레
 - 앱 화면은 `ui-*` 부품과 테마 값만 쓴다. 새 테마는 `ui/theme/youtube.css` 를 베껴 값을 바꾸고 `index.html` 의 링크를 바꾼다.
 - 화면에 보이는 말은 `tr("한국어")` 로 쓴다. 표에 빠진 말은 `scripts/words.mjs`(`scripts/test.sh` 가 부른다)가 알린다. 새 언어는 `ui/lang/en.js` 를 베껴 옮기고 `ui/lang/index.js` 와 설정의 목록에 더한다.
 - 이전·다음(Page Up·Page Down)은 재생 목록 안에서 넘기고, 끝에서는 반대쪽으로 돈다. 하나뿐이면 처음부터 다시 튼다.
-- WebDAV 주소의 경로가 맨 위 폴더다. 포트·경로·숨김 폴더는 서버 창의 고급 옵션에서 정하고, 등록한 뒤에도 고칠 수 있다.
+- 앱 안의 중계는 이 컴퓨터 안에서만 받고, 켤 때마다 바뀌는 열쇠가 주소에 있어야 답한다. 그 주소는 어디에도 남기지 않는다.
+- SFTP 서버의 열쇠는 처음 접속할 때 지문을 기억하고, 달라지면 비밀번호를 보내기 전에 멈춘다. 저장된 비밀번호는 다른 서버나 덜 안전한 방식으로 보내지 않는다.
+- 서버 주소의 경로가 맨 위 폴더다. SMB 는 첫 칸이 공유 이름이고 비우면 공유 목록이, SFTP·FTP 는 비우면 로그인한 폴더가 맨 위다. 포트·경로·숨김 폴더는 서버 창의 고급 옵션에서 정하고, 등록한 뒤에도 고칠 수 있다.
 - 자막 파일은 톱니바퀴의 자막에서 열거나, 창에 끌어다 놓거나, 명령줄에 영상과 함께 준다. 영상과 이름이 같으면 저절로 붙는다. UTF-8 이 아니면 CP949 로 읽는다.
 - 실험실(설정의 실험실 탭, 기본은 끔): 자막을 화면 왼쪽이나 오른쪽에 세로로 놓을 수 있다. 이때는 글자만 가져와 앱이 그리므로 ASS 의 자리와 효과는 사라지고, 그림으로 된 자막(PGS·VobSub)은 아래에 남는다.
 - 엔진마다 다른 것은 `capabilities()` 로 알리고, 화면은 없는 기능을 숨긴다.

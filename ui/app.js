@@ -287,7 +287,12 @@ addEventListener("contextmenu", (e) => {
 
 let WHY;
 inWords(() => { WHY = { auth: tr("계정이나 비밀번호가 맞지 않습니다"), open: tr("열지 못했습니다 — 파일이 없거나 서버에 연결할 수 없습니다"), format: tr("재생할 수 없는 형식입니다"), no_seek: tr("이 서버에서는 볼 수 없는 영상입니다 — 서버가 파일 중간부터 읽기(Range)를 지원하지 않습니다. 내려받아서 여세요"), subtitle: tr("자막을 열지 못했습니다") }; });
-// ── 서버(WebDAV) — at = { id, folder, server }. folder 는 서버가 준 자리(퍼센트 인코딩)를 그대로 쓴다
+// ── 서버 — at = { id, folder, server }. folder 는 서버가 준 자리(퍼센트 인코딩)를 그대로 쓴다
+const SCHEMES = {
+  https: { name: "WebDAV", port: 443, dav: true }, http: { name: "WebDAV", port: 80, dav: true, open: true },
+  smb: { name: "SMB", port: 445, smb: true }, sftp: { name: "SFTP", port: 22, home: true },
+  ftps: { name: "FTP", port: 21, home: true }, ftp: { name: "FTP", port: 21, home: true, open: true },
+};
 const size = (n) => n == null ? "" : n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(0)} MB` : `${(n / 1e9).toFixed(1)} GB`;
 /// 등록한 것의 목록(서버·카메라)
 async function registered(kind, box, note, onpress, edit) {
@@ -309,7 +314,7 @@ async function registered(kind, box, note, onpress, edit) {
     ]);
   }));
 }
-const servers = () => registered("server", "srv-list", (s) => s.user, (s) => browse(s, "", []), server);
+const servers = () => registered("server", "srv-list", (s) => [SCHEMES[split(s.url)[1]?.toLowerCase()]?.name, s.user].filter(Boolean).join(" · "), (s) => browse(s, "", []), server);
 const cameras = () => registered("camera", "cam-list", (c) => c.transport === "udp" ? "UDP" : "", (c) => call("camera_play", { id: c.id }));
 const camera = () => { $("cam-form").reset(); $("cam-msg").textContent = ""; $("cam-dlg").open(); };
 when("cam-new", "press", camera);
@@ -389,26 +394,41 @@ when("net-b", "press", () => { net = true; draw(); });
 when("net-back", "press", back);
 when("br-back", "press", back);
 const srv = Object.fromEntries(["url", "name", "user", "password", "scheme", "port", "path", "hidden"].map((n) => [n, $("srv-form").querySelector(`[name=${n}]`)]));
-const note = (m) => { $("srv-msg").textContent = m ?? (srv.scheme.value === "http" ? tr("http 는 비밀번호가 암호화되지 않은 채 오갑니다. 집 안 서버가 아니면 https 를 쓰세요.") : ""); };
+const note = (m) => { $("srv-msg").textContent = m ?? (SCHEMES[srv.scheme.value].open ? tr("이 방식은 비밀번호가 암호화되지 않은 채 오갑니다. 집 안 서버가 아니면 암호화하는 방식을 쓰세요.") : ""); };
 // 주소가 정본이고 고급 옵션은 그것을 나누어 보인 것이다. 어느 쪽을 고쳐도 다른 쪽이 따라온다
 const plain = (p) => { try { return decodeURIComponent(p); } catch { return p; } };
-const split = (u) => /^(?:(https?):\/\/)?(\[[^\]]*\]|[^/:?#]*)(?::([^/?#]*))?(\/[^?#]*)?/i.exec(u.trim()) ?? [];
+// Windows 에서 쓰는 \\\\서버\\공유 꼴도 받는다
+const slashed = (u) => /^\\\\[^\\]/.test(u.trim()) ? `smb:${u.trim().replaceAll("\\", "/")}` : u.trim();
+const split = (u) => /^(?:(https?|smb|sftp|ftps?):\/\/)?(\[[^\]]*\]|[^/:?#]*)(?::([^/?#]*))?(\/[^?#]*)?/i.exec(slashed(u)) ?? [];
+/// 고른 방식에 맞는 안내
+function guide() {
+  const { port, dav, smb } = SCHEMES[srv.scheme.value];
+  srv.port.placeholder = tr("비우면 기본({0})", port);
+  srv.path.placeholder = dav ? tr("예: /webdav/영상. 비우면 맨 위") : smb ? tr("예: /공유 이름/영상") : tr("예: /home/me/영상");
+  $("srv-hint").textContent = dav ? tr("흔한 값 — 시놀로지: 포트 5006(https)·5005(http), Nextcloud: 경로 /remote.php/dav/files/계정") : smb ? tr("경로를 비우면 공유 목록부터 보입니다. 도메인이 있으면 계정 칸에 도메인\\계정 으로 넣습니다.") : tr("경로를 비우면 로그인한 폴더에서, / 만 쓰면 맨 위에서 시작합니다.");
+  note();
+}
 function spread() {
   const [, scheme, , port, path] = split(srv.url.value);
   if (scheme) srv.scheme.value = scheme.toLowerCase();
   srv.port.value = port ?? "";
-  srv.path.value = plain(path ?? "").replace(/^\/$/, "");
-  note();
+  const top = plain(path ?? "");
+  srv.path.value = top === "/" && !SCHEMES[srv.scheme.value].home ? "" : top;
+  guide();
 }
 /// `changed` 는 고친 칸. 고치지 않은 경로는 글자로 바꾸지 않고 그대로 둔다(UTF-8 이 아닐 수 있다)
 function gather(changed) {
   const [, , host = "", , old = ""] = split(srv.url.value), port = srv.port.value.trim();
   const path = changed === "path" ? srv.path.value.trim().replace(/%(?![0-9a-f]{2})/gi, "%25").replace(/\?/g, "%3F").replace(/#/g, "%23").replace(/^(?=[^/])/, "/") : old;
   srv.url.value = `${srv.scheme.value}://${host}${port && `:${port}`}${path}`;
-  note();
+  guide();
 }
 srv.url.addEventListener("input", spread);
-srv.scheme.addEventListener("change", () => gather());
+srv.scheme.addEventListener("change", () => {
+  const before = split(srv.url.value)[1]?.toLowerCase(), now = srv.scheme.value;
+  if (before && SCHEMES[before].name !== SCHEMES[now].name) srv.port.value = ""; // 다른 방식의 포트
+  gather();
+});
 for (const k of ["port", "path"]) srv[k].addEventListener("input", () => gather(k));
 let editing = null;
 /// 새로 등록하거나(s 없음) 고친다
@@ -417,10 +437,11 @@ function server(s) {
   $("srv-form").reset();
   for (const k of ["url", "name", "user", "hidden"]) if (s) srv[k].value = s[k];
   spread();
-  $("srv-dlg").heading = s ? tr("WebDAV 서버 수정") : tr("WebDAV 서버 추가");
+  $("srv-dlg").heading = s ? tr("서버 수정") : tr("서버 추가");
   srv.password.placeholder = s?.user ? tr("비우면 그대로") : "";
   $("srv-ok").text = s ? tr("저장") : tr("연결");
   $("srv-more").open = !!s;
+  $("srv-key").textContent = s?.key ? tr("서버 열쇠: {0}", s.key) : "";
   $("srv-dlg").open();
 }
 when("srv-new", "press", () => server());
@@ -431,7 +452,7 @@ when("srv-form", "send", async (e) => {
   $("srv-ok").disabled = true;
   note(tr("연결하는 중…"));
   try {
-    if (!split(srv.url.value)[1]) gather(); // 방식을 안 쓴 주소
+    if (!/^\w+:\/\//.test(srv.url.value.trim())) gather(); // 방식을 안 쓴 주소
     const { url: _, scheme: _s, port: _p, path: _q, ...rest } = e.detail;
     const r = await host.call("server_save", { id: editing, form: { ...rest, url: srv.url.value } });
     srv.password.value = "";

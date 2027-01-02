@@ -1,0 +1,18 @@
+[package]
+name = "lp-remote"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+lp-core.workspace = true
+# 서버와 말하는 일은 이 셋이 한다. 모두 순수 Rust 이고, 암호는 WebDAV(ureq)와 같은 ring 을 쓴다
+smb2 = { version = "0.46", default-features = false, features = ["tokio"] }
+russh = { version = "0.67", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa"] }
+russh-sftp = { version = "4", features = ["raw-string"] }
+suppaftp = { version = "13", default-features = false, features = ["rustls-ring", "deprecated"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.7"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "net"] }
+getrandom = "0.3"

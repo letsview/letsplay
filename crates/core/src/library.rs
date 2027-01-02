@@ -8,6 +8,10 @@ pub trait Library: Send + Sync {
     fn media(&self, path: &str) -> Result<Media, PlayError>;
     /// 작은 파일(자막)을 통째로. `most` 바이트를 넘으면 실패한다
     fn read(&self, path: &str, most: u64) -> Result<Vec<u8>, PlayError>;
+    /// 연 서버를 다음에 알아볼 것(SSH 열쇠의 지문). 인증서처럼 달리 확인하는 방식에는 없다
+    fn identity(&self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
