@@ -290,7 +290,7 @@ inWords(() => { WHY = { auth: tr("계정이나 비밀번호가 맞지 않습니�
 // ── 서버 — at = { id, folder, server }. folder 는 서버가 준 자리(퍼센트 인코딩)를 그대로 쓴다
 const SCHEMES = {
   https: { name: "WebDAV", port: 443, dav: true }, http: { name: "WebDAV", port: 80, dav: true, open: true },
-  smb: { name: "SMB", port: 445, smb: true }, sftp: { name: "SFTP", port: 22, home: true },
+  smb: { name: "SMB", port: 445, smb: true }, sftp: { name: "SFTP", port: 22, home: true, ssh: true },
   ftps: { name: "FTP", port: 21, home: true }, ftp: { name: "FTP", port: 21, home: true, open: true },
 };
 const size = (n) => n == null ? "" : n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(0)} MB` : `${(n / 1e9).toFixed(1)} GB`;
@@ -400,9 +400,17 @@ const plain = (p) => { try { return decodeURIComponent(p); } catch { return p; }
 // Windows 에서 쓰는 \\\\서버\\공유 꼴도 받는다
 const slashed = (u) => /^\\\\[^\\]/.test(u.trim()) ? `smb:${u.trim().replaceAll("\\", "/")}` : u.trim();
 const split = (u) => /^(?:(https?|smb|sftp|ftps?):\/\/)?(\[[^\]]*\]|[^/:?#]*)(?::([^/?#]*))?(\/[^?#]*)?/i.exec(slashed(u)) ?? [];
+/// 비밀번호 대신 쓸 개인 열쇠 { name, text }. 등록된 것을 고칠 때는 text 가 비어 있다
+let pk = null, saved = null;
+const keyed = () => SCHEMES[srv.scheme.value].ssh ? pk : null;
 /// 고른 방식에 맞는 안내
 function guide() {
-  const { port, dav, smb } = SCHEMES[srv.scheme.value];
+  const { port, dav, smb, ssh } = SCHEMES[srv.scheme.value], had = saved && !!saved.login_key === !!keyed() && !keyed()?.text;
+  $("srv-pk").hidden = !ssh;
+  $("srv-pk-drop").hidden = !pk;
+  $("srv-pk-pick").text = pk?.name ?? tr("파일 고르기…");
+  srv.password.label = keyed() ? tr("열쇠 암호") : tr("비밀번호");
+  srv.password.placeholder = had && saved.user ? tr("비우면 그대로") : keyed() ? tr("없으면 비워 둠") : "";
   srv.port.placeholder = tr("비우면 기본({0})", port);
   srv.path.placeholder = dav ? tr("예: /webdav/영상. 비우면 맨 위") : smb ? tr("예: /공유 이름/영상") : tr("예: /home/me/영상");
   $("srv-hint").textContent = dav ? tr("흔한 값 — 시놀로지: 포트 5006(https)·5005(http), Nextcloud: 경로 /remote.php/dav/files/계정") : smb ? tr("경로를 비우면 공유 목록부터 보입니다. 도메인이 있으면 계정 칸에 도메인\\계정 으로 넣습니다.") : tr("경로를 비우면 로그인한 폴더에서, / 만 쓰면 맨 위에서 시작합니다.");
@@ -431,14 +439,25 @@ srv.scheme.addEventListener("change", () => {
 });
 for (const k of ["port", "path"]) srv[k].addEventListener("input", () => gather(k));
 let editing = null;
+when("srv-pk-pick", "press", async () => {
+  try {
+    const k = await host.call("server_pick_key");
+    if (!k) return;
+    pk = k;
+    srv.password.value = "";
+    guide();
+  } catch (x) { note(said(x?.message ?? String(x))); }
+});
+when("srv-pk-drop", "press", () => { pk = null; srv.password.value = ""; guide(); });
 /// 새로 등록하거나(s 없음) 고친다
 function server(s) {
   editing = s?.id ?? null;
+  saved = s;
+  pk = s?.login_key ? { name: s.login_key, text: "" } : null;
   $("srv-form").reset();
   for (const k of ["url", "name", "user", "hidden"]) if (s) srv[k].value = s[k];
   spread();
   $("srv-dlg").heading = s ? tr("서버 수정") : tr("서버 추가");
-  srv.password.placeholder = s?.user ? tr("비우면 그대로") : "";
   $("srv-ok").text = s ? tr("저장") : tr("연결");
   $("srv-more").open = !!s;
   $("srv-key").textContent = s?.key ? tr("서버 열쇠: {0}", s.key) : "";
@@ -454,8 +473,9 @@ when("srv-form", "send", async (e) => {
   try {
     if (!/^\w+:\/\//.test(srv.url.value.trim())) gather(); // 방식을 안 쓴 주소
     const { url: _, scheme: _s, port: _p, path: _q, ...rest } = e.detail;
-    const r = await host.call("server_save", { id: editing, form: { ...rest, url: srv.url.value } });
+    const r = await host.call("server_save", { id: editing, form: { ...rest, url: srv.url.value, login_key: keyed()?.name ?? "", key_text: keyed()?.text ?? "" } });
     srv.password.value = "";
+    pk = null;
     $("srv-dlg").close();
     if (r.warning) toast(said(r.warning));
     servers();

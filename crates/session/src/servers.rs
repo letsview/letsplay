@@ -12,7 +12,61 @@ pub trait Secrets: Send + Sync {
     fn remove(&self, id: &str);
 }
 
-/// 등록한 서버. 비밀번호는 여기에 없다
+/// 긴 것을 나누어 담는다. Windows 의 자격 증명 하나에는 2560 바이트까지만 들어가 RSA 열쇠가 넘친다
+pub struct InPieces<S>(pub S, pub usize);
+impl<S: Secrets> InPieces<S> {
+    fn name(id: &str, n: usize) -> String {
+        if n == 0 { id.into() } else { format!("{id}#{n}") }
+    }
+    /// `from` 번째부터의 조각을 지운다
+    fn trim(&self, id: &str, from: usize) {
+        if self.1 == usize::MAX {
+            return;
+        }
+        for n in from.. {
+            let name = Self::name(id, n);
+            if !matches!(self.0.get(&name), Ok(Some(_))) {
+                break;
+            }
+            self.0.remove(&name);
+        }
+    }
+}
+impl<S: Secrets> Secrets for InPieces<S> {
+    fn get(&self, id: &str) -> Result<Option<String>, String> {
+        let Some(mut all) = self.0.get(id)? else { return Ok(None) };
+        // 가득 찬 것 뒤에만 다음 것이 있다
+        let (mut n, mut last) = (1, all.chars().count());
+        while last == self.1 {
+            let Some(s) = self.0.get(&Self::name(id, n))? else { break };
+            (n, last) = (n + 1, s.chars().count());
+            all += &s;
+        }
+        Ok(Some(all))
+    }
+    fn set(&self, id: &str, secret: &str) -> Result<(), String> {
+        if secret.chars().count() <= self.1 {
+            self.0.set(id, secret)?;
+            self.trim(id, 1);
+            return Ok(());
+        }
+        let c: Vec<char> = secret.chars().collect();
+        let mut n = 0;
+        for p in c.chunks(self.1) {
+            // 앞부분만 남은 것을 나중에 읽지 않게 한다
+            self.0.set(&Self::name(id, n), &p.iter().collect::<String>()).inspect_err(|_| self.remove(id))?;
+            n += 1;
+        }
+        self.trim(id, n);
+        Ok(())
+    }
+    fn remove(&self, id: &str) {
+        self.trim(id, 1);
+        self.0.remove(id);
+    }
+}
+
+/// 등록한 서버. 비밀번호와 개인 열쇠는 여기에 없다
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Server {
     pub id: String,
@@ -25,6 +79,15 @@ pub struct Server {
     /// 처음 접속했을 때의 [`Library::identity`]. 달라지면 접속하지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// 비밀번호 대신 쓰는 개인 열쇠 파일의 이름. 내용은 키링에 있다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_key: Option<String>,
+}
+impl Server {
+    /// 키링에서 개인 열쇠를 찾는 이름
+    fn key_id(&self) -> String {
+        format!("{}.key", self.id)
+    }
 }
 
 /// 등록 창에서 쓴 것
@@ -37,10 +100,14 @@ pub struct ServerForm {
     /// 고칠 때 비우면 전의 것을 그대로 쓴다
     pub password: String,
     pub hidden: bool,
+    /// 개인 열쇠로 로그인하면 그 파일의 이름. 그때 `password` 는 열쇠의 암호다
+    pub login_key: String,
+    /// 열쇠 파일의 글. 고칠 때 비우면 전의 것을 그대로 쓴다
+    pub key_text: String,
 }
 
-/// 서버 종류를 모른 채 여는 법만 받는다
-pub type Connect = fn(&Server, Option<Credentials>) -> Result<Box<dyn Library>, PlayError>;
+/// 서버 종류를 모른 채 여는 법만 받는다. 마지막은 개인 열쇠
+pub type Connect = fn(&Server, Option<Credentials>, Option<&str>) -> Result<Box<dyn Library>, PlayError>;
 
 pub struct Servers {
     paths: AppPaths,
@@ -51,6 +118,9 @@ pub struct Servers {
     open: Mutex<HashMap<String, Arc<dyn Library>>>,
 }
 
+fn refused(m: impl Into<String>) -> PlayError {
+    PlayError::new(ErrorKind::Auth, m)
+}
 fn failed(m: impl Into<String>) -> PlayError {
     PlayError::new(ErrorKind::Open, m)
 }
@@ -73,28 +143,60 @@ impl Servers {
             None => None,
         };
         let name = if f.name.trim().is_empty() { host(url) } else { f.name.trim() };
-        let mut s = Server { id: id.map_or_else(|| format!("{stamp:x}"), Into::into), name: name.into(), url: url.into(), user: user.into(), hidden: f.hidden, key: None };
+        let mut s = Server { id: id.map_or_else(|| format!("{stamp:x}"), Into::into), name: name.into(), url: url.into(), user: user.into(), hidden: f.hidden, key: None, login_key: Some(f.login_key).filter(|k| !k.is_empty() && scheme(url) == "sftp") };
         let mut password = f.password;
-        let keep = password.is_empty() && !user.is_empty() && old.as_ref().is_some_and(|o| o.user == user);
-        if let (true, Some(o)) = (keep, &old) {
-            // 저장된 비밀번호를 다른 서버나 암호화되지 않은 길로 보내지 않는다
-            if host(&o.url) != host(url) || !as_safe(&scheme(&o.url), &scheme(url)) {
+        // 저장된 비밀번호를 다른 서버나 암호화되지 않은 길로 보내지 않는다
+        let moved = |o: &Server| host(&o.url) != host(url) || !as_safe(&scheme(&o.url), &scheme(url));
+        let (mut key, mut keep) = (None, false);
+        if s.login_key.is_some() {
+            if f.key_text.is_empty() {
+                let o = old.as_ref().filter(|o| o.login_key.is_some()).ok_or_else(|| refused("개인 열쇠 파일을 고르세요"))?;
+                if moved(o) {
+                    return Err(refused("서버가 바뀌어 개인 열쇠를 다시 골라야 합니다"));
+                }
+                key = Some(self.secrets.get(&s.key_id()).ok().flatten().ok_or_else(|| refused("저장된 개인 열쇠가 없어 다시 골라야 합니다"))?);
+                keep = password.is_empty();
+                if keep {
+                    s.key = o.key.clone();
+                    password = self.secrets.get(&s.id).ok().flatten().unwrap_or_default();
+                }
+            } else {
+                key = Some(f.key_text.clone());
+            }
+        } else if let Some(o) = old.as_ref().filter(|o| password.is_empty() && !user.is_empty() && o.user == user) {
+            keep = true;
+            // 전의 것은 비밀번호가 아니라 열쇠의 암호다
+            if o.login_key.is_some() {
+                return Err(PlayError::new(ErrorKind::Auth, "저장된 비밀번호가 없어 다시 넣어야 합니다"));
+            }
+            if moved(o) {
                 return Err(PlayError::new(ErrorKind::Auth, "서버가 바뀌어 비밀번호를 다시 넣어야 합니다"));
             }
             // 비밀번호를 다시 넣었을 때만 서버의 새 열쇠를 받아들인다
             s.key = o.key.clone();
             password = self.secrets.get(&s.id).ok().flatten().ok_or_else(|| PlayError::new(ErrorKind::Auth, "저장된 비밀번호가 없어 다시 넣어야 합니다"))?;
         }
-        let lib = (self.connect)(&s, who(&s, Some(password.clone())))?;
+        let lib = (self.connect)(&s, who(&s, Some(password.clone())), key.as_deref())?;
         lib.list("")?;
         s.key = lib.identity();
-        let warn = if user.is_empty() {
+        if s.login_key.is_none() && old.as_ref().is_some_and(|o| o.login_key.is_some()) {
+            self.secrets.remove(&s.key_id());
+        }
+        let lost = |e| format!("비밀번호를 저장하지 못해 이번에만 씁니다: {e}");
+        let warn = if let Some(k) = key {
+            let kept = if f.key_text.is_empty() { Ok(()) } else { self.secrets.set(&s.key_id(), &k) };
+            if password.is_empty() {
+                self.secrets.remove(&s.id);
+            }
+            let words = if keep || password.is_empty() { Ok(()) } else { self.secrets.set(&s.id, &password) };
+            kept.and(words).err().map(|e| format!("개인 열쇠를 저장하지 못해 이번에만 씁니다: {e}"))
+        } else if user.is_empty() {
             self.secrets.remove(&s.id);
             None
         } else if keep {
             None
         } else {
-            self.secrets.set(&s.id, &password).err().map(|e| format!("비밀번호를 저장하지 못해 이번에만 씁니다: {e}"))
+            self.secrets.set(&s.id, &password).err().map(lost)
         };
         let mut l = self.list.lock().unwrap();
         match l.iter_mut().find(|x| x.id == s.id) {
@@ -111,6 +213,9 @@ impl Servers {
 
     pub fn remove(&self, id: &str) -> Result<(), PlayError> {
         self.secrets.remove(id);
+        if let Ok(s) = self.find(id).map(|s| s.login_key.is_some().then_some(s)) {
+            s.inspect(|s| self.secrets.remove(&s.key_id()));
+        }
         self.open.lock().unwrap().remove(id);
         let mut l = self.list.lock().unwrap();
         l.retain(|s| s.id != id);
@@ -122,11 +227,16 @@ impl Servers {
             return Ok(l.clone());
         }
         let s = self.find(id)?;
-        let password = if s.user.is_empty() { None } else { self.secrets.get(id).map_err(|e| PlayError::new(ErrorKind::Auth, format!("비밀번호를 꺼내지 못함: {e}")))? };
-        if !s.user.is_empty() && password.is_none() {
+        let take = |id: &str| self.secrets.get(id).map_err(|e| PlayError::new(ErrorKind::Auth, format!("비밀번호를 꺼내지 못함: {e}")));
+        let password = if s.user.is_empty() { None } else { take(id)? };
+        let key = match s.login_key {
+            Some(_) => Some(take(&s.key_id())?.ok_or_else(|| refused("저장된 개인 열쇠가 없음 — 서버의 수정에서 다시 고르세요"))?),
+            None => None,
+        };
+        if !s.user.is_empty() && password.is_none() && key.is_none() {
             return Err(PlayError::new(ErrorKind::Auth, "저장된 비밀번호가 없음 — 서버의 수정에서 다시 넣으세요"));
         }
-        let lib: Arc<dyn Library> = (self.connect)(&s, who(&s, password))?.into();
+        let lib: Arc<dyn Library> = (self.connect)(&s, who(&s, password), key.as_deref())?.into();
         self.open.lock().unwrap().insert(id.into(), lib.clone());
         Ok(lib)
     }
@@ -233,17 +343,23 @@ pub(crate) mod tests {
             self.2.clone()
         }
     }
-    pub fn connect(s: &Server, c: Option<Credentials>) -> Result<Box<dyn Library>, PlayError> {
+    pub fn connect(s: &Server, c: Option<Credentials>, login: Option<&str>) -> Result<Box<dyn Library>, PlayError> {
         // sftp 서버의 열쇠는 경로가 정한다
         let key = s.url.strip_prefix("sftp://").map(|r| r.rsplit('/').next().unwrap_or("").to_string());
         if s.key.is_some() && s.key != key {
             return Err(PlayError::new(ErrorKind::Auth, "열쇠가 다름"));
         }
+        // 개인 열쇠의 글은 그것의 암호다
+        let c = match (login, c) {
+            (Some(k), Some(c)) if c.password != k => return Err(PlayError::new(ErrorKind::Auth, "열쇠의 암호가 틀림")),
+            (Some(_), _) => None,
+            (None, c) => c,
+        };
         Ok(Box::new(Fake(s.id.clone(), c, key)))
     }
 
     fn form(name: &str, url: &str, user: &str, password: &str) -> ServerForm {
-        ServerForm { name: name.into(), url: url.into(), user: user.into(), password: password.into(), hidden: false }
+        ServerForm { name: name.into(), url: url.into(), user: user.into(), password: password.into(), ..Default::default() }
     }
 
     #[test]
@@ -281,6 +397,46 @@ pub(crate) mod tests {
         for (o, n, ok) in [("http", "https", true), ("ftp", "ftps", true), ("smb", "smb", true), ("ftps", "ftp", false), ("https", "http", false), ("https", "ftp", false), ("sftp", "smb", false)] {
             assert_eq!(as_safe(o, n), ok, "{o} → {n}");
         }
+    }
+
+    #[test]
+    fn logs_in_with_a_private_key() {
+        let (p, keys) = (temp_paths("login"), Memory::default());
+        let s = Servers::new(p.clone(), Arc::new(keys.clone()), connect);
+        let f = |url: &str, user: &str, password: &str, text: &str| ServerForm { login_key: "id_a".into(), key_text: text.into(), ..form("집", url, user, password) };
+        let no = |r: Result<(Server, Option<String>), PlayError>| r.unwrap_err().message;
+        assert_eq!(no(s.save(None, f("sftp://nas/1", "u", "", ""))), "개인 열쇠 파일을 고르세요");
+        assert_eq!(no(s.save(None, f("sftp://nas/1", "u", "틀림", "비밀글"))), "열쇠의 암호가 틀림");
+        let (a, _) = s.save(None, f("sftp://nas/1", "u", "비밀글", "비밀글")).unwrap();
+        assert_eq!((a.login_key.as_deref(), keys.0.lock().unwrap().len()), (Some("id_a"), 2));
+        assert!(!std::fs::read_to_string(p.servers()).unwrap().contains("비밀글"));
+        assert!(Servers::new(p.clone(), Arc::new(keys.clone()), connect).browse(&a.id, "").is_ok());
+        // 고치지 않은 열쇠는 그대로 쓰되, 서버의 열쇠가 바뀌었거나 다른 서버면 다시 고르게 한다
+        s.save(Some(&a.id), f("sftp://nas:22/1", "v", "", "")).unwrap();
+        assert_eq!(no(s.save(Some(&a.id), f("sftp://nas/2", "v", "", ""))), "열쇠가 다름");
+        assert!(no(s.save(Some(&a.id), f("sftp://other/1", "v", "비밀글", ""))).contains("다시 골라야"));
+        // 열쇠의 암호를 비밀번호로 보내지 않는다
+        assert!(no(s.save(Some(&a.id), form("", "sftp://nas/1", "v", ""))).contains("다시 넣어야"));
+        // 다른 방식에서는 열쇠를 쓰지 않는다
+        assert_eq!(s.save(Some(&a.id), f("ftp://nas/", "v", "맞음", "비밀글")).unwrap().0.login_key, None);
+        assert_eq!(keys.0.lock().unwrap().len(), 1, "쓰지 않는 열쇠가 남음");
+        s.save(Some(&a.id), f("sftp://nas/1", "v", "비밀글", "비밀글")).unwrap();
+        s.remove(&a.id).unwrap();
+        assert!(keys.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn keeps_long_secrets_in_pieces() {
+        let m = Memory::default();
+        let s = InPieces(m.clone(), 4);
+        for t in ["", "가", "abcd", "abcde", "가나다라마바사아", "abcdefghij", "x"] {
+            s.set("i", t).unwrap();
+            assert_eq!(s.get("i").unwrap().as_deref(), Some(t), "{t}");
+            assert!(m.0.lock().unwrap().values().all(|v| v.chars().count() <= 4));
+        }
+        s.set("i", "abcdefghij").unwrap();
+        s.remove("i");
+        assert!(m.0.lock().unwrap().is_empty() && s.get("i").unwrap().is_none());
     }
 
     #[test]

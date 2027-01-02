@@ -1,5 +1,8 @@
 use lp_session::Secrets;
 
+/// Windows 의 자격 증명 하나에 들어가는 글자(UTF-16 으로 2560 바이트). 다른 OS 에는 끝이 없다
+pub const MOST: usize = if cfg!(windows) { 1280 } else { usize::MAX };
+
 /// OS 키링. 열쇠는 서버의 id 라 주소나 계정이 키링 목록에 보이지 않는다
 pub struct Keyring;
 

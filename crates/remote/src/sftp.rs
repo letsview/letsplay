@@ -2,10 +2,11 @@
 use crate::address::{join, Address};
 use crate::ahead::Ahead;
 use crate::line::{start, wait, Fail, Line};
+use crate::key;
 use crate::{failed, forbidden, missing, refused, unreachable, wrong_password, Item, Opened, Store};
 use lp_core::{Credentials, PlayError};
 use russh::client::{self, KeyboardInteractiveAuthResponse as Talk};
-use russh::keys::{HashAlg, PublicKeyOrCertificate};
+use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh_sftp::client::{error::Error, RawSftpSession};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use std::sync::{Arc, Mutex};
@@ -17,9 +18,23 @@ const MOST: usize = 64;
 
 pub struct Sftp {
     at: Arc<Address>,
-    who: Credentials,
+    who: Login,
     known: Known,
     line: Line<Session>,
+}
+#[derive(Clone)]
+pub enum Login {
+    Password(Credentials),
+    Key(String, Arc<PrivateKey>),
+}
+impl Login {
+    /// 열쇠가 있으면 비밀번호는 그 열쇠의 암호다. 서버에는 보내지 않는다
+    pub fn new(who: Credentials, key: Option<&str>) -> Result<Self, PlayError> {
+        Ok(match key {
+            Some(k) => Self::Key(who.user, Arc::new(key::open(k, &who.password)?)),
+            None => Self::Password(who),
+        })
+    }
 }
 /// "종류 SHA256:지문"
 type Known = Arc<Mutex<Option<String>>>;
@@ -51,7 +66,7 @@ fn family(algorithm: &str) -> &str {
     if algorithm.starts_with("rsa-") { "ssh-rsa" } else { algorithm }
 }
 
-async fn connect(at: Arc<Address>, who: Credentials, known: Known) -> Result<Session, PlayError> {
+async fn connect(at: Arc<Address>, who: Login, known: Known) -> Result<Session, PlayError> {
     let (before, seen) = (known.lock().unwrap().clone(), Arc::new(Mutex::new(None)));
     let mut preferred = russh::Preferred::default();
     if let Some(k) = before.as_deref().and_then(|k| k.split(' ').next()) {
@@ -70,12 +85,16 @@ async fn connect(at: Arc<Address>, who: Credentials, known: Known) -> Result<Ses
     let mut ssh = match tokio::time::timeout(within(15), client::connect_stream(Arc::new(config), s, guard)).await.map_err(slow)? {
         Ok(h) => h,
         Err(_) if before.is_some() && seen.lock().unwrap().as_ref().is_some_and(|s| Some(s) != before.as_ref()) => {
-            return Err(refused("서버의 열쇠가 전과 달라 접속을 멈췄습니다. 서버를 새로 설치한 것이 맞으면 서버 수정에서 비밀번호를 다시 넣으세요"));
+            return Err(refused("서버의 열쇠가 전과 달라 접속을 멈췄습니다. 서버를 새로 설치한 것이 맞으면 서버 수정에서 비밀번호나 개인 열쇠를 다시 넣으세요"));
         }
         Err(e) => return Err(unreachable(e)),
     };
-    if !tokio::time::timeout(within(30), log_in(&mut ssh, &who)).await.map_err(slow)?.map_err(unreachable)? {
-        return Err(wrong_password());
+    let (ok, no) = match &who {
+        Login::Password(c) => (tokio::time::timeout(within(30), with_password(&mut ssh, c)).await, wrong_password()),
+        Login::Key(user, k) => (tokio::time::timeout(within(30), with_key(&mut ssh, user, k)).await, refused("서버가 이 개인 열쇠를 받지 않음 — 계정과, 공개 열쇠를 서버에 등록했는지 확인하세요")),
+    };
+    if !ok.map_err(slow)?.map_err(unreachable)? {
+        return Err(no);
     }
     if let Some(k) = seen.lock().unwrap().take() {
         known.lock().unwrap().get_or_insert(k);
@@ -89,8 +108,14 @@ async fn connect(at: Arc<Address>, who: Credentials, known: Known) -> Result<Ses
     Ok(Session { sftp, _ssh: ssh, home })
 }
 
+async fn with_key(ssh: &mut client::Handle<Guard>, user: &str, key: &Arc<PrivateKey>) -> Result<bool, russh::Error> {
+    // 서버가 말해 주지 않으면 SHA-256 으로 서명한다. 옛 ssh-rsa(SHA-1)만 받는 서버는 드물다
+    let hash = if key.algorithm().is_rsa() { ssh.best_supported_rsa_hash().await?.unwrap_or(Some(HashAlg::Sha256)) } else { None };
+    Ok(ssh.authenticate_publickey(user, PrivateKeyWithHashAlg::new(key.clone(), hash)).await?.success())
+}
+
 /// 비밀번호를 묻는 길이 둘이다. 하나만 켜 둔 서버가 많다
-async fn log_in(ssh: &mut client::Handle<Guard>, who: &Credentials) -> Result<bool, russh::Error> {
+async fn with_password(ssh: &mut client::Handle<Guard>, who: &Credentials) -> Result<bool, russh::Error> {
     if ssh.authenticate_password(&who.user, &who.password).await?.success() {
         return Ok(true);
     }
@@ -157,7 +182,7 @@ async fn read(f: Arc<Handle>, mut at: u64, n: u32) -> Result<Vec<u8>, String> {
 }
 
 impl Sftp {
-    pub fn new(at: Address, who: Credentials, known: Option<String>) -> Self {
+    pub fn new(at: Address, who: Login, known: Option<String>) -> Self {
         Self { at: Arc::new(at), who, known: Arc::new(Mutex::new(known)), line: Line::default() }
     }
     fn go<T: Send + 'static, G: std::future::Future<Output = Result<T, Fail>> + Send + 'static>(&self, job: impl Fn(Arc<Session>) -> G + Send + Sync + 'static) -> Result<T, PlayError> {

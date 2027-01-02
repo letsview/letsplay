@@ -4,6 +4,7 @@
 mod address;
 mod ahead;
 mod ftp;
+mod key;
 mod line;
 mod relay;
 mod sftp;
@@ -15,6 +16,7 @@ use std::io::Read;
 use std::sync::Arc;
 
 pub use address::SCHEMES;
+pub use key::key_text;
 pub use relay::spare_proxy;
 
 /// 서버 한 곳. 경로는 등록한 폴더에서부터의 원래 바이트이고, "" 가 맨 위다
@@ -73,12 +75,13 @@ fn missing() -> PlayError {
 
 impl Remote {
     /// `id` 는 [`Origin::library`] 에 적힌다. `known` 은 전에 이 서버에서 받아 둔 [`Library::identity`].
+    /// `key` 는 SFTP 에 로그인할 개인 열쇠([`key_text`])이고, 그때 `who` 의 비밀번호는 열쇠의 암호다.
     /// 여기서는 아직 접속하지 않는다
-    pub fn new(id: &str, url: &str, who: Option<Credentials>, known: Option<String>) -> Result<Self, PlayError> {
+    pub fn new(id: &str, url: &str, who: Option<Credentials>, key: Option<&str>, known: Option<String>) -> Result<Self, PlayError> {
         let (at, who) = (Address::parse(url)?, who.filter(|c| !c.user.is_empty()));
         let store: Arc<dyn Store> = match at.scheme {
             "smb" => Arc::new(smb::Smb::new(at, who)),
-            "sftp" => Arc::new(sftp::Sftp::new(at, who.ok_or_else(|| refused("SFTP 는 계정을 넣어야 합니다"))?, known)),
+            "sftp" => Arc::new(sftp::Sftp::new(at, sftp::Login::new(who.ok_or_else(|| refused("SFTP 는 계정을 넣어야 합니다"))?, key)?, known)),
             _ => Arc::new(ftp::Ftp::new(at, who)?),
         };
         Ok(Self { id: id.into(), store, hidden: false })

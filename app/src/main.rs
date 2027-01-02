@@ -6,6 +6,7 @@ mod secrets;
 use lp_core::*;
 use lp_session::*;
 use std::ffi::OsString;
+use std::io::Read;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, Mutex};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State as Tauri, WindowEvent};
@@ -257,6 +258,28 @@ fn server_list(s: S) -> Vec<Server> {
 fn server_save(s: S, id: Option<String>, form: ServerForm) -> Result<Added, PlayError> {
     s.save(id.as_deref(), form).map(|(server, warning)| Added { server, warning })
 }
+#[derive(serde::Serialize)]
+struct KeyFile {
+    name: String,
+    text: String,
+}
+/// SFTP 에 로그인할 개인 열쇠를 고른다. 고른 것이 없으면 None
+#[tauri::command(async)]
+fn server_pick_key(app: AppHandle) -> Result<Option<KeyFile>, PlayError> {
+    let mut d = app.dialog().file();
+    // 이름이 점으로 시작해 고르는 창에서는 찾아가기 어렵다
+    if let Some(f) = app.path().home_dir().ok().map(|h| h.join(".ssh")).filter(|f| f.is_dir()) {
+        d = d.set_directory(f);
+    }
+    let Some(f) = d.blocking_pick_file().and_then(|f| f.into_path().ok()) else { return Ok(None) };
+    let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    key_file(name, std::fs::File::open(f)).map(Some)
+}
+fn key_file(name: String, file: std::io::Result<std::fs::File>) -> Result<KeyFile, PlayError> {
+    let mut b = vec![];
+    file.and_then(|f| f.take(1 << 20).read_to_end(&mut b)).map_err(|e| PlayError::new(ErrorKind::Open, e.to_string()))?;
+    Ok(KeyFile { name, text: lp_remote::key_text(b)? })
+}
 #[tauri::command(async)]
 fn server_remove(s: S, id: String) -> Done {
     s.remove(&id)
@@ -348,10 +371,10 @@ fn renderer(v: VideoOutput) -> Box<dyn FrameRenderer> {
 }
 
 /// 서버의 종류는 주소가 말한다
-fn connect(s: &Server, who: Option<Credentials>) -> Result<Box<dyn Library>, PlayError> {
+fn connect(s: &Server, who: Option<Credentials>, key: Option<&str>) -> Result<Box<dyn Library>, PlayError> {
     let scheme = s.url.split_once("://").map_or("", |(x, _)| x);
     Ok(if lp_remote::SCHEMES.iter().any(|x| x.eq_ignore_ascii_case(scheme)) {
-        Box::new(lp_remote::Remote::new(&s.id, &s.url, who, s.key.clone())?.show_hidden(s.hidden))
+        Box::new(lp_remote::Remote::new(&s.id, &s.url, who, key, s.key.clone())?.show_hidden(s.hidden))
     } else {
         Box::new(lp_webdav::WebDav::new(&s.id, &s.url, who)?.show_hidden(s.hidden))
     })
@@ -366,7 +389,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let h = app.handle().clone();
     let paths = AppPaths { config: app.path().app_config_dir()?, data: app.path().app_data_dir()? };
     paths.adopt("com.makers.letsplay"); // v0.1.0 까지의 이름
-    let keyring: Arc<dyn Secrets> = Arc::new(secrets::Keyring);
+    let keyring: Arc<dyn Secrets> = Arc::new(InPieces(secrets::Keyring, secrets::MOST));
     app.manage(Cameras::new(paths.clone(), keyring.clone()));
     let servers = Arc::new(Servers::new(paths.clone(), keyring, connect));
     let (awake, watching) = (platform::keep_awake(), Mutex::new(Watching::default()));
@@ -438,7 +461,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             window_show, player_ready, player_open_address, player_pick, player_pick_subtitle, player_play, player_step, player_stop, player_pause, player_seek, player_volume, player_speed, player_fit, player_track, player_delay, player_subtitle_inset, about, fonts, preferences_get, preferences_set, engine_list, audio_devices, media_details, engine_set, recent_list, recent_open, recent_hide, history_clear,
-            server_list, server_save, server_remove, server_browse, server_play,
+            server_list, server_save, server_pick_key, server_remove, server_browse, server_play,
             subtitle_browse, subtitle_add, camera_list, camera_add, camera_remove, camera_play
         ])
         .setup(setup)

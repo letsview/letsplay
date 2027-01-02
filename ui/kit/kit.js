@@ -272,6 +272,7 @@ class Field extends Part {
   get value() { return this.i.value; }
   set value(v) { this.i.value = v; }
   set placeholder(v) { this.i.placeholder = v; }
+  set label(v) { if (this.top) this.top.textContent = v; this.i.setAttribute("aria-label", v); }
   focus() { this.i.focus(); }
 }
 
